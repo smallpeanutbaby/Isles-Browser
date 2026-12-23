@@ -1,0 +1,231 @@
+From: Isles Browser Contributors
+Subject: ClientRects noise on the glyph advances instead of on the rects (replaces fury 0033)
+
+0033 moved the edges of the rects getClientRects() and
+getBoundingClientRect() return, while layout kept the true numbers. A page can
+compare: in Chrome a span of text is exactly as wide as canvas measureText()
+says, ceiled to a LayoutUnit (1/64 px). With 0033 each of three test strings
+came out 1/64 px off.
+
+Now the noise is in the glyph advances, where HarfBuzz and SimpleFontData get
+them: about half the glyphs of a face are one font unit wider or narrower,
+like another version of the same font, chosen by the seed (noise.
+clientRectsSeed) and the face's PostScript name. Layout, DOM and Range rects,
+measureText(), `ch` and the drawn pixels then agree, and elements whose size
+does not come from text keep their exact geometry. Measured: 30 of 30 DOM
+widths equal ceil(measureText * 64) / 64, 10ch equals ten zeros, a fixed
+100 x 37.5 box is unchanged, widths stable across restarts and different per
+seed.
+---
+diff --git a/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc b/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc
+--- a/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc
++++ b/third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.cc
+@@ -313,6 +313,11 @@
+   SkFontGetGlyphWidthForHarfBuzz(hb_font_data->EnsureStrikeRef(),
+                                  hb_font_data->font_.isSubpixel(), glyph,
+                                  &advance);
++  // Isles Browser (isles-0018): the persona's glyph widths; see skia_text_metrics.cc.
++  if (advance != 0 && glyph <= 0xFFFF) {
++    advance += SkiaScalarToHarfBuzzPosition(FuryGlyphAdvanceNoise(
++        hb_font_data->font_, static_cast<Glyph>(glyph)));
++  }
+   return advance;
+ }
+ 
+@@ -332,6 +337,22 @@
+   SkFontGetGlyphWidthForHarfBuzz(
+       hb_font_data->EnsureStrikeRef(), hb_font_data->font_.isSubpixel(), count,
+       first_glyph, glyph_stride / 4, first_advance, advance_stride / 4);
++  // Isles Browser (isles-0018): the persona's glyph widths; see skia_text_metrics.cc.
++  // Same buffer layout as SkFontGetGlyphWidthForHarfBuzz walks above.
++  if (FuryGlyphAdvanceNoiseConfigured()) {
++    for (unsigned i = 0; i < count; ++i) {
++      UNSAFE_BUFFERS({
++        const hb_codepoint_t glyph = *reinterpret_cast<const hb_codepoint_t*>(
++            reinterpret_cast<const char*>(first_glyph) + i * glyph_stride);
++        hb_position_t* advance = reinterpret_cast<hb_position_t*>(
++            reinterpret_cast<char*>(first_advance) + i * advance_stride);
++        if (*advance != 0 && glyph <= 0xFFFF) {
++          *advance += SkiaScalarToHarfBuzzPosition(FuryGlyphAdvanceNoise(
++              hb_font_data->font_, static_cast<Glyph>(glyph)));
++        }
++      });
++    }
++  }
+ }
+ 
+ static hb_bool_t HarfBuzzGetGlyphVerticalOrigin(hb_font_t* hb_font,
+diff --git a/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.cc b/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.cc
+--- a/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.cc
+@@ -4,13 +4,20 @@
+ 
+ #include "third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.h"
+ 
++#include <array>
++#include <optional>
++#include <string_view>
++
+ #include "base/containers/span.h"
+ #include "build/build_config.h"
++#include "components/fury/fury_noise.h"
+ #include "third_party/blink/renderer/platform/fonts/shaping/harfbuzz_face.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "third_party/skia/include/core/SkFont.h"
+ #include "third_party/skia/include/core/SkPath.h"
+ #include "third_party/skia/include/core/SkStrikeRef.h"
++#include "third_party/skia/include/core/SkString.h"
++#include "third_party/skia/include/core/SkTypeface.h"
+ 
+ namespace blink {
+ 
+@@ -219,7 +226,133 @@
+   if (!font.isSubpixel())
+     sk_width = SkScalarRoundToInt(sk_width);
+ 
++  // Isles Browser (isles-0018): the same advance shaping uses, so the space width,
++  // `ch` (the width of "0") and `ic` agree with the text that is laid out.
++  if (sk_width != 0) {
++    sk_width += FuryGlyphAdvanceNoise(font, glyph);
++  }
+   return sk_width;
+ }
+ 
++// Isles Browser (isles-0018): the ClientRects noise, moved from the rects to the
++// glyphs.
++//
++// Fury's 0033 moved the edges of every rect getClientRects() and
++// getBoundingClientRect() returned. Layout itself was untouched, so the rest
++// of the engine still had the true numbers and a page could compare them: a
++// real Chrome gives a span of text exactly the width canvas measureText()
++// gives the same string, rounded to a LayoutUnit (1/64 px). Measured with
++// 0033, each of three strings came out 1/64 px off.
++//
++// So the noise goes where the widths come from: the glyph advances HarfBuzz
++// shapes with and SimpleFontData reads. Layout, the DOM rects, Range rects,
++// canvas measureText() and the pixels drawn then all carry the same numbers,
++// because they are the same numbers.
++//
++// Its shape is that of a slightly different version of the same font: about
++// half the glyphs of a face keep their advance, the others are one font unit
++// wider or narrower (1/2048 em in most Windows fonts, 0.0078 px at 16 px). A
++// unit is what font revisions change advances by, and widths stay linear in
++// the font size and on the font's own grid. Which glyphs move, and which way,
++// depends on the seed and the face's PostScript name, so it is the same in
++// every process of the environment, across restarts and on another host, and
++// different between environments. Elements whose size does not come from text
++// keep their exact geometry, as on any real machine.
++namespace {
++
++uint64_t FuryMix(uint64_t z) {
++  z += 0x9e3779b97f4a7c15ULL;
++  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
++  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
++  return z ^ (z >> 31);
++}
++
++// The config does not change for the life of the process.
++const std::optional<uint64_t>& FuryAdvanceSeed() {
++  static const std::optional<uint64_t> seed = []() -> std::optional<uint64_t> {
++    uint64_t value = 0;
++    if (!fury::GetClientRectsNoiseSeed(&value)) {
++      return std::nullopt;
++    }
++    return value;
++  }();
++  return seed;
++}
++
++// Per-face salt and units per em. Looking the name up per glyph would be far
++// too slow for the shaper, so a few faces are remembered per thread (fonts are
++// resolved on the main thread and on worker threads alike).
++struct FuryFaceSalt {
++  SkTypefaceID id = 0;
++  uint64_t salt = 0;
++  int units_per_em = 0;
++};
++constexpr unsigned kFuryFaceSlots = 64;
++thread_local std::array<FuryFaceSalt, kFuryFaceSlots> g_fury_face_salts;
++
++const FuryFaceSalt& FuryFaceSaltFor(const SkTypeface& typeface,
++                                    uint64_t seed) {
++  const SkTypefaceID id = typeface.uniqueID();
++  FuryFaceSalt& slot = g_fury_face_salts[id % kFuryFaceSlots];
++  if (slot.id == id && id != 0) {
++    return slot;
++  }
++  // The PostScript name, not the family name: DirectWrite reports the family
++  // in the host's UI language, and the salt must not change with the host.
++  SkString name;
++  if (!typeface.getPostScriptName(&name) || name.isEmpty()) {
++    typeface.getFamilyName(&name);
++  }
++  uint64_t hash = 0xcbf29ce484222325ULL;  // FNV-1a
++  for (char c : std::string_view(name.c_str(), name.size())) {
++    hash = (hash ^ static_cast<uint8_t>(c)) * 0x100000001b3ULL;
++  }
++  if (typeface.isBold()) {
++    hash = FuryMix(hash ^ 0x62);
++  }
++  if (typeface.isItalic()) {
++    hash = FuryMix(hash ^ 0x69);
++  }
++  slot.id = id;
++  slot.salt = FuryMix(seed ^ FuryMix(hash));
++  slot.units_per_em = typeface.getUnitsPerEm();
++  return slot;
++}
++
++}  // namespace
++
++bool FuryGlyphAdvanceNoiseConfigured() {
++  return FuryAdvanceSeed().has_value();
++}
++
++float FuryGlyphAdvanceNoise(const SkFont& font, Glyph glyph) {
++  const std::optional<uint64_t>& seed = FuryAdvanceSeed();
++  // Whole-pixel layout (no subpixel positioning) rounds advances to integers;
++  // a fraction added there would be a width such a font never has.
++  if (!seed || !font.isSubpixel()) {
++    return 0;
++  }
++  const SkTypeface* typeface = font.getTypeface();
++  if (!typeface) {
++    return 0;
++  }
++  const FuryFaceSalt& face = FuryFaceSaltFor(*typeface, *seed);
++  if (face.units_per_em <= 0) {
++    return 0;
++  }
++  const uint64_t h = FuryMix(face.salt ^ (uint64_t{glyph} << 1));
++  int units = 0;
++  switch (h & 3) {
++    case 0:
++      units = -1;
++      break;
++    case 1:
++      units = 1;
++      break;
++    default:
++      break;
++  }
++  return units * font.getSize() * font.getScaleX() / face.units_per_em;
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.h b/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.h
+--- a/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.h
++++ b/third_party/blink/renderer/platform/fonts/skia/skia_text_metrics.h
+@@ -58,6 +58,12 @@
+                               base::span<SkRect>);
+ float SkFontGetWidthForGlyph(const SkFont&, Glyph);
+ 
++// Isles Browser (isles-0018): how far the persona's font moves this glyph's advance,
++// in pixels at `font`'s size: zero, or one font unit either way. Always 0
++// without an environment config, and for fonts laid out on whole pixels.
++bool FuryGlyphAdvanceNoiseConfigured();
++float FuryGlyphAdvanceNoise(const SkFont&, Glyph);
++
+ ALWAYS_INLINE hb_position_t SkiaScalarToHarfBuzzPosition(SkScalar value) {
+   // We treat HarfBuzz hb_position_t as 16.16 fixed-point.
+   constexpr int kHbPosition1 = 1 << 16;

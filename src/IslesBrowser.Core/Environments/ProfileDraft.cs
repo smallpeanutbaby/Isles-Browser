@@ -1,0 +1,72 @@
+namespace IslesBrowser.Core.Environments;
+
+/// <summary>
+/// 创建或更新浏览器环境时的输入草稿，提供字段归一化与长度校验。
+/// </summary>
+/// <param name="Name">
+/// 环境名称（必填，去除首尾空白后最长 120 字符）。
+/// </param>
+/// <param name="GroupName">
+/// 可选分组名（最长 60 字符）。
+/// </param>
+/// <param name="ProxyId">
+/// 可选关联代理标识。
+/// </param>
+/// <param name="Notes">
+/// 可选备注内容（最长 1000 字符）。
+/// </param>
+public sealed record ProfileDraft(
+    string Name,
+    string? GroupName = null,
+    Guid? ProxyId = null,
+    string? Notes = null)
+{
+    /// <summary>
+    /// 环境名称允许的最大字符数。
+    /// </summary>
+    public const int MaxNameLength = 120;
+
+    /// <summary>
+    /// 分组名允许的最大字符数。
+    /// </summary>
+    public const int MaxGroupLength = 60;
+
+    /// <summary>
+    /// 备注允许的最大字符数。
+    /// </summary>
+    public const int MaxNotesLength = 1000;
+
+    /// <summary>
+    /// 去除字段首尾空白并校验必填项与长度上限。
+    /// </summary>
+    /// <returns>
+    /// 归一化且通过校验的 <see cref="ProfileDraft"/> 实例。
+    /// </returns>
+    public ProfileDraft NormalizeAndValidate()
+    {
+        var name = (Name ?? string.Empty).Trim();
+        if (name.Length == 0)
+        {
+            throw new ArgumentException("Profile name cannot be empty.", nameof(Name));
+        }
+
+        if (name.Length > MaxNameLength)
+        {
+            throw new ArgumentException($"Profile name cannot exceed {MaxNameLength} characters.", nameof(Name));
+        }
+
+        var group = string.IsNullOrWhiteSpace(GroupName) ? null : GroupName.Trim();
+        if (group is not null && group.Length > MaxGroupLength)
+        {
+            throw new ArgumentException($"Group name cannot exceed {MaxGroupLength} characters.", nameof(GroupName));
+        }
+
+        var notes = string.IsNullOrWhiteSpace(Notes) ? null : Notes.Trim();
+        if (notes is not null && notes.Length > MaxNotesLength)
+        {
+            throw new ArgumentException($"Notes cannot exceed {MaxNotesLength} characters.", nameof(Notes));
+        }
+
+        return new ProfileDraft(name, group, ProxyId, notes);
+    }
+}

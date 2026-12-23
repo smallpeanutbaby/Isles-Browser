@@ -1,0 +1,45 @@
+Isles Browser
+
+This project is an independent open-source project.
+It is NOT affiliated with, endorsed by, or sponsored by Google LLC or The Fury Authors.
+"Chrome" and "Chromium" are trademarks of Google LLC.
+"Fury" is a name/trademark of The Fury Authors.
+
+1. Chromium & Built Kernel Third-Party Components (including LGPL FFmpeg)
+   The browser kernel is built from Chromium source code (Copyright The Chromium Authors)
+   under the BSD-3-Clause license, together with Chromium's upstream third-party
+   components (see chrome://credits in any built browser binary).
+   Notably, Chromium bundles FFmpeg under LGPL-2.1-or-later. Both kernel/args/
+   GN profiles explicitly set `is_component_ffmpeg = true` so FFmpeg is built as
+   a dynamically linked shared library (`ffmpeg.dll`) rather than statically linked
+   into `chrome.dll`. Anyone redistributing compiled kernel binaries remains
+   responsible for verifying and fulfilling all applicable LGPL-2.1 obligations.
+
+2. Fury Patch Series (BSD-3-Clause only)
+   kernel/patches/fury/ contains unmodified patches from Fury
+   (https://github.com/furyteamtop/fury-antidetect-browser),
+   core/patches/ at v0.10.3 (commit 2b6f9c9d5a106ab7d12a5076978473b8adb76f2c),
+   Copyright 2026 The Fury Authors, licensed under BSD-3-Clause.
+   Full license text: kernel/patches/fury/LICENSE.
+
+   Only the BSD-3-Clause patch series in core/patches/ is used.
+   No AGPL-3.0-licensed component of Fury (including agent/, desktop/, server/,
+   shared-rs/, core/build/, core/args/, core/verify/, or tools/) is copied or
+   included in this repository. Fury's 0900-branding.patch is excluded from
+   kernel/patches/series and replaced by Isles Browser's own branding patch.
+
+3. Widevine CDM & Proprietary Codecs
+   - Widevine CDM binaries are proprietary software of Google LLC and are NEVER
+     bundled or redistributed by Isles Browser (bundle_widevine_cdm = false).
+   - Two GN configurations are provided in kernel/args/:
+     * windows-x64-oss.gn: proprietary_codecs = false, ffmpeg_branding = "Chromium"
+       (open-source codecs only; recommended for unrestricted redistribution).
+     * windows-x64-full.gn: proprietary_codecs = true, ffmpeg_branding = "Chrome"
+       (H.264/AAC enabled for self-built local/personal use; distributors are
+       responsible for any applicable third-party patent licenses).
+
+4. Desktop Client Dependencies
+   See THIRD-PARTY-NOTICES.md (automatically copied into every desktop build and
+   publish output directory alongside LICENSE and NOTICE) for the complete list
+   of direct and transitive desktop dependencies and full embedded license texts
+   (including MIT, Apache-2.0, ISC, Public Domain, and Unicode License V3).

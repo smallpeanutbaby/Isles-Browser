@@ -1,0 +1,16 @@
+diff --git a/chrome/browser/ui/startup/bad_flags_prompt.cc b/chrome/browser/ui/startup/bad_flags_prompt.cc
+index 4d5f261982..1a81a135bc 100644
+--- a/chrome/browser/ui/startup/bad_flags_prompt.cc
++++ b/chrome/browser/ui/startup/bad_flags_prompt.cc
+@@ -83,7 +83,10 @@ namespace {
+ // and security will suffer".
+ const char* const kBadFlags[] = {
+     // These flags allow redirecting user traffic.
+-    network::switches::kHostResolverRules,
++    // Patch isles-0021: --host-resolver-rules is not warned about. The client
++    // starts every proxied environment with "MAP * ~NOTFOUND , EXCLUDE <relay>"
++    // so that no name is resolved on this machine (no DNS leak past the
++    // proxy); the warning bar only alarmed the people using the browser.
+     network::switches::kHostRules,
+ 
+     // These flags, which can expose network data, are considered potentially

@@ -1,0 +1,46 @@
+# Windows x64 — Open-Source Codecs Only (recommended for unrestricted binary distribution)
+#
+# Built strictly with Chromium's open-source codecs (VP8, VP9, AV1, Opus, Vorbis).
+# H.264/AAC proprietary codecs are disabled so compiled binaries carry no third-party
+# codec patent licensing obligations.
+#
+# FFmpeg (LGPL-2.1-or-later) is built as a standalone shared library (`ffmpeg.dll`) via
+# `is_component_ffmpeg = true` so end users can inspect or replace it per LGPL-2.1.
+#
+# Note: `alternate_cdm_storage_id_key` is intentionally omitted from git and injected
+# into `<out>/args.gn` at build time by `kernel/scripts/build.ps1`.
+
+target_os = "win"
+target_cpu = "x64"
+
+is_debug = false
+is_component_build = false
+is_component_ffmpeg = true
+is_official_build = false
+chrome_pgo_phase = 0
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# Open-source codecs only
+proprietary_codecs = false
+ffmpeg_branding = "Chromium"
+
+# Unbranded build with no Google API credentials
+is_chrome_branded = false
+use_official_google_api_keys = false
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+
+# Widevine support is compiled in, but Widevine CDM binaries are NEVER bundled or redistributed.
+enable_widevine = true
+bundle_widevine_cdm = false
+enable_cdm_host_verification = true
+enable_cdm_storage_id = true
+
+# Avoid enabling Chromium field-trial test experiments that real browsers do not share.
+disable_fieldtrial_testing_config = true
+enable_remoting = false
+use_siso = false

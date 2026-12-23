@@ -1,0 +1,35 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Company>Isles Browser Contributors</Company>
+    <Product>Isles Browser</Product>
+    <Version>0.1.0</Version>
+
+    <!-- 工程质量门禁：确定性构建、推荐分析器、全部警告视为错误 -->
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <AnalysisLevel>latest-recommended</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+
+    <!-- 生成 XML 文档以校验 cref/param 准确性；缺失注释统一由 StyleCop (SA1600 等) 按 stylecop.json 范围检查 -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+
+    <!--
+      AwAUI 桌面端 NativeAOT 转发开关：
+      通过 -p:NativeAot=true 传递，避免全局 PublishAot 传播到 netstandard2.0 源生成器导致 NETSDK1207。
+    -->
+    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
+  </PropertyGroup>
+
+  <!-- 统一接入 StyleCop 注释与一文件一类型检查（仅编译期分析，不随运行产物分发） -->
+  <ItemGroup>
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)stylecop.json" Link="stylecop.json" />
+    <PackageReference Include="StyleCop.Analyzers" PrivateAssets="all"
+                      IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+  </ItemGroup>
+</Project>

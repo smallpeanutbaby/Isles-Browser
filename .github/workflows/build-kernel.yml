@@ -1,0 +1,66 @@
+name: Build Kernel (Manual Self-Build Template)
+
+on:
+  workflow_dispatch:
+    inputs:
+      codec_profile:
+        description: "GN codec profile (oss = open-source codecs only; full = H.264/AAC for personal use)"
+        required: true
+        default: "windows-x64-oss"
+        type: choice
+        options:
+          - windows-x64-oss
+          - windows-x64-full
+      chromium_root:
+        description: "Short ASCII workspace path for depot_tools & Chromium src on the runner"
+        required: true
+        default: "C:\\chromium"
+        type: string
+      force_reset_checkout:
+        description: "Pass -ForceReset to fetch-chromium.ps1 when switching tags on a dirty runner checkout"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-windows-kernel:
+    # Chromium builds require a high-memory/disk self-hosted Windows runner (100+ GB disk, 32+ GB RAM).
+    runs-on: [ self-hosted, windows, x64 ]
+
+    steps:
+      - name: Checkout Isles Browser
+        uses: actions/checkout@v4
+
+      - name: Fetch pinned Chromium source
+        shell: powershell
+        run: |
+          $argsList = @('-Root', '${{ inputs.chromium_root }}')
+          if ('${{ inputs.force_reset_checkout }}' -eq 'true') { $argsList += '-ForceReset' }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\fetch-chromium.ps1 @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Apply kernel patch series
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\apply-patches.ps1 -Src "${{ inputs.chromium_root }}\src"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify patch config-key consistency
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\check-config-keys.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Chromium kernel
+        shell: powershell
+        env:
+          ISLES_CDM_STORAGE_ID_KEY: ${{ secrets.ISLES_CDM_STORAGE_ID_KEY }}
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\build.ps1 -Config "${{ inputs.codec_profile }}" -Src "${{ inputs.chromium_root }}\src"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Sync runtime files (includes ffmpeg.dll, excludes Widevine CDM)
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -From "${{ inputs.chromium_root }}\src\out\${{ inputs.codec_profile }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

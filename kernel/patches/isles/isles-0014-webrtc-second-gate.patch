@@ -1,0 +1,107 @@
+From: Isles Browser Contributors
+Subject: WebRTC second gate: no UDP around the proxy, in the renderer and in the network service
+
+0070 sets disable_non_proxied_udp through the renderer preferences, but the
+renderer only reads them for some peer connections:
+- extension processes skip them entirely (ShouldEnforceWebRTCRoutingPreferences
+  is false there), so any extension in an environment could open a peer
+  connection that gathers every interface and sends STUN directly;
+- a frame without a view keeps the Config defaults (everything allowed);
+- a WebContents whose preferences were never filled in from the profile has
+  kDefault.
+Each of those hands the page the employee's real public IP, the same one from
+every environment.
+
+Gate 1 (renderer): with an environment config, the port allocator always gets
+the disable_non_proxied_udp settings. isles-0010 only accepts that policy.
+Gate 2 (network service, the trusted side): with an environment config, no
+WebRTC UDP socket is created, whatever a renderer asks for. TCP sockets go
+through the proxy and stay allowed (TURN over TCP).
+
+Not changed: the network list the network service sends to the renderer still
+holds the real local addresses. Without adapter enumeration nothing exposes it
+to a page; only a compromised renderer could read it.
+
+diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+--- a/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
++++ b/third_party/blink/renderer/modules/peerconnection/peer_connection_dependency_factory.cc
+@@ -16,6 +16,7 @@
+ #include "base/check.h"
+ #include "base/check_op.h"
+ #include "base/feature_list.h"
++#include "components/fury/fury_config.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/location.h"
+@@ -1125,6 +1126,21 @@
+     }
+   }
+ 
++  // Isles Browser: second gate. With an environment config, WebRTC never sends UDP
++  // around the proxy, whatever the preferences above said. They do not cover
++  // every case: extension processes skip them entirely
++  // (ChromeContentRendererClient::ShouldEnforceWebRTCRoutingPreferences), a
++  // frame without a view keeps the Config defaults, and a WebContents whose
++  // preferences were never filled in from the profile has kDefault. Each of
++  // those gathers every interface and sends STUN directly, which hands the
++  // employee's real IP to the page -- the same IP from every environment.
++  // isles-0010 only accepts disable_non_proxied_udp, so this is that policy.
++  if (fury::FuryConfig::Get()) {
++    port_config.enable_multiple_routes = false;
++    port_config.enable_nonproxied_udp = false;
++    media_permission = nullptr;
++  }
++
+   std::unique_ptr<webrtc::NetworkManager> network_manager;
+   if (port_config.enable_multiple_routes) {
+     network_manager = std::make_unique<FilteringNetworkManager>(
+diff --git a/services/network/BUILD.gn b/services/network/BUILD.gn
+--- a/services/network/BUILD.gn
++++ b/services/network/BUILD.gn
+@@ -431,6 +431,7 @@
+ 
+   if (is_p2p_enabled) {
+     deps += [
++      "//components/fury",
+       "//services/network/public/cpp:cpp_p2p",
+       "//third_party/webrtc_overrides:webrtc_component",
+     ]
+diff --git a/services/network/DEPS b/services/network/DEPS
+--- a/services/network/DEPS
++++ b/services/network/DEPS
+@@ -4,6 +4,7 @@
+   "+components/cookie_config",
+   "+components/domain_reliability",
+   "+components/enterprise/buildflags",
++  "+components/fury/fury_config.h",
+   "+components/network_session_configurator",
+   "+components/os_crypt/async",
+   # Prefs are used to create an independent file with a persisted key:value
+diff --git a/services/network/p2p/socket_manager.cc b/services/network/p2p/socket_manager.cc
+--- a/services/network/p2p/socket_manager.cc
++++ b/services/network/p2p/socket_manager.cc
+@@ -14,6 +14,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
++#include "components/fury/fury_config.h"
+ #include "net/base/address_family.h"
+ #include "net/base/address_list.h"
+ #include "net/base/net_errors.h"
+@@ -417,6 +418,16 @@
+     return;
+   }
+ 
++  // Isles Browser: second gate, on the trusted side. A UDP socket never goes
++  // through the proxy, so with an environment config none is created, even if
++  // a renderer asks for one (a missed code path or a compromised renderer).
++  // The TCP types go through ProxyResolvingClientSocketFactory, i.e. the
++  // proxy, and stay allowed: that is how TURN over TCP still works.
++  if (type == P2P_SOCKET_UDP && fury::FuryConfig::Get()) {
++    LOG(ERROR) << "isles: refused a WebRTC UDP socket (it would bypass the proxy)";
++    return;
++  }
++
+   if (base::FeatureList::IsEnabled(kEnforceP2PSocketPortRestrictions)) {
+     // When creating UDP sockets, the renderer initially passes port 0.
+     // Port 0 is normally restricted, so we skip validation when type is UDP

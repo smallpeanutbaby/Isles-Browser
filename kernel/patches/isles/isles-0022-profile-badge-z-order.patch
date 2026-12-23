@@ -1,0 +1,46 @@
+From: Isles Browser Contributors
+Subject: Tab strip: include Fury 0905 profile badge in GetChildrenInZOrder()
+
+Fury 0905 adds a direct child Label (kFuryProfileBadgeId) to both
+HorizontalTabStripRegionViewOld and HorizontalTabStripRegionViewNew when
+window.profileName is set, but neither GetChildrenInZOrder() override returned
+it. Chromium 159 enforces CHECK_EQ(children_.size(), children.size()) in
+ui/views/view.cc, crashing startup with a named profile in both tab strip
+layouts. Scan this->children() directly in both overrides and include the
+badge once regardless of visibility without altering other children's order.
+---
+diff --git a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+index d498b05..cf797e5 100644
+--- a/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.cc
+@@ -426,6 +426,15 @@ views::View::Views HorizontalTabStripRegionViewOld::GetChildrenInZOrder() {
+     children.emplace_back(combo_button_.get());
+   }
+ 
++  // Patch isles-0022: include Fury 0905's profile badge direct child regardless
++  // of visibility so View::GetChildrenInZOrder()'s size CHECK passes in M159.
++  for (views::View* const child : this->children()) {
++    if (child->GetID() == kFuryProfileBadgeId) {
++      children.emplace_back(child);
++      break;
++    }
++  }
++
+   if (tab_strip_action_container_) {
+     children.emplace_back(tab_strip_action_container_.get());
+   }
+@@ -944,6 +953,14 @@ views::View::Views HorizontalTabStripRegionViewNew::GetChildrenInZOrder() {
+   if (combo_button_) {
+     children.emplace_back(combo_button_.get());
+   }
++  // Patch isles-0022: include Fury 0905's profile badge direct child regardless
++  // of visibility so View::GetChildrenInZOrder()'s size CHECK passes in M159.
++  for (views::View* const child : this->children()) {
++    if (child->GetID() == kFuryProfileBadgeId) {
++      children.emplace_back(child);
++      break;
++    }
++  }
+   if (reserved_grab_handle_space_) {
+     children.emplace_back(reserved_grab_handle_space_.get());
+   }

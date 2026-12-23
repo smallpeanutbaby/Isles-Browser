@@ -1,0 +1,30 @@
+From: Isles Browser Contributors
+Subject: Isles Browser branding (replaces fury/0900-branding.patch)
+
+Replaces Chromium's default branding with Isles Browser so compiled kernels
+do not claim Google/Chrome or Fury branding or trademarks.
+
+diff --git a/chrome/app/theme/chromium/BRANDING b/chrome/app/theme/chromium/BRANDING
+index f8363d5b29..6f1a0a8c21 100644
+--- a/chrome/app/theme/chromium/BRANDING
++++ b/chrome/app/theme/chromium/BRANDING
+@@ -1,10 +1,10 @@
+-COMPANY_FULLNAME=The Chromium Authors
+-COMPANY_SHORTNAME=The Chromium Authors
+-PRODUCT_FULLNAME=Chromium
+-PRODUCT_SHORTNAME=Chromium
+-PRODUCT_INSTALLER_FULLNAME=Chromium Installer
+-PRODUCT_INSTALLER_SHORTNAME=Chromium Installer
+-COPYRIGHT=Copyright @LASTCHANGE_YEAR@ The Chromium Authors. All rights reserved.
+-MAC_BUNDLE_ID=org.chromium.Chromium
+-MAC_CREATOR_CODE=Cr24
++COMPANY_FULLNAME=The Isles Browser Authors
++COMPANY_SHORTNAME=Isles Browser
++PRODUCT_FULLNAME=Isles Browser
++PRODUCT_SHORTNAME=Isles Browser
++PRODUCT_INSTALLER_FULLNAME=Isles Browser Installer
++PRODUCT_INSTALLER_SHORTNAME=Isles Browser Installer
++COPYRIGHT=Copyright @LASTCHANGE_YEAR@ The Isles Browser Authors. All rights reserved.
++MAC_BUNDLE_ID=org.islesbrowser.core
++MAC_CREATOR_CODE=Isle
+ MAC_TEAM_ID=

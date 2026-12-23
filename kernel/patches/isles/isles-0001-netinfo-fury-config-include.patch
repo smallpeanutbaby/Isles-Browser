@@ -1,0 +1,18 @@
+From: Isles Browser Contributors
+Subject: netinfo: include fury_config.h (needed by fury/0122 once mobile patches are dropped)
+
+Fury's 0130-mobile-mode added this include to network_information.cc and
+0122-network-information's context depends on it. We do not use 0130-0136
+(desktop only), so this patch adds the same line on its own.
+
+diff --git a/third_party/blink/renderer/modules/netinfo/network_information.cc b/third_party/blink/renderer/modules/netinfo/network_information.cc
+--- a/third_party/blink/renderer/modules/netinfo/network_information.cc
++++ b/third_party/blink/renderer/modules/netinfo/network_information.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ 
+ #include "base/time/time.h"
++#include "components/fury/fury_config.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_connection_type.h"

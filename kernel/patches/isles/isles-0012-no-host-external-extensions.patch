@@ -1,0 +1,36 @@
+From: Isles Browser Contributors
+Subject: Do not install extensions registered on the host machine
+
+Chromium (branded or not) installs every extension listed under
+HKLM/HKCU\Software\Google\Chrome\Extensions, in external_extensions.json and
+in the per-user "External Extensions" folders, plus preinstalled web apps.
+Other software on an employee's PC uses these to push extensions into
+Chrome; in our browser they would show up identically in every environment.
+
+--disable-default-apps already skips exactly those providers (policy-forced
+extensions are unaffected). Force it on in the browser process so it does
+not depend on the launcher.
+
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index 33a3b38..363375b 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1228,6 +1228,18 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+   }
+ #endif  // !defined(BUILDING_CHROME_RENDERER)
+ 
++#if !defined(BUILDING_CHROME_RENDERER)
++  // Isles Browser: never install extensions that other software registered on this
++  // machine (registry, external_extensions.json, "External Extensions"
++  // folders), and no preinstalled web apps. They would be the same in every
++  // environment and link the environments to each other. Extensions come only
++  // from the environment's own profile or from policy.
++  if (!command_line.HasSwitch(switches::kProcessType)) {
++    base::CommandLine::ForCurrentProcess()->AppendSwitch(
++        switches::kDisableDefaultApps);
++  }
++#endif  // !defined(BUILDING_CHROME_RENDERER)
++
+ #if !defined(BUILDING_CHROME_RENDERER)
+   const bool is_browser = !command_line.HasSwitch(switches::kProcessType);
+ #if BUILDFLAG(IS_WIN)

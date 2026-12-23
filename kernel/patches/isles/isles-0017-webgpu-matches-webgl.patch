@@ -1,0 +1,58 @@
+From: Isles Browser Contributors
+Subject: Config check: WebGPU must describe the same GPU as WebGL
+
+gpu.webgpu.* is optional in Fury's schema, and without it navigator.gpu
+reported the host's adapter ("intel" / "gen-12lp") next to a WebGL renderer
+naming an RTX 4060. A config now either sets gpu.noWebgpuAdapter, or names
+gpu.webgpu.vendor and gpu.webgpu.architecture, with the vendor matching the
+one in UNMASKED_VENDOR_WEBGL ("Google Inc. (NVIDIA)" -> "nvidia").
+---
+diff --git a/components/fury/fury_config.cc b/components/fury/fury_config.cc
+--- a/components/fury/fury_config.cc
++++ b/components/fury/fury_config.cc
+@@ -16,6 +16,7 @@
+ #include "base/memory/shared_memory_switch.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
+ #include "base/no_destructor.h"
+ #include "base/values.h"
+ #include "build/build_config.h"
+@@ -458,6 +459,37 @@
+     return fail("one of fontsHidden / fonts must be a non-empty list");
+   }
+ 
++  // WebGPU describes the same card as WebGL (isles-0017). gpu.webgpu.* is
++  // optional in Fury's schema, and without it navigator.gpu reported the host's
++  // card: "intel" / "gen-12lp" next to a WebGL renderer naming an RTX 4060. So
++  // a config either says there is no adapter, or names its vendor and
++  // architecture, and the vendor has to be the one in the WebGL vendor string
++  // ("Google Inc. (NVIDIA)" -> "nvidia").
++  {
++    const base::Value* none = dict.FindByDottedPath("gpu.noWebgpuAdapter");
++    const std::string* vendor = String(dict, "gpu.webgpu.vendor");
++    const std::string* architecture = String(dict, "gpu.webgpu.architecture");
++    if (none && none->GetBool()) {
++      if (vendor || architecture) {
++        return fail("gpu.noWebgpuAdapter contradicts gpu.webgpu.vendor/"
++                    "architecture");
++      }
++    } else {
++      if (!vendor || vendor->empty() || !architecture ||
++          architecture->empty()) {
++        return fail("gpu.webgpu.vendor and gpu.webgpu.architecture are "
++                    "required unless gpu.noWebgpuAdapter is true");
++      }
++      const std::string webgl_vendor = base::ToLowerASCII(
++          *String(dict, "gpu.webglParams.UNMASKED_VENDOR_WEBGL"));
++      if (webgl_vendor.find("(" + base::ToLowerASCII(*vendor) + ")") ==
++          std::string::npos) {
++        return fail("gpu.webgpu.vendor does not match "
++                    "gpu.webglParams.UNMASKED_VENDOR_WEBGL");
++      }
++    }
++  }
++
+   if (const std::string* type = String(dict, "netinfo.effectiveType")) {
+     if (*type != "slow-2g" && *type != "2g" && *type != "3g" && *type != "4g") {
+       return fail("netinfo.effectiveType must be slow-2g, 2g, 3g or 4g");

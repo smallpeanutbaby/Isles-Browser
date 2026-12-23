@@ -1,0 +1,112 @@
+From: Isles Browser Contributors
+Subject: Font filter: check the resolved typeface by all its names, not only the name the page wrote
+
+The 0050/0051 filter compared the family name the page asked for with the
+config's list. DirectWrite resolves every localized family name, so on a
+Chinese host "黑体", "楷体", "仿宋" and "等线" reached SimHei, KaiTi, FangSong
+and DengXian while the English names were hidden: measured 2026-11-29, every
+hidden family was still detectable by its Chinese name.
+
+GetFontPlatformData now also checks the typeface it resolved, by every name
+it carries (createFamilyNameIterator plus getFamilyName), with the same
+exemptions as the name check (last resort, suspended for generics). That also
+covers local() (unique-name lookups) and the per-character fallback.
+
+FangSong was also visible by its English name: FuryIsGenericFamily treated
+"fangsong" as a CSS generic. Blink 158 has no such generic keyword, so a page
+writing it names the installed font; removed from the list.
+---
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -75,6 +75,8 @@
+ #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "third_party/blink/renderer/platform/wtf/wtf.h"
++#include "third_party/skia/include/core/SkString.h"
++#include "third_party/skia/include/core/SkTypeface.h"
+ #include "ui/gfx/font_list.h"
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -85,6 +87,8 @@
+ 
+ namespace fury_internal {
+ bool ShouldHideFont(const AtomicString& family, AlternateFontName alternate);
++bool ShouldHideTypeface(const SkTypeface* typeface,
++                        AlternateFontName alternate);
+ }
+ 
+ const char kColorEmojiLocale[] = "und-Zsye";
+@@ -181,8 +185,21 @@
+   }
+ #endif
+ 
+-  return font_platform_data_cache_.GetOrCreateFontPlatformData(
+-      this, font_description, creation_params, alternate_font_name);
++  const FontPlatformData* result =
++      font_platform_data_cache_.GetOrCreateFontPlatformData(
++          this, font_description, creation_params, alternate_font_name);
++  // Isles Browser: the check above compares the name the page wrote, and a typeface
++  // answers to more names than one. DirectWrite resolves every localized family
++  // name, so "黑体" reaches SimHei and "微软雅黑" Microsoft YaHei, while the
++  // config lists them by their English names: on a Chinese host each hidden
++  // family was still found by its Chinese name. So the face that was actually
++  // resolved is checked as well, by all of its names. This also covers local()
++  // (unique-name lookups) and the per-character fallback, which ask by family.
++  if (result && fury_internal::ShouldHideTypeface(result->Typeface(),
++                                                  alternate_font_name)) {
++    return nullptr;
++  }
++  return result;
+ }
+ 
+ void FontCache::AcceptLanguagesChanged(const String& accept_languages) {
+@@ -259,7 +276,7 @@
+          lower == "-webkit-body" || lower == "-webkit-standard" ||
+          lower == "ui-serif" || lower == "ui-sans-serif" ||
+          lower == "ui-monospace" || lower == "ui-rounded" ||
+-         lower == "math" || lower == "emoji" || lower == "fangsong";
++         lower == "math" || lower == "emoji";
+ }
+ 
+ }  // namespace
+@@ -313,6 +330,39 @@
+   return FuryFontHiddenFromPage(family);
+ }
+ 
++// Isles Browser: the rule applied to every family name the typeface carries (all
++// localizations, plus the name Skia reports), not to the name that was asked
++// for. Blocklist: hidden when any of its names is listed. Allowlist: hidden
++// when none is. Same exemptions as ShouldHideFont.
++bool ShouldHideTypeface(const SkTypeface* typeface,
++                        AlternateFontName alternate) {
++  if (!typeface || alternate == AlternateFontName::kLastResort ||
++      g_fury_filter_suspended != 0) {
++    return false;
++  }
++  const FuryFontRule* rule = FuryFonts();
++  if (!rule) {
++    return false;
++  }
++  bool listed = false;
++  if (SkTypeface::LocalizedStrings* names =
++          typeface->createFamilyNameIterator()) {
++    SkTypeface::LocalizedString name;
++    while (!listed && names->next(&name)) {
++      listed = rule->names.count(FuryLower(std::string_view(
++                   name.fString.c_str(), name.fString.size()))) > 0;
++    }
++    names->unref();
++  }
++  if (!listed) {
++    SkString family;
++    typeface->getFamilyName(&family);
++    listed = rule->names.count(
++                 FuryLower(std::string_view(family.c_str(), family.size()))) > 0;
++  }
++  return listed == rule->blocklist;
++}
++
+ }  // namespace fury_internal
+ 
+ // The rule without the two exemptions ShouldHideFont carries. Both are about

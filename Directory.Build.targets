@@ -1,0 +1,34 @@
+<Project>
+  <!--
+    AwAUI.Desktop.<OS> NuGet 包通过 buildTransitive 自动往 Compile 注入位于 NuGet 缓存目录的
+    *.Bootstrap.cs 垫片文件（不在仓库根目录下，读不到 .editorconfig）。
+    此目标为每个第三方垫片分别生成独立的 [绝对路径] + generated_code = true 段落，
+    在不放宽本仓库任何一条 StyleCop / Roslyn 规则的前提下避免第三方 NuGet 文件触发 SA1600/SA1633。
+  -->
+  <Target Name="MarkAwAUIBootstrapAsGenerated" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_AwAUIBootstrapFiles Include="@(Compile)"
+                            Condition="!$([System.String]::Copy('%(Compile.FullPath)').StartsWith('$(MSBuildThisFileDirectory)', System.StringComparison.OrdinalIgnoreCase)) and $([System.String]::Copy('%(Compile.FullPath)').IndexOf('buildTransitive', System.StringComparison.OrdinalIgnoreCase)) &gt;= 0 and $([System.String]::Copy('%(Compile.Filename)%(Compile.Extension)').StartsWith('AwAUI.Desktop.')) and $([System.String]::Copy('%(Compile.Filename)%(Compile.Extension)').EndsWith('.Bootstrap.cs'))" />
+    </ItemGroup>
+
+    <PropertyGroup Condition="'@(_AwAUIBootstrapFiles)' != ''">
+      <_AwAUIGlobalConfigPath>$(IntermediateOutputPath)AwAUI.Bootstrap.globalconfig</_AwAUIGlobalConfigPath>
+    </PropertyGroup>
+
+    <ItemGroup Condition="'@(_AwAUIBootstrapFiles)' != ''">
+      <_AwAUIGlobalConfigLines Include="is_global = true" />
+      <_AwAUIGlobalConfigLines Include="[$([System.String]::Copy('%(_AwAUIBootstrapFiles.FullPath)').Replace('\', '/'))]%0Agenerated_code = true" />
+    </ItemGroup>
+
+    <WriteLinesToFile Condition="'@(_AwAUIBootstrapFiles)' != ''"
+                      File="$(_AwAUIGlobalConfigPath)"
+                      Lines="@(_AwAUIGlobalConfigLines)"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+
+    <ItemGroup Condition="'@(_AwAUIBootstrapFiles)' != ''">
+      <EditorConfigFiles Include="$(_AwAUIGlobalConfigPath)" />
+      <FileWrites Include="$(_AwAUIGlobalConfigPath)" />
+    </ItemGroup>
+  </Target>
+</Project>

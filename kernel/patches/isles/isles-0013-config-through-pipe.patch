@@ -1,0 +1,58 @@
+From: Isles Browser Contributors
+Subject: Accept the fingerprint config through an anonymous pipe on Windows
+
+The launcher hands the config over through an inheritable anonymous pipe,
+so the persona never lands in a file. When the writer closes its end,
+ReadFile fails with ERROR_BROKEN_PIPE; base::File only maps
+ERROR_HANDLE_EOF to end-of-file, so every pipe-delivered config was
+rejected at its last read. A file handle still works as before.
+
+The os_crypt key reader needs no change: it stops after exactly 32 bytes.
+
+diff --git a/components/fury/fury_config.cc b/components/fury/fury_config.cc
+index 23b07bc..7f99571 100644
+--- a/components/fury/fury_config.cc
++++ b/components/fury/fury_config.cc
+@@ -18,6 +18,11 @@
+ #include "base/strings/string_split.h"
+ #include "base/no_destructor.h"
+ #include "base/values.h"
++#include "build/build_config.h"
++
++#if BUILDFLAG(IS_WIN)
++#include <windows.h>
++#endif
+ 
+ namespace fury {
+ 
+@@ -68,12 +73,30 @@ std::optional<std::string> ReadAll(base::File& file) {
+     // span(buf), not span(buf, sizeof(buf)): the two-argument form is the one
+     // -Wunsafe-buffer-usage rejects, and deducing the extent from the array is
+     // both safe and one fewer place for the size to be wrong.
++#if BUILDFLAG(IS_WIN)
++    // Isles Browser: the launcher passes the config through an anonymous pipe so it
++    // never touches the disk. Windows reports the writer closing the pipe as
++    // ERROR_BROKEN_PIPE, which base::File treats as a failed read, not EOF; and
++    // by the time base::File returns, its trace and blocking-call scopes may
++    // have overwritten the last error. So read the handle directly here.
++    DWORD read = 0;
++    if (!::ReadFile(file.GetPlatformFile(), buf, sizeof(buf), &read, nullptr)) {
++      const DWORD error = ::GetLastError();
++      if (error == ERROR_BROKEN_PIPE || error == ERROR_HANDLE_EOF) {
++        break;
++      }
++      LOG(ERROR) << "fury: reading fingerprint config, error " << error;
++      return std::nullopt;
++    }
++    std::optional<size_t> n = read;
++#else
+     std::optional<size_t> n =
+         file.ReadAtCurrentPos(base::as_writable_byte_span(base::span(buf)));
+     if (!n.has_value()) {
+       LOG(ERROR) << "fury: reading fingerprint config";
+       return std::nullopt;
+     }
++#endif
+     if (*n == 0) {
+       break;
+     }

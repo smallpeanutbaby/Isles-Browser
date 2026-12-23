@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    env:
+      CI: "true"
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore dependencies
+        run: dotnet restore IslesBrowser.sln
+
+      - name: Build solution (warnings as errors + StyleCop doc checks)
+        run: dotnet build IslesBrowser.sln --configuration Release --no-restore
+
+      - name: Run unit and compliance tests
+        run: dotnet test IslesBrowser.sln --configuration Release --no-build --verbosity normal
+
+      - name: Verify kernel patch config-key consistency
+        shell: pwsh
+        run: ./kernel/scripts/check-config-keys.ps1

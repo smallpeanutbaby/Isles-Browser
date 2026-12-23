@@ -1,0 +1,27 @@
+# .NET build artifacts
+bin/
+obj/
+artifacts/
+*.user
+*.suo
+*.vs/
+.vs/
+.idea/
+.vscode/
+
+# Compiled browser kernels (large binaries; synced locally via kernel/scripts/sync-kernel.ps1)
+kernel/current/
+kernel/previous/
+kernel/current.new/
+kernel/swap/
+
+# Local runtime data & secrets
+*.db
+*.db-shm
+*.db-wal
+*.key
+secrets/
+
+# OS files
+Thumbs.db
+.DS_Store

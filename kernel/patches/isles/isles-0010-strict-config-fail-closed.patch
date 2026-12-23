@@ -1,0 +1,438 @@
+From: Isles Browser Contributors
+Subject: Strict fingerprint config validation; refuse to start without a config
+
+Fury's consumers fall back to the host's real value whenever a key is
+missing, misspelt or of the wrong type, and a browser started without any
+config runs as plain Chromium. On our machines that real value is the
+employee's own IP (WebRTC), timezone, language, location, GPU and fonts.
+
+- fury_config.cc: whitelist every key the series reads, with its type;
+  reject unknown keys, wrong types, missing required keys and implausible
+  values (WebRTC policy must be disable_non_proxied_udp, publicIp must be
+  IPv4, deviceMemory must be a value desktop Chrome reports: 2 4 8 16 32,
+  see approximated_device_memory.cc; screen sizes, coordinates,
+  non-empty voices and font rule, desktop only).
+- content_main_runner_impl.cc: the browser process exits with code 78 when
+  it has no config, or when given the other platform's config switch.
+  --isles-allow-unconfigured opts out (development only).
+
+diff --git a/components/fury/fury_config.cc b/components/fury/fury_config.cc
+--- a/components/fury/fury_config.cc
++++ b/components/fury/fury_config.cc
+@@ -4,12 +4,18 @@
+ 
+ #include "components/fury/fury_config.h"
+ 
++#include <array>
++#include <cmath>
+ #include <string>
++#include <string_view>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/json/json_reader.h"
+ #include "base/logging.h"
+ #include "base/memory/shared_memory_switch.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
+ #include "base/no_destructor.h"
+ #include "base/values.h"
+ 
+@@ -81,6 +87,349 @@
+   return out;
+ }
+ 
++// ---------------------------------------------------------------------------
++// Isles Browser: strict validation.
++//
++// Every consumer of the config falls back to the host's real value when its
++// key is missing or has the wrong type. On a company machine in China that
++// real value is the employee's own IP, timezone, language and location, so a
++// typo in the launcher must stop the browser instead of quietly exposing them.
++// The rules below list every key the patch series reads; anything else, a
++// wrong type, a missing required key or an implausible value is rejected.
++// ---------------------------------------------------------------------------
++
++enum class Kind { kInt, kNumber, kString, kBool, kStringList, kIntOrString };
++
++struct Rule {
++  std::string_view pattern;  // dotted path; "*" matches exactly one segment
++  Kind kind;
++  bool required;
++};
++
++// Specific rules come before the wildcard rule that would also match them.
++constexpr auto kRules = std::to_array<Rule>({
++    {"schema_version", Kind::kInt, true},
++
++    {"noise.canvasSeed", Kind::kInt, true},
++    {"noise.clientRectsSeed", Kind::kInt, true},
++    {"noise.audioSeed", Kind::kInt, true},
++
++    {"navigator.userAgent", Kind::kString, true},
++    {"navigator.platform", Kind::kString, true},
++    {"navigator.languages", Kind::kStringList, true},
++    {"navigator.hardwareConcurrency", Kind::kInt, true},
++    {"navigator.deviceMemory", Kind::kNumber, true},
++    {"navigator.maxTouchPoints", Kind::kInt, false},
++
++    {"clientHints.platform", Kind::kString, true},
++    {"clientHints.platformVersion", Kind::kString, true},
++    {"clientHints.architecture", Kind::kString, true},
++    {"clientHints.bitness", Kind::kString, true},
++    {"clientHints.fullVersion", Kind::kString, true},
++    {"clientHints.brands", Kind::kStringList, true},
++    {"clientHints.fullVersionList", Kind::kStringList, true},
++    {"clientHints.model", Kind::kString, false},
++    {"clientHints.mobile", Kind::kBool, false},
++    {"clientHints.wow64", Kind::kBool, false},
++    {"clientHints.formFactors", Kind::kStringList, false},
++
++    {"screen.width", Kind::kInt, true},
++    {"screen.height", Kind::kInt, true},
++    {"screen.availWidth", Kind::kInt, true},
++    {"screen.availHeight", Kind::kInt, true},
++    {"screen.colorDepth", Kind::kInt, true},
++    {"screen.devicePixelRatio", Kind::kNumber, true},
++    {"screen.availLeft", Kind::kInt, false},
++    {"screen.availTop", Kind::kInt, false},
++    {"screen.chromeWidthDelta", Kind::kInt, false},
++    {"screen.chromeHeightDelta", Kind::kInt, false},
++    {"screen.scrollbarWidth", Kind::kInt, false},
++
++    {"mobile.enabled", Kind::kBool, false},
++
++    {"gpu.webglParams.UNMASKED_VENDOR_WEBGL", Kind::kString, true},
++    {"gpu.webglParams.UNMASKED_RENDERER_WEBGL", Kind::kString, true},
++    {"gpu.webglParams.*", Kind::kIntOrString, false},
++    {"gpu.shaderPrecision.*.*", Kind::kString, false},
++    {"gpu.webgl1Extensions", Kind::kStringList, false},
++    {"gpu.webgl2Extensions", Kind::kStringList, false},
++    {"gpu.webglExtensions", Kind::kStringList, false},
++    {"gpu.webgpu.features", Kind::kStringList, false},
++    {"gpu.webgpu.vendor", Kind::kString, false},
++    {"gpu.webgpu.architecture", Kind::kString, false},
++    {"gpu.webgpu.device", Kind::kString, false},
++    {"gpu.webgpu.description", Kind::kString, false},
++    {"gpu.webgpu.limits.*", Kind::kNumber, false},
++    {"gpu.noWebgpuAdapter", Kind::kBool, false},
++
++    {"audio.baseLatency", Kind::kNumber, false},
++    {"audio.outputLatency", Kind::kNumber, false},
++
++    {"speech.voices", Kind::kStringList, true},
++    {"fontsHidden", Kind::kStringList, false},
++    {"fonts", Kind::kStringList, false},
++
++    {"mediaDevices.audioInputCount", Kind::kInt, false},
++    {"mediaDevices.audioOutputCount", Kind::kInt, false},
++    {"mediaDevices.videoInputCount", Kind::kInt, false},
++
++    {"webrtc.ipHandlingPolicy", Kind::kString, true},
++    {"webrtc.publicIp", Kind::kString, true},
++    {"webrtc.hostName", Kind::kString, false},
++
++    {"locale.timezone", Kind::kString, true},
++    {"locale.locale", Kind::kString, true},
++
++    {"geolocation.latitude", Kind::kNumber, true},
++    {"geolocation.longitude", Kind::kNumber, true},
++    {"geolocation.accuracy", Kind::kNumber, false},
++
++    {"engine.jsHeapSizeLimit", Kind::kNumber, false},
++
++    {"battery.charging", Kind::kBool, true},
++    {"battery.level", Kind::kNumber, true},
++    {"battery.chargingTime", Kind::kNumber, true},
++    {"battery.dischargingTime", Kind::kNumber, true},
++
++    {"netinfo.effectiveType", Kind::kString, false},
++    {"netinfo.rtt", Kind::kInt, false},
++    {"netinfo.downlink", Kind::kNumber, false},
++    {"netinfo.saveData", Kind::kBool, false},
++
++    {"automation.hideTraces", Kind::kBool, false},
++
++    {"window.profileName", Kind::kString, false},
++});
++
++std::vector<std::string_view> Segments(std::string_view path) {
++  return base::SplitStringPiece(path, ".", base::KEEP_WHITESPACE,
++                                base::SPLIT_WANT_ALL);
++}
++
++// True when `pattern` matches `path` exactly (prefix == false) or when
++// `path` is a strict prefix of what `pattern` describes (prefix == true).
++bool Matches(std::string_view pattern, std::string_view path, bool prefix) {
++  std::vector<std::string_view> want = Segments(pattern);
++  std::vector<std::string_view> have = Segments(path);
++  if (prefix ? have.size() >= want.size() : have.size() != want.size()) {
++    return false;
++  }
++  for (size_t i = 0; i < have.size(); ++i) {
++    if (want[i] != "*" && want[i] != have[i]) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool KindMatches(Kind kind, const base::Value& value) {
++  switch (kind) {
++    case Kind::kInt:
++      return value.is_int();
++    case Kind::kNumber:
++      return (value.is_int() || value.is_double()) &&
++             std::isfinite(value.GetIfDouble().value_or(NAN));
++    case Kind::kString:
++      return value.is_string();
++    case Kind::kBool:
++      return value.is_bool();
++    case Kind::kIntOrString:
++      return value.is_int() || value.is_string();
++    case Kind::kStringList: {
++      if (!value.is_list()) {
++        return false;
++      }
++      for (const base::Value& item : value.GetList()) {
++        if (!item.is_string()) {
++          return false;
++        }
++      }
++      return true;
++    }
++  }
++  return false;
++}
++
++bool CheckShape(const base::DictValue& dict,
++                const std::string& prefix,
++                std::string* error) {
++  for (const auto [key, value] : dict) {
++    const std::string path = prefix.empty() ? key : prefix + "." + key;
++    const Rule* leaf = nullptr;
++    bool branch = false;
++    for (const Rule& rule : kRules) {
++      if (!leaf && Matches(rule.pattern, path, /*prefix=*/false)) {
++        leaf = &rule;
++      }
++      if (Matches(rule.pattern, path, /*prefix=*/true)) {
++        branch = true;
++      }
++    }
++    if (value.is_dict() && branch) {
++      if (!CheckShape(value.GetDict(), path, error)) {
++        return false;
++      }
++      continue;
++    }
++    if (!leaf) {
++      *error = "unknown key " + path;
++      return false;
++    }
++    if (!KindMatches(leaf->kind, value)) {
++      *error = "wrong type for " + path +
++               " (integers must fit in 32 bits, numbers must be finite)";
++      return false;
++    }
++  }
++  return true;
++}
++
++double Number(const base::DictValue& dict, std::string_view path) {
++  const base::Value* v = dict.FindByDottedPath(path);
++  return v ? v->GetIfDouble().value_or(NAN) : NAN;
++}
++
++const std::string* String(const base::DictValue& dict, std::string_view path) {
++  const base::Value* v = dict.FindByDottedPath(path);
++  return v ? v->GetIfString() : nullptr;
++}
++
++const base::ListValue* List(const base::DictValue& dict,
++                            std::string_view path) {
++  const base::Value* v = dict.FindByDottedPath(path);
++  return v ? v->GetIfList() : nullptr;
++}
++
++bool InRange(double value, double low, double high) {
++  return value >= low && value <= high;
++}
++
++bool IsIPv4(std::string_view text) {
++  std::vector<std::string_view> parts = Segments(text);
++  if (parts.size() != 4) {
++    return false;
++  }
++  for (std::string_view part : parts) {
++    unsigned value = 0;
++    if (part.empty() || part.size() > 3 || part.front() == '+' ||
++        !base::StringToUint(part, &value) || value > 255) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool CheckValues(const base::DictValue& dict, std::string* error) {
++  for (const Rule& rule : kRules) {
++    if (rule.required && !dict.FindByDottedPath(rule.pattern)) {
++      *error = "missing required key " + std::string(rule.pattern);
++      return false;
++    }
++  }
++
++  auto fail = [error](std::string message) {
++    *error = std::move(message);
++    return false;
++  };
++
++  const base::ListValue* languages = List(dict, "navigator.languages");
++  if (languages->empty()) {
++    return fail("navigator.languages is empty");
++  }
++  for (const base::Value& language : *languages) {
++    if (language.GetString().empty()) {
++      return fail("navigator.languages has an empty entry");
++    }
++  }
++  if (!InRange(Number(dict, "navigator.hardwareConcurrency"), 1, 128)) {
++    return fail("navigator.hardwareConcurrency must be 1..128");
++  }
++  {
++    const double memory = Number(dict, "navigator.deviceMemory");
++    constexpr auto kBuckets = std::to_array<double>({2, 4, 8, 16, 32});
++    bool ok = false;
++    for (double bucket : kBuckets) {
++      ok = ok || memory == bucket;
++    }
++    if (!ok) {
++      return fail("navigator.deviceMemory must be one of 2 4 8 16 32");
++    }
++  }
++  if (dict.FindByDottedPath("navigator.maxTouchPoints") &&
++      !InRange(Number(dict, "navigator.maxTouchPoints"), 0, 32)) {
++    return fail("navigator.maxTouchPoints must be 0..32");
++  }
++
++  const double width = Number(dict, "screen.width");
++  const double height = Number(dict, "screen.height");
++  if (!InRange(width, 320, 16384) || !InRange(height, 320, 16384)) {
++    return fail("screen.width/height must be 320..16384");
++  }
++  if (!InRange(Number(dict, "screen.availWidth"), 1, width) ||
++      !InRange(Number(dict, "screen.availHeight"), 1, height)) {
++    return fail("screen.availWidth/availHeight must be within the screen");
++  }
++  if (!InRange(Number(dict, "screen.devicePixelRatio"), 0.5, 5)) {
++    return fail("screen.devicePixelRatio must be 0.5..5");
++  }
++  {
++    const double depth = Number(dict, "screen.colorDepth");
++    if (depth != 24 && depth != 30 && depth != 32 && depth != 48) {
++      return fail("screen.colorDepth must be 24, 30, 32 or 48");
++    }
++  }
++
++  if (const base::Value* mobile = dict.FindByDottedPath("mobile.enabled");
++      mobile && mobile->GetBool()) {
++    return fail("mobile.enabled is not supported (desktop-only build)");
++  }
++
++  // The only policy that keeps WebRTC from going around the proxy.
++  if (*String(dict, "webrtc.ipHandlingPolicy") != "disable_non_proxied_udp") {
++    return fail("webrtc.ipHandlingPolicy must be disable_non_proxied_udp");
++  }
++  if (!IsIPv4(*String(dict, "webrtc.publicIp"))) {
++    return fail("webrtc.publicIp must be the proxy exit as dotted IPv4");
++  }
++
++  if (String(dict, "locale.timezone")->empty() ||
++      String(dict, "locale.locale")->empty()) {
++    return fail("locale.timezone and locale.locale must not be empty");
++  }
++
++  if (!InRange(Number(dict, "geolocation.latitude"), -90, 90) ||
++      !InRange(Number(dict, "geolocation.longitude"), -180, 180)) {
++    return fail("geolocation.latitude/longitude out of range");
++  }
++  if (dict.FindByDottedPath("geolocation.accuracy") &&
++      !(Number(dict, "geolocation.accuracy") > 0)) {
++    return fail("geolocation.accuracy must be > 0");
++  }
++
++  if (!InRange(Number(dict, "battery.level"), 0, 1)) {
++    return fail("battery.level must be 0..1");
++  }
++
++  // An empty voice list makes the voice filter let the host's whole list
++  // through, Chinese voices included.
++  if (List(dict, "speech.voices")->empty()) {
++    return fail("speech.voices must not be empty");
++  }
++  // Without a font rule the host's fonts (Chinese ones included) are visible.
++  const base::ListValue* hidden = List(dict, "fontsHidden");
++  const base::ListValue* shown = List(dict, "fonts");
++  if ((!hidden || hidden->empty()) && (!shown || shown->empty())) {
++    return fail("one of fontsHidden / fonts must be a non-empty list");
++  }
++
++  if (const std::string* type = String(dict, "netinfo.effectiveType")) {
++    if (*type != "slow-2g" && *type != "2g" && *type != "3g" && *type != "4g") {
++      return fail("netinfo.effectiveType must be slow-2g, 2g, 3g or 4g");
++    }
++  }
++  return true;
++}
++
+ }  // namespace
+ 
+ FuryConfig::FuryConfig() = default;
+@@ -132,6 +481,12 @@
+     return false;
+   }
+ 
++  std::string error;
++  if (!CheckShape(dict, std::string(), &error) || !CheckValues(dict, &error)) {
++    LOG(ERROR) << "isles: fingerprint config rejected: " << error;
++    return false;
++  }
++
+   auto* config = new FuryConfig();
+   config->storage_ = std::make_unique<Storage>(std::move(dict));
+   g_config = config;
+diff --git a/content/app/content_main_runner_impl.cc b/content/app/content_main_runner_impl.cc
+--- a/content/app/content_main_runner_impl.cc
++++ b/content/app/content_main_runner_impl.cc
+@@ -996,6 +996,31 @@
+       }
+     }
+ #endif
++
++    // Isles Browser: never run as a plain Chromium. Without a config every patch
++    // falls back to the host's real values (IP via WebRTC, timezone, language,
++    // GPU, fonts) — which is what a pinned taskbar icon, a default-browser
++    // link, a PWA shortcut or a hand-started exe would get. The launcher is
++    // the only supported way in; a developer can opt out explicitly.
++    static constexpr char kAllowUnconfigured[] = "isles-allow-unconfigured";
++#if BUILDFLAG(IS_WIN)
++    const bool other_platform_switch =
++        command_line.HasSwitch(fury::switches::kFingerprintFd);
++#else
++    const bool other_platform_switch =
++        command_line.HasSwitch(fury::switches::kFingerprintFileHandle);
++#endif
++    if (other_platform_switch) {
++      LOG(ERROR) << "isles: fingerprint switch for another platform; refusing to "
++                    "start";
++      base::Process::TerminateCurrentProcessImmediately(78);
++    }
++    if (!fury::FuryConfig::Get() &&
++        !command_line.HasSwitch(kAllowUnconfigured)) {
++      LOG(ERROR) << "isles: no fingerprint config; refusing to start (start "
++                    "profiles from the launcher)";
++      base::Process::TerminateCurrentProcessImmediately(78);
++    }
+   } else if (command_line.HasSwitch(fury::switches::kFingerprintHandle)) {
+     if (!fury::FuryConfig::InitializeInChild(command_line.GetSwitchValueASCII(
+             fury::switches::kFingerprintHandle))) {

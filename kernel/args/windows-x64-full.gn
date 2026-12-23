@@ -1,0 +1,50 @@
+# Windows x64 — Full Codec Compatibility (for local/personal self-builds)
+#
+# Enables H.264/AAC codec support (`proprietary_codecs = true`, `ffmpeg_branding = "Chrome"`)
+# so media capability probes (`canPlayType`) match stock Chrome.
+#
+# FFmpeg (LGPL-2.1-or-later) is built as a standalone shared library (`ffmpeg.dll`) via
+# `is_component_ffmpeg = true` so end users can inspect or replace it per LGPL-2.1.
+#
+# Compliance notice: Compiling from source for personal use is straightforward, while
+# public commercial redistribution of binaries containing patented codecs (H.264/AAC)
+# may require applicable third-party patent licenses. For unrestricted public binary
+# redistribution, use `windows-x64-oss.gn` instead.
+#
+# Note: `alternate_cdm_storage_id_key` is intentionally omitted from git and injected
+# into `<out>/args.gn` at build time by `kernel/scripts/build.ps1`.
+
+target_os = "win"
+target_cpu = "x64"
+
+is_debug = false
+is_component_build = false
+is_component_ffmpeg = true
+is_official_build = false
+chrome_pgo_phase = 0
+dcheck_always_on = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# H.264 / AAC compatibility for local/personal builds
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# Unbranded build with no Google API credentials
+is_chrome_branded = false
+use_official_google_api_keys = false
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+
+# Widevine support is compiled in, but Widevine CDM binaries are NEVER bundled or redistributed.
+enable_widevine = true
+bundle_widevine_cdm = false
+enable_cdm_host_verification = true
+enable_cdm_storage_id = true
+
+# Avoid enabling Chromium field-trial test experiments that real browsers do not share.
+disable_fieldtrial_testing_config = true
+enable_remoting = false
+use_siso = false

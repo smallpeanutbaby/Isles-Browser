@@ -1,0 +1,74 @@
+From: Isles Browser Contributors
+Subject: Refuse to run on an invalid timezone, locale or cookie key
+
+Fury logs and carries on, which leaves the renderer on the host's timezone
+and locale (Asia/Shanghai, zh-CN on our machines) and, for the os_crypt key,
+falls back to the machine key so the cookie store deletes every cookie it
+can no longer decrypt. Make all three fatal. A key switch that is absent is
+still allowed (no config means the browser does not start anyway, see
+isles-0010).
+
+diff --git a/components/fury/key_provider/fury_key.cc b/components/fury/key_provider/fury_key.cc
+--- a/components/fury/key_provider/fury_key.cc
++++ b/components/fury/key_provider/fury_key.cc
+@@ -63,8 +63,7 @@
+   if (!base::StringToUint(command_line.GetSwitchValueASCII(kOsCryptHandleSwitch),
+                           &raw) ||
+       raw == 0) {
+-    LOG(ERROR) << "fury: --" << kOsCryptHandleSwitch << " is not a valid handle";
+-    return;
++    LOG(FATAL) << "isles: --" << kOsCryptHandleSwitch << " is not a valid handle";
+   }
+   base::File file(base::win::Uint32ToHandle(raw));
+ #else
+@@ -75,9 +74,8 @@
+   if (!base::StringToInt(command_line.GetSwitchValueASCII(kOsCryptFdSwitch),
+                          &fd) ||
+       fd < 0) {
+-    LOG(ERROR) << "fury: --" << kOsCryptFdSwitch
++    LOG(FATAL) << "isles: --" << kOsCryptFdSwitch
+                << " is not a valid descriptor";
+-    return;
+   }
+   base::File file(fd);
+ #endif
+@@ -103,9 +101,10 @@
+     filled += *n;
+   }
+   if (filled != kSize) {
+-    LOG(ERROR) << "fury: os_crypt key was " << filled << " bytes, expected "
++    // Isles Browser: falling back to the machine key would make every "f10" cookie
++    // undecryptable, and the cookie store deletes what it cannot decrypt.
++    LOG(FATAL) << "isles: os_crypt key was " << filled << " bytes, expected "
+                << kSize;
+-    return;
+   }
+ 
+   Storage() = buffer;
+diff --git a/third_party/blink/renderer/core/inspector/locale_controller.cc b/third_party/blink/renderer/core/inspector/locale_controller.cc
+--- a/third_party/blink/renderer/core/inspector/locale_controller.cc
++++ b/third_party/blink/renderer/core/inspector/locale_controller.cc
+@@ -74,8 +74,8 @@
+         std::optional<base::i18n::LanguageTag> tag =
+             base::i18n::GetLanguageTagFromString(*locale);
+         if (!tag) {
+-          LOG(ERROR) << "fury: invalid locale " << *locale;
+-          return;
++          // Isles Browser: refuse rather than keep the host locale (e.g. zh-CN).
++          LOG(FATAL) << "isles: invalid locale " << *locale;
+         }
+         base::AutoLock locker(instance().lock_);
+         instance().UpdateLocale(*tag);
+diff --git a/third_party/blink/renderer/core/timezone/timezone_controller.cc b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+--- a/third_party/blink/renderer/core/timezone/timezone_controller.cc
++++ b/third_party/blink/renderer/core/timezone/timezone_controller.cc
+@@ -139,7 +139,8 @@
+         if (SetIcuTimeZoneAndNotifyV8(id)) {
+           instance().override_timezone_id_ = id;
+         } else {
+-          LOG(ERROR) << "fury: invalid timezone " << *timezone;
++          // Isles Browser: an ID ICU rejects would leave the host timezone in place.
++          LOG(FATAL) << "isles: invalid timezone " << *timezone;
+         }
+       }
+     }

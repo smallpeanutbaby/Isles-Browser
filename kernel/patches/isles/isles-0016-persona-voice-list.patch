@@ -1,0 +1,182 @@
+From: Isles Browser Contributors
+Subject: Speech voices: build the persona's list instead of narrowing the host's
+
+0041 narrowed the host's voices to the names in speech.voices. A Chinese
+Windows host has Huihui, Kangkang and Yaoyao and no David or Zira, so the
+filter matched nothing, and the fallback for that case handed the page the
+host's whole list: 22 voices, the Chinese ones first. The filter was also
+applied once, in getVoices(), so a later list from the browser went through
+unfiltered.
+
+New required key speech.voiceList: the persona's list in order, one
+"name|lang|local" or "name|lang|remote" entry per voice, built in
+OnSetVoiceList the way SendVoiceListToObserver builds it (voiceURI = name,
+the first is the default), on every list the browser sends. speak() still
+uses the host's engine, which picks a voice by language when it does not know
+the name. speech.voices becomes optional; if used, it now filters every list
+and an empty match stays empty. The config check rejects malformed entries.
+---
+diff --git a/third_party/blink/renderer/modules/speech/speech_synthesis.cc b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+--- a/third_party/blink/renderer/modules/speech/speech_synthesis.cc
++++ b/third_party/blink/renderer/modules/speech/speech_synthesis.cc
+@@ -154,6 +154,68 @@
+       return;
+     }
+   }
++  // Isles Browser: with an environment config the page never sees the host's
++  // voices. Narrowing them (below) cannot produce a persona's list: a Chinese
++  // Windows host has Huihui, Kangkang and Yaoyao and no David or Zira, so the
++  // filter matched nothing and the old fallback handed the page all 22 host
++  // voices, the Chinese ones first. And it was applied once, in getVoices(), so
++  // a second list from the browser (the extension voices arrive later) went
++  // through unfiltered anyway.
++  //
++  // speech.voiceList is the persona's list as captured, in order, one
++  // "name|lang|local" or "name|lang|remote" entry per voice, and is built here
++  // the way SendVoiceListToObserver (content/browser/speech/
++  // speech_synthesis_impl.cc) builds it: voiceURI = name, the first is the
++  // default. It is rebuilt on every list the browser sends, so the page sees
++  // voiceschanged exactly when it would. speak() still reaches the host's
++  // engine, which picks its own voice for the language when it does not know
++  // the name (TtsControllerImpl::GetMatchingVoice).
++  if (const fury::FuryConfig* config = fury::FuryConfig::Get()) {
++    if (std::optional<std::vector<std::string>> persona =
++            config->GetStringList("speech.voiceList")) {
++      bool first = true;
++      for (const std::string& entry : *persona) {
++        std::vector<std::string> parts = base::SplitString(
++            entry, "|", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++        if (parts.size() != 3) {
++          continue;  // Rejected at startup by the config check.
++        }
++        auto voice = mojom::blink::SpeechSynthesisVoice::New();
++        voice->voice_uri = String::FromUtf8(parts[0]);
++        voice->name = String::FromUtf8(parts[0]);
++        voice->lang = String::FromUtf8(parts[1]);
++        voice->is_local_service = parts[2] == "local";
++        voice->is_default = first;
++        first = false;
++        voice_list_.push_back(
++            MakeGarbageCollected<SpeechSynthesisVoice>(std::move(voice)));
++      }
++      fury_voices_filtered_ = true;
++      VoicesDidChange();
++      return;
++    }
++    // Narrowing by name only, applied to every list the browser sends. A filter
++    // that matches nothing leaves the list empty: an empty list is a
++    // fingerprint, the host's Chinese voices are a leak.
++    if (std::optional<std::vector<std::string>> allowed =
++            config->GetStringList("speech.voices")) {
++      for (auto& mojom_voice : mojom_voices) {
++        if (std::find(allowed->begin(), allowed->end(),
++                      mojom_voice->name.Utf8()) != allowed->end()) {
++          voice_list_.push_back(MakeGarbageCollected<SpeechSynthesisVoice>(
++              std::move(mojom_voice)));
++        }
++      }
++      if (voice_list_.empty() && !mojom_voices.empty()) {
++        LOG(ERROR) << "isles: speech.voices matched none of the "
++                   << mojom_voices.size()
++                   << " host voices; the page sees none";
++      }
++      fury_voices_filtered_ = true;
++      VoicesDidChange();
++      return;
++    }
++  }
+   for (auto& mojom_voice : mojom_voices) {
+     voice_list_.push_back(
+         MakeGarbageCollected<SpeechSynthesisVoice>(std::move(mojom_voice)));
+@@ -165,51 +227,6 @@
+   // Kick off initialization here to ensure voice list gets populated.
+   std::ignore = TryEnsureMojomSynthesis();
+ 
+-  // The voice list is strongly platform-specific — Windows ships "Microsoft …"
+-  // voices, macOS an entirely different set — and phase 0 measured a 19-voice
+-  // gap between a clean Chromium and real Chrome on the same machine. It has to
+-  // move with the persona.
+-  //
+-  // Narrowing only, like fonts (0050), WebGPU features (0032) and devices
+-  // (0060): a voice can be hidden, but one that is not installed cannot be
+-  // synthesised, and advertising it would make speak() fail in a way no real
+-  // machine fails.
+-  //
+-  // Applied once: voice_list_ is repopulated asynchronously by the platform, so
+-  // re-filtering on every call would keep discarding voices that arrive later.
+-  if (!fury_voices_filtered_ && !voice_list_.empty()) {
+-    if (const fury::FuryConfig* config = fury::FuryConfig::Get()) {
+-      if (std::optional<std::vector<std::string>> allowed =
+-              config->GetStringList("speech.voices")) {
+-        fury_voices_filtered_ = true;
+-        HeapVector<Member<SpeechSynthesisVoice>> kept;
+-        kept.reserve(voice_list_.size());
+-        for (const auto& voice : voice_list_) {
+-          const std::string name = voice->name().Utf8();
+-          if (std::find(allowed->begin(), allowed->end(), name) !=
+-              allowed->end()) {
+-            kept.push_back(voice);
+-          }
+-        }
+-        // An empty voice list is itself a fingerprint — no real desktop
+-        // reports zero voices — so a filter that matches nothing is treated as
+-        // a broken persona rather than obeyed.
+-        //
+-        // Found immediately in testing: macOS localises voice names, so a
+-        // persona listing "Alex" and "Samantha" matched none of the installed
+-        // "Альберт" and "Саманта" and narrowed the list to zero. Persona voice
+-        // lists must be captured in the same UI locale the profile runs in.
+-        if (kept.empty()) {
+-          LOG(ERROR) << "fury: speech.voices matched none of the "
+-                     << voice_list_.size() << " installed voices — ignoring. "
+-                     << "Voice names are localised; capture them in the "
+-                     << "profile's own locale.";
+-        } else {
+-          voice_list_.swap(kept);
+-        }
+-      }
+-    }
+-  }
+   return voice_list_;
+ }
+ 
+diff --git a/components/fury/fury_config.cc b/components/fury/fury_config.cc
+--- a/components/fury/fury_config.cc
++++ b/components/fury/fury_config.cc
+@@ -188,7 +188,8 @@
+     {"audio.baseLatency", Kind::kNumber, false},
+     {"audio.outputLatency", Kind::kNumber, false},
+ 
+-    {"speech.voices", Kind::kStringList, true},
++    {"speech.voiceList", Kind::kStringList, true},
++    {"speech.voices", Kind::kStringList, false},
+     {"fontsHidden", Kind::kStringList, false},
+     {"fonts", Kind::kStringList, false},
+ 
+@@ -433,10 +434,22 @@
+     return fail("battery.level must be 0..1");
+   }
+ 
+-  // An empty voice list makes the voice filter let the host's whole list
+-  // through, Chinese voices included.
+-  if (List(dict, "speech.voices")->empty()) {
+-    return fail("speech.voices must not be empty");
++  // The persona's voice list, built as is in the renderer (isles-0016). Without
++  // it the page saw the host's voices, Chinese ones included.
++  {
++    const base::ListValue* voices = List(dict, "speech.voiceList");
++    if (voices->empty()) {
++      return fail("speech.voiceList must not be empty");
++    }
++    for (const base::Value& voice : *voices) {
++      std::vector<std::string_view> parts = base::SplitStringPiece(
++          voice.GetString(), "|", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++      if (parts.size() != 3 || parts[0].empty() || parts[1].empty() ||
++          (parts[2] != "local" && parts[2] != "remote")) {
++        return fail("speech.voiceList entries must be name|lang|local or "
++                    "name|lang|remote: " + voice.GetString());
++      }
++    }
+   }
+   // Without a font rule the host's fonts (Chinese ones included) are visible.
+   const base::ListValue* hidden = List(dict, "fontsHidden");

@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>IslesBrowser.Desktop</RootNamespace>
+    <AwAUIUseMarkup>false</AwAUIUseMarkup>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\IslesBrowser.Core\IslesBrowser.Core.csproj" />
+    <ProjectReference Include="..\IslesBrowser.Infrastructure\IslesBrowser.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AwAUI.Desktop.App" />
+    <PackageReference Include="AwAUI.Arc" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
+  </ItemGroup>
+
+  <!-- 内置多语言 JSON 词条资源，编译进程序集，避免单文件或绿色版拷贝漏文件 -->
+  <ItemGroup>
+    <EmbeddedResource Include="Localization\Locales\*.json" LogicalName="IslesBrowser.Desktop.Localization.Locales.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- 随桌面端构建与发行产物自动附带许可证与第三方声明（含 Unicode License V3 保留要求） -->
+  <ItemGroup>
+    <Content Include="..\..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\NOTICE" Link="NOTICE" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

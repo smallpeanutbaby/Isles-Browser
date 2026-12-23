@@ -1,0 +1,33 @@
+From: Isles Browser Contributors
+Subject: A rejected config exits with 78 like the other refusals, not with a crash
+
+Fury refused a config that failed to load with LOG(FATAL): exit code
+0x80000003 and a crash dump. The local service could not tell "this persona
+was rejected" (isles-0010 logs the reason) from a real crash. Now exit 78, as
+for a missing config.
+---
+diff --git a/content/app/content_main_runner_impl.cc b/content/app/content_main_runner_impl.cc
+--- a/content/app/content_main_runner_impl.cc
++++ b/content/app/content_main_runner_impl.cc
+@@ -973,11 +973,18 @@
+           // future Rust stops passing bInheritHandles = TRUE, the handle simply
+           // is not there, and this is what turns that into a browser which will
+           // not start rather than one quietly running with no persona.
+-          LOG(FATAL) << "fury: fingerprint config could not be loaded";
++          // Isles Browser: exit 78 like every other refusal, not LOG(FATAL). A
++          // crash exits with 0x80000003 and writes a crash dump, so the local
++          // service could not tell "this persona was rejected" (the reason is
++          // in the log line above) from a real crash.
++          LOG(ERROR) << "isles: fingerprint config could not be loaded; "
++                        "refusing to start";
++          base::Process::TerminateCurrentProcessImmediately(78);
+         }
+       } else {
+-        LOG(FATAL) << "fury: --" << fury::switches::kFingerprintFileHandle
+-                   << " is not a valid handle";
++        LOG(ERROR) << "isles: --" << fury::switches::kFingerprintFileHandle
++                   << " is not a valid handle; refusing to start";
++        base::Process::TerminateCurrentProcessImmediately(78);
+       }
+     }
+ #else

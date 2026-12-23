@@ -1,0 +1,56 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.cs]
+indent_size = 4
+
+# 代码规范检查：StyleCop 开启“完整文档注释”和“一文件一类型”两类核心门禁，
+# 排版/命名/顺序类与中文注释冲突的规则关闭，确保编译告警高信噪比。
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.SpacingRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.ReadabilityRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.OrderingRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.NamingRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.MaintainabilityRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.LayoutRules.severity = none
+dotnet_analyzer_diagnostic.category-StyleCop.CSharp.SpecialRules.severity = none
+
+# 一文件一类型，且文件名与类型名一致
+dotnet_diagnostic.SA1402.severity = warning
+dotnet_diagnostic.SA1649.severity = warning
+
+# 注释门禁：所有类型、成员（含 internal/private，私有字段除外，见 stylecop.json）、枚举值、参数、返回值、泛型参数均须补齐
+dotnet_diagnostic.SA1600.severity = warning
+dotnet_diagnostic.SA1602.severity = warning
+dotnet_diagnostic.SA1611.severity = warning
+dotnet_diagnostic.SA1615.severity = warning
+dotnet_diagnostic.SA1618.severity = warning
+
+# 中文注释不要求英文句点与英文固定开头模板
+dotnet_diagnostic.SA1629.severity = none
+dotnet_diagnostic.SA1623.severity = none
+dotnet_diagnostic.SA1642.severity = none
+dotnet_diagnostic.SA1633.severity = none
+
+# .NET 推荐分析器：保留正确性与安全检查，测试项目里允许下划线命名（Method_Scenario_Expected）
+[tests/**.cs]
+dotnet_diagnostic.CA1707.severity = none
+
+[*.{csproj,props,targets,xml}]
+indent_size = 2
+
+[*.ps1]
+indent_size = 2
+end_of_line = crlf
+
+[*.sln]
+end_of_line = crlf
+
+[*.md]
+trim_trailing_whitespace = false

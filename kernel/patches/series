@@ -1,0 +1,66 @@
+# Apply order. Paths are relative to this folder. Lines starting with # are comments.
+# fury/  = Fury v0.10.3 (commit 2b6f9c9d) core/patches/, unmodified, BSD-3-Clause (see fury/LICENSE).
+# isles/ = Isles Browser branding and hardening patches (MIT / BSD-3 compatible).
+# Excluded from fury/:
+#   - 0130-0136 (mobile emulation; desktop-only build)
+#   - 0090 (permissions query without behavior change)
+#   - 0305 (background window)
+#   - 0033 (ClientRects rect-level noise; replaced by isles/isles-0018-glyph-advance-noise.patch)
+#   - 0900 (Fury branding; replaced by isles/isles-0020-branding.patch)
+fury/0001-fp-config-plumbing.patch
+fury/0010-navigator-basic.patch
+fury/0011-navigator-ua-data.patch
+fury/0012-navigator-hardware.patch
+fury/0020-screen-window.patch
+fury/0021-scrollbar-width.patch
+fury/0030-canvas-noise.patch
+fury/0031-webgl-params.patch
+fury/0032-webgpu-adapter.patch
+fury/0040-audio-noise.patch
+fury/0041-speech-voices.patch
+fury/0042-network-speech-voices.patch
+fury/0050-font-fallback-filter.patch
+fury/0051-font-platform-filter.patch
+fury/0052-font-access-filter.patch
+fury/0060-media-devices.patch
+fury/0063-cdm-storage-id-without-rlz.patch
+fury/0064-no-widevine-signing.patch
+fury/0065-mac-cdm-plugin-helper.patch
+fury/0070-webrtc-policy.patch
+fury/0071-webrtc-synthetic-candidates.patch
+fury/0080-timezone-icu.patch
+fury/0081-intl-locale.patch
+fury/0082-geolocation.patch
+fury/0083-last-modified-timezone.patch
+fury/0110-os-crypt-key.patch
+fury/0120-performance-memory.patch
+fury/0121-battery-status.patch
+isles/isles-0001-netinfo-fury-config-include.patch
+fury/0122-network-information.patch
+fury/0123-built-in-ai.patch
+fury/0300-remove-cdc-vars.patch
+fury/0302-devtools-lock.patch
+fury/0303-data-export-lock.patch
+isles/isles-0020-branding.patch
+fury/0901-disable-google-services.patch
+fury/0902-no-api-keys-infobar.patch
+fury/0903-mac-quit-with-last-window.patch
+fury/0904-windows-profile-name.patch
+fury/0905-profile-badge.patch
+fury/0906-translate-without-api-key.patch
+fury/0907-chrome-default-extensions.patch
+fury/0908-extensions-except-keeps-the-rest.patch
+# --- Isles Browser hardening patches ---
+isles/isles-0010-strict-config-fail-closed.patch
+isles/isles-0011-fail-closed-timezone-locale-key.patch
+isles/isles-0012-no-host-external-extensions.patch
+isles/isles-0013-config-through-pipe.patch
+isles/isles-0014-webrtc-second-gate.patch
+isles/isles-0015-font-filter-by-typeface.patch
+isles/isles-0016-persona-voice-list.patch
+isles/isles-0017-webgpu-matches-webgl.patch
+isles/isles-0018-glyph-advance-noise.patch
+isles/isles-0019-config-rejected-exit-78.patch
+isles/isles-0021-no-host-resolver-rules-warning.patch
+isles/isles-0022-profile-badge-z-order.patch
+isles/isles-0023-app-icon.patch
