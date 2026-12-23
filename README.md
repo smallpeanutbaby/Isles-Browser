@@ -22,7 +22,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 
 ---
 
-> **独立项目声明**：Isles Browser 是完全独立的个人开源项目，与 Google LLC 或 The Fury Authors 没有任何从属、背书或赞助关系。完整许可证、商标声明与第三方依赖文本请查阅 [NOTICE](NOTICE) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+> **独立开源声明**：Isles Browser 是完全独立的个人开源项目，完整许可证、商标声明与第三方开源归属文本见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 ## 界面预览
 
@@ -279,9 +279,9 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 
 ## 56 个补丁全景
 
-完整应用顺序见 [kernel/patches/series](kernel/patches/series)，由 **41 个未修改的 Fury BSD-3 基础补丁** + **15 个 Isles Browser 独立品牌与安全加固补丁** 组成：
+完整应用顺序见 [kernel/patches/series](kernel/patches/series)，由 **41 个上游 BSD-3 基础指纹补丁**（`kernel/patches/fury/`）+ **15 个 Isles Browser 独立品牌与安全加固补丁**（`kernel/patches/isles/`）组成：
 
-### 1. 上游 Fury BSD-3 基础指纹能力（`kernel/patches/fury/`，v0.10.3）
+### 1. 基础指纹能力补丁（`kernel/patches/fury/`，BSD-3-Clause）
 - **配置与跨进程通道**：`0001` 配置解析与只读共享内存通道、`0110` 独立 `os_crypt` 密钥提供者
 - **身份与硬件**：`0010` Navigator 基础信息、`0011` Client Hints（低熵/高熵一致）、`0012` CPU 核心与设备内存、`0020` 屏幕几何、`0021` 滚动条宽度、`0120` 内存上限、`0121` 电池状态、`0122` 网络信息、`0123` 内置 AI 开关
 - **图形与音频**：`0030` Canvas 像素微扰、`0031` WebGL 参数、`0032` WebGPU 适配器、`0040` WebAudio 噪声、`0041`/`0042` 语音合成、`0060` 媒体设备计数

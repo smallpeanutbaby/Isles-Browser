@@ -4,8 +4,8 @@ Subject: Do not install extensions registered on the host machine
 Chromium (branded or not) installs every extension listed under
 HKLM/HKCU\Software\Google\Chrome\Extensions, in external_extensions.json and
 in the per-user "External Extensions" folders, plus preinstalled web apps.
-Other software on an employee's PC uses these to push extensions into
-Chrome; in our browser they would show up identically in every environment.
+Other software on a host PC uses these to push extensions into
+Chrome; in Isles Browser they would show up identically in every environment.
 
 --disable-default-apps already skips exactly those providers (policy-forced
 extensions are unaffected). Force it on in the browser process so it does

@@ -3,8 +3,8 @@ Subject: Strict fingerprint config validation; refuse to start without a config
 
 Fury's consumers fall back to the host's real value whenever a key is
 missing, misspelt or of the wrong type, and a browser started without any
-config runs as plain Chromium. On our machines that real value is the
-employee's own IP (WebRTC), timezone, language, location, GPU and fonts.
+config runs as plain Chromium. On a host machine that real value is the
+user's real IP (WebRTC), timezone, language, location, GPU and fonts.
 
 - fury_config.cc: whitelist every key the series reads, with its type;
   reject unknown keys, wrong types, missing required keys and implausible
@@ -46,9 +46,9 @@ diff --git a/components/fury/fury_config.cc b/components/fury/fury_config.cc
 +// Isles Browser: strict validation.
 +//
 +// Every consumer of the config falls back to the host's real value when its
-+// key is missing or has the wrong type. On a company machine in China that
-+// real value is the employee's own IP, timezone, language and location, so a
-+// typo in the launcher must stop the browser instead of quietly exposing them.
++// key is missing or has the wrong type. On a host machine that real value
++// is the user's real IP, timezone, language and location, so a typo in the
++// launcher must stop the browser instead of quietly exposing them.
 +// The rules below list every key the patch series reads; anything else, a
 +// wrong type, a missing required key or an implausible value is rejected.
 +// ---------------------------------------------------------------------------

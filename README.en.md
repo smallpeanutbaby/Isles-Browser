@@ -22,7 +22,7 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 
 ---
 
-> **Disclaimer**: Isles Browser is an independent open-source project. It is not affiliated with, endorsed by, or sponsored by Google LLC or The Fury Authors. See [NOTICE](NOTICE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+> **Independent Open-Source Project**: Isles Browser is an independent open-source project. See [LICENSE](LICENSE), [NOTICE](NOTICE), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for complete license, trademark, and third-party attribution notices.
 
 ## Screenshots
 
@@ -165,7 +165,7 @@ See [kernel/README.md](kernel/README.md) for full details.
 ## 56-Patch Overview
 
 Ordered in [kernel/patches/series](kernel/patches/series):
-- **41 Unmodified Fury BSD-3 Patches (`kernel/patches/fury/`, v0.10.3)**: shared-memory config plumbing, Navigator / Client Hints / Hardware / Screen / Scrollbar / Canvas / WebGL / WebGPU / WebAudio / Speech / Fonts / MediaDevices / WebRTC / Timezone / Locale / Geolocation / `os_crypt` key / Battery / NetInfo / CDC removal / Windows profile name & badge (`0900-branding.patch` and `0033-client-rects.patch` excluded).
+- **41 Base Fingerprint Patches (`kernel/patches/fury/`, BSD-3-Clause)**: shared-memory config plumbing, Navigator / Client Hints / Hardware / Screen / Scrollbar / Canvas / WebGL / WebGPU / WebAudio / Speech / Fonts / MediaDevices / WebRTC / Timezone / Locale / Geolocation / `os_crypt` key / Battery / NetInfo / CDC removal / Windows profile name & badge (`0900-branding.patch` and `0033-client-rects.patch` excluded).
 - **15 Isles Browser Patches (`kernel/patches/isles/`)**:
   - `isles-0001`: Chromium 159 `network_information` include fix
   - `isles-0010` / `0011` / `0019`: strict key/type/range allowlist & fail-closed exit code `78`

@@ -9,7 +9,7 @@ renderer only reads them for some peer connections:
 - a frame without a view keeps the Config defaults (everything allowed);
 - a WebContents whose preferences were never filled in from the profile has
   kDefault.
-Each of those hands the page the employee's real public IP, the same one from
+Each of those hands the page the user's real public IP, the same one from
 every environment.
 
 Gate 1 (renderer): with an environment config, the port allocator always gets
@@ -44,7 +44,7 @@ diff --git a/third_party/blink/renderer/modules/peerconnection/peer_connection_d
 +  // frame without a view keeps the Config defaults, and a WebContents whose
 +  // preferences were never filled in from the profile has kDefault. Each of
 +  // those gathers every interface and sends STUN directly, which hands the
-+  // employee's real IP to the page -- the same IP from every environment.
++  // user's real IP to the page -- the same IP from every environment.
 +  // isles-0010 only accepts disable_non_proxied_udp, so this is that policy.
 +  if (fury::FuryConfig::Get()) {
 +    port_config.enable_multiple_routes = false;
