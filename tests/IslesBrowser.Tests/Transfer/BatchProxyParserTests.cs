@@ -38,7 +38,7 @@ public sealed class BatchProxyParserTests
     }
 
     /// <summary>
-    /// 验证存在错误行时不阻断其余有效行解析，并且错误预览不会回显明文密码。
+    /// 验证存在错误行时不阻断其余有效行解析，并且复杂冒号、漏写 <c>@</c> 或异常 IPv6 错行均不会回显明文密码。
     /// </summary>
     [Fact]
     public void ParseLines_CollectsErrorsWithRedactedCredentials()
@@ -47,15 +47,26 @@ public sealed class BatchProxyParserTests
             http://198.51.100.1:8080
             socks5://user:TopSecretPass99@bad host:99999
             198.51.100.2:notaport:user2:SuperSecret88
+            198.51.100.3:1080:user3:Pass:WithColonSecret77
+            socks5://user4:MissingAtSecret66:1080
+            [2001:db8::1]:notport:user5:Ipv6Secret55
+            socks5://alice:SingleColonSecret44
+            bob:BareSingleColonSecret33
             """;
 
         var result = BatchProxyParser.ParseLines(input);
 
         Assert.Single(result.ValidDrafts);
-        Assert.Equal(2, result.Errors.Count);
-        Assert.Equal(2, result.Errors[0].LineNumber);
-        Assert.Equal(3, result.Errors[1].LineNumber);
-        Assert.DoesNotContain("TopSecretPass99", result.Errors[0].RawLine, StringComparison.Ordinal);
-        Assert.DoesNotContain("SuperSecret88", result.Errors[1].RawLine, StringComparison.Ordinal);
+        Assert.Equal(7, result.Errors.Count);
+        Assert.All(result.Errors, e =>
+        {
+            Assert.DoesNotContain("TopSecretPass99", e.RawLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("SuperSecret88", e.RawLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("WithColonSecret77", e.RawLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("MissingAtSecret66", e.RawLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("Ipv6Secret55", e.RawLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("SingleColonSecret44", e.RawLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("BareSingleColonSecret33", e.RawLine, StringComparison.Ordinal);
+        });
     }
 }

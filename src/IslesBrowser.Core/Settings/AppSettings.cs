@@ -16,14 +16,14 @@ public sealed record AppSettings
     public const string DefaultLanguage = "auto";
 
     /// <summary>
+    /// 默认本地自动化控制 API 监听端口（<c>0</c> 表示由操作系统分配空闲回环端口）。
+    /// </summary>
+    public const int DefaultAutomationApiPort = 0;
+
+    /// <summary>
     /// 自定义浏览器内核目录或 <c>chrome.exe</c> 路径；为空时按默认规则自动探测。
     /// </summary>
     public string? KernelPath { get; init; }
-
-    /// <summary>
-    /// 可选自定义本机数据目录。
-    /// </summary>
-    public string? DataDirectory { get; init; }
 
     /// <summary>
     /// 代理出口 IP 地理与运营商查询接口地址。
@@ -41,7 +41,17 @@ public sealed record AppSettings
     public bool PreferDarkTheme { get; init; }
 
     /// <summary>
-    /// 可选本机已安装官方 Chrome 的 Widevine CDM 路径（仅本机读取，永不随项目分发）。
+    /// 启动隔离环境时是否默认开启仅绑定 <c>127.0.0.1</c> 的本地 CDP 远程调试接口（默认关闭）。
     /// </summary>
-    public string? LocalChromeWidevinePath { get; init; }
+    public bool EnableRemoteDebugging { get; init; }
+
+    /// <summary>
+    /// 桌面客户端启动时是否同时开启仅绑定 <c>127.0.0.1</c> 且带 Bearer 鉴权的本地自动化控制 HTTP API（默认关闭）。
+    /// </summary>
+    public bool EnableAutomationApi { get; init; }
+
+    /// <summary>
+    /// 本地自动化控制 HTTP API 期望监听端口（<c>0</c> 表示自动选择随机空闲回环端口，范围为 <c>0..65535</c>）。
+    /// </summary>
+    public int AutomationApiPort { get; init; } = DefaultAutomationApiPort;
 }

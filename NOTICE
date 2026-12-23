@@ -8,12 +8,19 @@ It is NOT affiliated with, endorsed by, or sponsored by Google LLC or The Fury A
 1. Chromium & Built Kernel Third-Party Components (including LGPL FFmpeg)
    The browser kernel is built from Chromium source code (Copyright The Chromium Authors)
    under the BSD-3-Clause license, together with Chromium's upstream third-party
-   components (see chrome://credits in any built browser binary).
+   components. Both kernel/args/ GN profiles explicitly enable
+   `generate_about_credits = true` so every compiled kernel embeds the full
+   third-party license catalog in `chrome://credits` (`resources.pak`) rather than
+   Chromium's placeholder sample page, and `kernel/scripts/sync-kernel.ps1` copies
+   `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, and `FURY-PATCHES-LICENSE.txt`
+   alongside the synced kernel runtime.
    Notably, Chromium bundles FFmpeg under LGPL-2.1-or-later. Both kernel/args/
    GN profiles explicitly set `is_component_ffmpeg = true` so FFmpeg is built as
    a dynamically linked shared library (`ffmpeg.dll`) rather than statically linked
    into `chrome.dll`. Anyone redistributing compiled kernel binaries remains
-   responsible for verifying and fulfilling all applicable LGPL-2.1 obligations.
+   responsible for verifying and fulfilling all applicable LGPL-2.1 obligations
+   (including providing corresponding FFmpeg source instructions and preserving
+   user replaceability of `ffmpeg.dll`).
 
 2. Fury Patch Series (BSD-3-Clause only)
    kernel/patches/fury/ contains unmodified patches from Fury

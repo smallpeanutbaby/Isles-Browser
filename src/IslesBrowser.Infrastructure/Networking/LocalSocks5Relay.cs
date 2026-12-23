@@ -1,10 +1,15 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using IslesBrowser.Core.Proxies;
+using IslesBrowser.Infrastructure.Logging;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace IslesBrowser.Infrastructure.Networking;
 
@@ -13,16 +18,22 @@ namespace IslesBrowser.Infrastructure.Networking;
 /// 负责接收 Chromium 的无认证 SOCKS5 CONNECT 请求（保留域名远端解析以防 DNS 泄露），
 /// 并向上游 SOCKS5 / HTTP / HTTPS 代理完成认证与双向流转发，避免上游代理凭据暴露到浏览器进程或命令行中。
 /// </summary>
-public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
+public sealed class LocalSocks5Relay : IProxyRelay
 {
     private const int MaxHttpHeaderBytes = 16 * 1024;
+    private static readonly TimeSpan ClientHandshakeTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan UpstreamConnectTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ClientDrainTimeout = TimeSpan.FromSeconds(2);
 
     private readonly ProxyCredentials _upstream;
+    private readonly ILogger<LocalSocks5Relay> _logger;
+    private readonly TimeSpan _clientHandshakeTimeout;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
+    private readonly ConcurrentDictionary<long, Task> _activeClients = new();
+    private long _nextClientId;
     private Task? _acceptLoop;
-    private bool _disposed;
+    private int _disposed;
 
     /// <summary>
     /// 初始化面向指定上游代理的本地 SOCKS5 中继实例。
@@ -30,23 +41,41 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
     /// <param name="upstream">
     /// 已解密的上游代理连接凭据。
     /// </param>
-    public LocalSocks5Relay(ProxyCredentials upstream)
+    /// <param name="logger">
+    /// 可选脱敏诊断日志记录器（绝不记录上游用户名或密码）。
+    /// </param>
+    public LocalSocks5Relay(ProxyCredentials upstream, ILogger<LocalSocks5Relay>? logger = null)
+        : this(upstream, ClientHandshakeTimeout, logger)
     {
-        _upstream = upstream ?? throw new ArgumentNullException(nameof(upstream));
-        _listener = new TcpListener(IPAddress.Loopback, 0);
     }
 
     /// <summary>
-    /// 获取本机回环监听端口号（在调用 <see cref="Start"/> 后有效）。
+    /// 初始化面向指定上游代理的本地 SOCKS5 中继实例并允许自定义本地握手超时（供自动化测试加速验证超时行为）。
     /// </summary>
+    /// <param name="upstream">
+    /// 已解密的上游代理连接凭据。
+    /// </param>
+    /// <param name="clientHandshakeTimeout">
+    /// 本地客户端 SOCKS5 握手与 CONNECT 解析超时时长。
+    /// </param>
+    /// <param name="logger">
+    /// 可选脱敏诊断日志记录器（绝不记录上游用户名或密码）。
+    /// </param>
+    internal LocalSocks5Relay(ProxyCredentials upstream, TimeSpan clientHandshakeTimeout, ILogger<LocalSocks5Relay>? logger = null)
+    {
+        _upstream = upstream ?? throw new ArgumentNullException(nameof(upstream));
+        _clientHandshakeTimeout = clientHandshakeTimeout > TimeSpan.Zero ? clientHandshakeTimeout : ClientHandshakeTimeout;
+        _logger = logger ?? NullLogger<LocalSocks5Relay>.Instance;
+        _listener = new TcpListener(IPAddress.Loopback, 0);
+    }
+
+    /// <inheritdoc />
     public int Port { get; private set; }
 
-    /// <summary>
-    /// 启动本地回环监听并开始在后台异步受理 SOCKS5 连接。
-    /// </summary>
+    /// <inheritdoc />
     public void Start()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (_acceptLoop is not null)
         {
             return;
@@ -58,21 +87,20 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// 异步停止监听并释放所有中继资源。
+    /// 异步停止监听、等待在途客户端连接限时收尾并释放全部资源。
     /// </summary>
     /// <returns>
     /// 释放完成后的异步任务。
     /// </returns>
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         await _cts.CancelAsync().ConfigureAwait(false);
-        _listener.Stop();
+        StopListenerSafely();
 
         if (_acceptLoop is not null)
         {
@@ -85,27 +113,77 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
             }
         }
 
+        var inflight = _activeClients.Values.ToArray();
+        if (inflight.Length > 0)
+        {
+            try
+            {
+                await Task.WhenAll(inflight).WaitAsync(ClientDrainTimeout).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+            {
+                InfrastructureLog.RelayDrainTimedOut(_logger, inflight.Length, Port);
+            }
+        }
+
         _cts.Dispose();
     }
 
     /// <summary>
-    /// 同步停止监听并释放中继资源。
+    /// 同步停止监听并限时等待受理循环与在途客户端连接收尾后释放中继资源。
     /// </summary>
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
         _cts.Cancel();
-        _listener.Stop();
+        StopListenerSafely();
+
+        if (_acceptLoop is not null)
+        {
+            try
+            {
+                _acceptLoop.Wait(TimeSpan.FromMilliseconds(500));
+            }
+            catch (AggregateException)
+            {
+            }
+        }
+
+        var inflight = _activeClients.Values.ToArray();
+        if (inflight.Length > 0)
+        {
+            try
+            {
+                Task.WhenAll(inflight).Wait(ClientDrainTimeout);
+            }
+            catch (AggregateException)
+            {
+            }
+        }
+
         _cts.Dispose();
     }
 
     /// <summary>
-    /// 后台循环接收来自本机 Chromium 的 SOCKS5 客户端连接。
+    /// 安全停止本地回环监听器，忽略重复停止或底层套接字关闭异常。
+    /// </summary>
+    private void StopListenerSafely()
+    {
+        try
+        {
+            _listener.Stop();
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// 后台循环接收来自本机 Chromium 的 SOCKS5 客户端连接，并登记全部在途连接任务以便停机收尾。
     /// </summary>
     /// <param name="cancellationToken">
     /// 取消令牌。
@@ -140,7 +218,45 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
                 continue;
             }
 
-            _ = Task.Run(() => HandleClientAsync(client, cancellationToken), CancellationToken.None);
+            var clientId = Interlocked.Increment(ref _nextClientId);
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _activeClients[clientId] = completion.Task;
+            _ = Task.Run(() => RunTrackedClientAsync(clientId, client, completion, cancellationToken), CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// 执行单条客户端连接并在退出时自动从在途任务集合中注销并通知停机等待器。
+    /// </summary>
+    /// <param name="clientId">
+    /// 连接追踪序号。
+    /// </param>
+    /// <param name="client">
+    /// 已接受的客户端套接字。
+    /// </param>
+    /// <param name="completion">
+    /// 先于任务启动前已登记的完成信号源，杜绝快速完成导致字典残留。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 中继关闭取消令牌。
+    /// </param>
+    /// <returns>
+    /// 客户端处理完成后的异步任务。
+    /// </returns>
+    private async Task RunTrackedClientAsync(
+        long clientId,
+        TcpClient client,
+        TaskCompletionSource completion,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await HandleClientAsync(client, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _activeClients.TryRemove(clientId, out _);
+            completion.TrySetResult();
         }
     }
 
@@ -165,72 +281,88 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
 
             try
             {
-                // 1. RFC 1928 方法协商（本地回环仅接受无认证 0x00）
-                var greetingHeader = new byte[2];
-                await ReadExactAsync(clientStream, greetingHeader, cancellationToken).ConfigureAwait(false);
-                if (greetingHeader[0] != 0x05)
-                {
-                    return;
-                }
-
-                var methodCount = greetingHeader[1];
-                var methods = new byte[methodCount];
-                await ReadExactAsync(clientStream, methods, cancellationToken).ConfigureAwait(false);
-                if (!methods.Contains((byte)0x00))
-                {
-                    await clientStream.WriteAsync(new byte[] { 0x05, 0xFF }, cancellationToken).ConfigureAwait(false);
-                    return;
-                }
-
-                await clientStream.WriteAsync(new byte[] { 0x05, 0x00 }, cancellationToken).ConfigureAwait(false);
-
-                // 2. 读取 CONNECT 请求与目标地址
-                var reqHeader = new byte[4];
-                await ReadExactAsync(clientStream, reqHeader, cancellationToken).ConfigureAwait(false);
-                if (reqHeader[0] != 0x05)
-                {
-                    return;
-                }
-
-                if (reqHeader[1] != 0x01)
-                {
-                    // 仅允许 TCP CONNECT；显式拒绝 UDP ASSOCIATE / BIND 以避免绕过代理。
-                    await SendReplyAsync(clientStream, 0x07, cancellationToken).ConfigureAwait(false);
-                    return;
-                }
-
-                var atyp = reqHeader[3];
+                // 1. RFC 1928 方法协商与 CONNECT 请求解析（绑定 10 秒握手超时，防止空闲半连接长期占槽）
+                byte atyp;
                 byte[] rawAddrPayload;
                 string targetHost;
-                switch (atyp)
-                {
-                    case 0x01:
-                        rawAddrPayload = new byte[4];
-                        await ReadExactAsync(clientStream, rawAddrPayload, cancellationToken).ConfigureAwait(false);
-                        targetHost = new IPAddress(rawAddrPayload).ToString();
-                        break;
-                    case 0x03:
-                        var lenBuf = new byte[1];
-                        await ReadExactAsync(clientStream, lenBuf, cancellationToken).ConfigureAwait(false);
-                        var domainLen = lenBuf[0];
-                        rawAddrPayload = new byte[1 + domainLen];
-                        rawAddrPayload[0] = domainLen;
-                        await ReadExactAsync(clientStream, rawAddrPayload.AsMemory(1, domainLen), cancellationToken).ConfigureAwait(false);
-                        targetHost = Encoding.ASCII.GetString(rawAddrPayload, 1, domainLen);
-                        break;
-                    case 0x04:
-                        rawAddrPayload = new byte[16];
-                        await ReadExactAsync(clientStream, rawAddrPayload, cancellationToken).ConfigureAwait(false);
-                        targetHost = new IPAddress(rawAddrPayload).ToString();
-                        break;
-                    default:
-                        await SendReplyAsync(clientStream, 0x08, cancellationToken).ConfigureAwait(false);
-                        return;
-                }
+                byte[] portBuf;
+                ushort targetPort;
 
-                var portBuf = new byte[2];
-                await ReadExactAsync(clientStream, portBuf, cancellationToken).ConfigureAwait(false);
-                var targetPort = BinaryPrimitives.ReadUInt16BigEndian(portBuf);
+                using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    handshakeCts.CancelAfter(_clientHandshakeTimeout);
+                    var hsToken = handshakeCts.Token;
+
+                    var greetingHeader = new byte[2];
+                    await ReadExactAsync(clientStream, greetingHeader, hsToken).ConfigureAwait(false);
+                    if (greetingHeader[0] != 0x05)
+                    {
+                        return;
+                    }
+
+                    var methodCount = greetingHeader[1];
+                    var methods = new byte[methodCount];
+                    await ReadExactAsync(clientStream, methods, hsToken).ConfigureAwait(false);
+                    if (!methods.Contains((byte)0x00))
+                    {
+                        await clientStream.WriteAsync(new byte[] { 0x05, 0xFF }, hsToken).ConfigureAwait(false);
+                        return;
+                    }
+
+                    await clientStream.WriteAsync(new byte[] { 0x05, 0x00 }, hsToken).ConfigureAwait(false);
+
+                    // 2. 读取 CONNECT 请求与目标地址
+                    var reqHeader = new byte[4];
+                    await ReadExactAsync(clientStream, reqHeader, hsToken).ConfigureAwait(false);
+                    if (reqHeader[0] != 0x05)
+                    {
+                        return;
+                    }
+
+                    if (reqHeader[1] != 0x01)
+                    {
+                        // 仅允许 TCP CONNECT；显式拒绝 UDP ASSOCIATE / BIND 以避免绕过代理。
+                        await SendReplyAsync(clientStream, 0x07, hsToken).ConfigureAwait(false);
+                        return;
+                    }
+
+                    atyp = reqHeader[3];
+                    switch (atyp)
+                    {
+                        case 0x01:
+                            rawAddrPayload = new byte[4];
+                            await ReadExactAsync(clientStream, rawAddrPayload, hsToken).ConfigureAwait(false);
+                            targetHost = new IPAddress(rawAddrPayload).ToString();
+                            break;
+                        case 0x03:
+                            var lenBuf = new byte[1];
+                            await ReadExactAsync(clientStream, lenBuf, hsToken).ConfigureAwait(false);
+                            var domainLen = lenBuf[0];
+                            rawAddrPayload = new byte[1 + domainLen];
+                            rawAddrPayload[0] = domainLen;
+                            await ReadExactAsync(clientStream, rawAddrPayload.AsMemory(1, domainLen), hsToken).ConfigureAwait(false);
+                            targetHost = Encoding.ASCII.GetString(rawAddrPayload, 1, domainLen);
+                            if (!IsSafeTargetHost(targetHost))
+                            {
+                                await SendReplyAsync(clientStream, 0x01, hsToken).ConfigureAwait(false);
+                                return;
+                            }
+
+                            break;
+                        case 0x04:
+                            rawAddrPayload = new byte[16];
+                            await ReadExactAsync(clientStream, rawAddrPayload, hsToken).ConfigureAwait(false);
+                            targetHost = new IPAddress(rawAddrPayload).ToString();
+                            break;
+                        default:
+                            await SendReplyAsync(clientStream, 0x08, hsToken).ConfigureAwait(false);
+                            return;
+                    }
+
+                    portBuf = new byte[2];
+                    await ReadExactAsync(clientStream, portBuf, hsToken).ConfigureAwait(false);
+                    targetPort = BinaryPrimitives.ReadUInt16BigEndian(portBuf);
+                }
 
                 // 3. 建立上游代理隧道
                 using var upstreamTcp = new TcpClient { NoDelay = true };
@@ -250,11 +382,19 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
                         targetPort,
                         connectCts.Token).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or InvalidOperationException)
+                catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or InvalidOperationException or System.Security.Authentication.AuthenticationException)
                 {
                     if (upstreamStream is not null)
                     {
                         await upstreamStream.DisposeAsync().ConfigureAwait(false);
+                    }
+
+                    if (!cancellationToken.IsCancellationRequested)
+                    {
+                        InfrastructureLog.RelayUpstreamFailed(
+                            _logger,
+                            _upstream.Protocol,
+                            ex.GetType().Name);
                     }
 
                     await SendReplyAsync(clientStream, 0x05, cancellationToken).ConfigureAwait(false);
@@ -277,6 +417,33 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
                 // 客户端断开、隧道关闭或中继停止均为正常连接终止路径。
             }
         }
+    }
+
+    /// <summary>
+    /// 校验 SOCKS5 域名目标主机不含控制字符、空白或 CRLF，防止向上游 HTTP CONNECT 转发时发生请求头注入。
+    /// </summary>
+    /// <param name="host">
+    /// 待校验的目标主机字符串。
+    /// </param>
+    /// <returns>
+    /// 合法安全返回 <see langword="true"/>，否则返回 <see langword="false"/>。
+    /// </returns>
+    private static bool IsSafeTargetHost(string host)
+    {
+        if (string.IsNullOrEmpty(host))
+        {
+            return false;
+        }
+
+        foreach (var ch in host)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -331,7 +498,8 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
                 await ssl.AuthenticateAsClientAsync(
                     new SslClientAuthenticationOptions { TargetHost = _upstream.Host },
                     cancellationToken).ConfigureAwait(false);
-                stream = ssl;
+                await NegotiateUpstreamHttpConnectAsync(ssl, targetHost, targetPort, cancellationToken).ConfigureAwait(false);
+                return ssl;
             }
             catch
             {
@@ -387,24 +555,37 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
         {
             var userBytes = Encoding.UTF8.GetBytes(_upstream.Username ?? string.Empty);
             var passBytes = Encoding.UTF8.GetBytes(_upstream.Password ?? string.Empty);
-            if (userBytes.Length > 255 || passBytes.Length > 255)
+            byte[]? auth = null;
+            try
             {
-                throw new InvalidOperationException("SOCKS5 username/password exceeds 255 bytes.");
+                if (userBytes.Length > 255 || passBytes.Length > 255)
+                {
+                    throw new InvalidOperationException("SOCKS5 username/password exceeds 255 bytes.");
+                }
+
+                auth = new byte[3 + userBytes.Length + passBytes.Length];
+                auth[0] = 0x01;
+                auth[1] = (byte)userBytes.Length;
+                Buffer.BlockCopy(userBytes, 0, auth, 2, userBytes.Length);
+                auth[2 + userBytes.Length] = (byte)passBytes.Length;
+                Buffer.BlockCopy(passBytes, 0, auth, 3 + userBytes.Length, passBytes.Length);
+
+                await stream.WriteAsync(auth, cancellationToken).ConfigureAwait(false);
+                var authResp = new byte[2];
+                await ReadExactAsync(stream, authResp, cancellationToken).ConfigureAwait(false);
+                if (authResp[0] != 0x01 || authResp[1] != 0x00)
+                {
+                    throw new IOException("Upstream SOCKS5 authentication failed.");
+                }
             }
-
-            var auth = new byte[3 + userBytes.Length + passBytes.Length];
-            auth[0] = 0x01;
-            auth[1] = (byte)userBytes.Length;
-            Buffer.BlockCopy(userBytes, 0, auth, 2, userBytes.Length);
-            auth[2 + userBytes.Length] = (byte)passBytes.Length;
-            Buffer.BlockCopy(passBytes, 0, auth, 3 + userBytes.Length, passBytes.Length);
-
-            await stream.WriteAsync(auth, cancellationToken).ConfigureAwait(false);
-            var authResp = new byte[2];
-            await ReadExactAsync(stream, authResp, cancellationToken).ConfigureAwait(false);
-            if (authResp[1] != 0x00)
+            finally
             {
-                throw new IOException("Upstream SOCKS5 authentication failed.");
+                CryptographicOperations.ZeroMemory(userBytes);
+                CryptographicOperations.ZeroMemory(passBytes);
+                if (auth is not null)
+                {
+                    CryptographicOperations.ZeroMemory(auth);
+                }
             }
         }
         else if (choice[1] != 0x00)
@@ -442,7 +623,7 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// 与上游 HTTP/HTTPS 代理通过 <c>CONNECT</c> 建立加密或明文隧道（自动附加 Basic 认证头）。
+    /// 与上游 HTTP/HTTPS 代理通过 <c>CONNECT</c> 建立加密或明文隧道（自动附加 Basic 认证头并校验响应头上限）。
     /// </summary>
     /// <param name="stream">
     /// 上游连接流。
@@ -465,6 +646,11 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
         int targetPort,
         CancellationToken cancellationToken)
     {
+        if (!IsSafeTargetHost(targetHost))
+        {
+            throw new IOException("Target host contains forbidden control or whitespace characters.");
+        }
+
         var formattedHost = targetHost.Contains(':', StringComparison.Ordinal) && !targetHost.StartsWith('[')
             ? $"[{targetHost}]"
             : targetHost;
@@ -477,16 +663,32 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
 
         if (!string.IsNullOrEmpty(_upstream.Username) || !string.IsNullOrEmpty(_upstream.Password))
         {
-            var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{_upstream.Username ?? string.Empty}:{_upstream.Password ?? string.Empty}"));
-            sb.Append("Proxy-Authorization: Basic ").Append(token).Append("\r\n");
+            var rawCreds = Encoding.UTF8.GetBytes($"{_upstream.Username ?? string.Empty}:{_upstream.Password ?? string.Empty}");
+            try
+            {
+                var token = Convert.ToBase64String(rawCreds);
+                sb.Append("Proxy-Authorization: Basic ").Append(token).Append("\r\n");
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(rawCreds);
+            }
         }
 
         sb.Append("\r\n");
         var reqBytes = Encoding.ASCII.GetBytes(sb.ToString());
-        await stream.WriteAsync(reqBytes, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await stream.WriteAsync(reqBytes, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(reqBytes);
+        }
 
         var headerBytes = new List<byte>(256);
         var single = new byte[1];
+        var foundTerminator = false;
         while (headerBytes.Count < MaxHttpHeaderBytes)
         {
             var read = await stream.ReadAsync(single, cancellationToken).ConfigureAwait(false);
@@ -503,8 +705,14 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
                 headerBytes[count - 2] == '\r' &&
                 headerBytes[count - 1] == '\n')
             {
+                foundTerminator = true;
                 break;
             }
+        }
+
+        if (!foundTerminator)
+        {
+            throw new IOException($"Upstream HTTP proxy response headers exceeded {MaxHttpHeaderBytes} bytes.");
         }
 
         var headerText = Encoding.ASCII.GetString(headerBytes.ToArray());
@@ -583,7 +791,13 @@ public sealed class LocalSocks5Relay : IAsyncDisposable, IDisposable
         }
         finally
         {
-            await cts.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await cts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
     }
 

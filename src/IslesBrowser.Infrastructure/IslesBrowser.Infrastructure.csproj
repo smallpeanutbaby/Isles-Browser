@@ -2,7 +2,12 @@
   <PropertyGroup>
     <RootNamespace>IslesBrowser.Infrastructure</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="IslesBrowser.Tests" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\IslesBrowser.Core\IslesBrowser.Core.csproj" />

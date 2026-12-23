@@ -12,11 +12,11 @@ namespace IslesBrowser.Core.Kernel;
 /// <param name="CodecProfile">
 /// 内核对应的编解码构建配置。
 /// </param>
-/// <param name="SourceLabel">
-/// 命中来源说明（如自定义路径、程序目录或开发仓库目录）。
+/// <param name="Source">
+/// 内核命中来源枚举类型。
 /// </param>
 public sealed record KernelInfo(
     string ExecutablePath,
     string Version,
     KernelCodecProfile CodecProfile,
-    string SourceLabel);
+    KernelSourceKind Source);

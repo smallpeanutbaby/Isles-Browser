@@ -21,6 +21,7 @@ is_debug = false
 is_component_build = false
 is_component_ffmpeg = true
 is_official_build = false
+generate_about_credits = true
 chrome_pgo_phase = 0
 dcheck_always_on = false
 symbol_level = 0

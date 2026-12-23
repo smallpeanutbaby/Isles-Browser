@@ -38,6 +38,11 @@ public sealed class JsonSettingsStoreTests : IDisposable
         Assert.Equal("https://example.com/ip", loaded.IpLookupUrl);
         Assert.Equal("en-US", loaded.Language);
         Assert.True(loaded.PreferDarkTheme);
+
+        // 显式留空 IpLookupUrl 可持久化关闭公网出口探测（纯离线模式），重新读取不会回弹默认值。
+        await store.SaveAsync(loaded with { IpLookupUrl = "   " }, ct);
+        var offline = await store.LoadAsync(ct);
+        Assert.Equal(string.Empty, offline.IpLookupUrl);
     }
 
     /// <summary>

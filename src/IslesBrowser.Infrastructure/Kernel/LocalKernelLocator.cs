@@ -10,10 +10,16 @@ namespace IslesBrowser.Infrastructure.Kernel;
 /// 查找顺序：
 /// 1. 设置中显式指定的 <c>KernelPath</c>（目录或 <c>chrome.exe</c> 路径）；
 /// 2. 程序目录下的 <c>kernel\chrome.exe</c>；
-/// 3. 开发仓库根目录下的 <c>kernel\current\chrome.exe</c>。
+/// 3. 开发仓库根目录下的 <c>kernel\current\chrome.exe</c>；
+/// 4. 环境变量 <c>ISLES_KERNEL_PATH</c> 指定的目录或 <c>chrome.exe</c> 路径。
 /// </summary>
 public sealed class LocalKernelLocator : IKernelLocator
 {
+    /// <summary>
+    /// 用于覆盖或兜底定位 Chromium 内核路径的环境变量名。
+    /// </summary>
+    public const string KernelPathEnvironmentVariable = "ISLES_KERNEL_PATH";
+
     private static readonly string[] RequiredKernelSiblings =
     [
         "chrome.dll",
@@ -22,6 +28,7 @@ public sealed class LocalKernelLocator : IKernelLocator
     ];
 
     private readonly string _appBaseDirectory;
+    private readonly Func<string, string?> _environmentReader;
 
     /// <summary>
     /// 初始化本地内核发现服务。
@@ -29,11 +36,17 @@ public sealed class LocalKernelLocator : IKernelLocator
     /// <param name="appBaseDirectory">
     /// 可选应用基准目录（测试时传入隔离目录；为空时默认使用 <see cref="AppContext.BaseDirectory"/>）。
     /// </param>
-    public LocalKernelLocator(string? appBaseDirectory = null)
+    /// <param name="environmentReader">
+    /// 可选环境变量读取委托（测试时用于隔离宿主环境变量；为空时默认调用 <see cref="Environment.GetEnvironmentVariable(string)"/>）。
+    /// </param>
+    public LocalKernelLocator(
+        string? appBaseDirectory = null,
+        Func<string, string?>? environmentReader = null)
     {
         _appBaseDirectory = string.IsNullOrWhiteSpace(appBaseDirectory)
             ? AppContext.BaseDirectory
             : Path.GetFullPath(appBaseDirectory);
+        _environmentReader = environmentReader ?? Environment.GetEnvironmentVariable;
     }
 
     /// <inheritdoc />
@@ -41,14 +54,14 @@ public sealed class LocalKernelLocator : IKernelLocator
     {
         if (!string.IsNullOrWhiteSpace(configuredPath))
         {
-            var custom = TryResolveCandidate(configuredPath.Trim(), "Custom KernelPath");
+            var custom = TryResolveCandidate(configuredPath.Trim(), KernelSourceKind.Settings);
             if (custom is not null)
             {
                 return custom;
             }
         }
 
-        var localKernel = TryResolveCandidate(Path.Combine(_appBaseDirectory, "kernel"), "App kernel/");
+        var localKernel = TryResolveCandidate(Path.Combine(_appBaseDirectory, "kernel"), KernelSourceKind.AppDirectory);
         if (localKernel is not null)
         {
             return localKernel;
@@ -57,10 +70,20 @@ public sealed class LocalKernelLocator : IKernelLocator
         var dir = new DirectoryInfo(_appBaseDirectory);
         for (var depth = 0; depth < 6 && dir is not null; depth++, dir = dir.Parent)
         {
-            var devKernel = TryResolveCandidate(Path.Combine(dir.FullName, "kernel", "current"), "Repo kernel/current/");
+            var devKernel = TryResolveCandidate(Path.Combine(dir.FullName, "kernel", "current"), KernelSourceKind.RepoCurrent);
             if (devKernel is not null)
             {
                 return devKernel;
+            }
+        }
+
+        var envPath = _environmentReader(KernelPathEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(envPath))
+        {
+            var fromEnv = TryResolveCandidate(envPath.Trim(), KernelSourceKind.EnvironmentVariable);
+            if (fromEnv is not null)
+            {
+                return fromEnv;
             }
         }
 
@@ -73,13 +96,13 @@ public sealed class LocalKernelLocator : IKernelLocator
     /// <param name="candidatePath">
     /// 候选目录或可执行文件路径。
     /// </param>
-    /// <param name="sourceLabel">
-    /// 来源说明标签。
+    /// <param name="source">
+    /// 强类型命中来源枚举。
     /// </param>
     /// <returns>
     /// 解析成功返回 <see cref="KernelInfo"/>，不存在或未通过内核校验时返回 <see langword="null"/>。
     /// </returns>
-    private static KernelInfo? TryResolveCandidate(string candidatePath, string sourceLabel)
+    private static KernelInfo? TryResolveCandidate(string candidatePath, KernelSourceKind source)
     {
         string exePath;
         try
@@ -118,7 +141,7 @@ public sealed class LocalKernelLocator : IKernelLocator
             ? fileVersion
             : (!string.IsNullOrWhiteSpace(manifestVersion) ? manifestVersion : "unknown");
 
-        return new KernelInfo(exePath, version, codecProfile, sourceLabel);
+        return new KernelInfo(exePath, version, codecProfile, source);
     }
 
     /// <summary>

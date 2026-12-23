@@ -28,7 +28,7 @@ public sealed partial class RepositoryComplianceTests
         Assert.True(File.Exists(Path.Combine(outputDir, "NOTICE")));
         Assert.True(File.Exists(Path.Combine(outputDir, "THIRD-PARTY-NOTICES.md")));
 
-        var notices = File.ReadAllText(Path.Combine(outputDir, "THIRD-PARTY-NOTICES.md"));
+        var notices = File.ReadAllText(Path.Combine(outputDir, "THIRD-PARTY-NOTICES.md")).Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("UNICODE LICENSE V3", notices, StringComparison.Ordinal);
         Assert.Contains("Copyright © 1991-2026 Unicode, Inc.", notices, StringComparison.Ordinal);
         Assert.Contains("Tailwind CSS", notices, StringComparison.Ordinal);
@@ -36,8 +36,22 @@ public sealed partial class RepositoryComplianceTests
         Assert.Contains("tailwind-merge", notices, StringComparison.Ordinal);
         Assert.Contains("class-variance-authority", notices, StringComparison.Ordinal);
         Assert.Contains("SQLitePCLRaw", notices, StringComparison.Ordinal);
+        Assert.Contains("Copyright 2014-2024 SourceGear, LLC", notices, StringComparison.Ordinal);
+        Assert.DoesNotContain("Copyright Eric Sink", notices, StringComparison.Ordinal);
+        Assert.Contains("Microsoft Corporation. All rights reserved.", notices, StringComparison.Ordinal);
         Assert.Contains("Version 2.0, January 2004", notices, StringComparison.Ordinal);
         Assert.Contains("END OF TERMS AND CONDITIONS", notices, StringComparison.Ordinal);
+        Assert.Contains("ISC License", notices, StringComparison.Ordinal);
+        Assert.Contains("Cole Bemis 2013-2026", notices, StringComparison.Ordinal);
+        Assert.Contains("Lucide Contributors 2026", notices, StringComparison.Ordinal);
+        Assert.Contains("Copyright (c) 2026 AwAUI", notices, StringComparison.Ordinal);
+        Assert.Contains("Copyright (c) 2026 AwA.Arc Contributors", notices, StringComparison.Ordinal);
+
+        // 逐字核验 Fury BSD-3-Clause 正文（第 1–27 行）与上游 kernel/patches/fury/LICENSE 完全一致，防止免责声明被改写。
+        var furyLicenseLines = File.ReadAllLines(Path.Combine(root, "kernel", "patches", "fury", "LICENSE"));
+        var dividerIdx = Array.FindIndex(furyLicenseLines, l => l.StartsWith("-----", StringComparison.Ordinal));
+        var verbatimFuryBsd = string.Join("\n", furyLicenseLines.Take(dividerIdx > 0 ? dividerIdx : furyLicenseLines.Length)).Trim();
+        Assert.Contains(verbatimFuryBsd, notices, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -80,12 +94,14 @@ public sealed partial class RepositoryComplianceTests
         AssertUniqueGnValue(oss, "ffmpeg_branding", "\"Chromium\"");
         AssertUniqueGnValue(oss, "bundle_widevine_cdm", "false");
         AssertUniqueGnValue(oss, "is_component_ffmpeg", "true");
+        AssertUniqueGnValue(oss, "generate_about_credits", "true");
         Assert.False(oss.ContainsKey("alternate_cdm_storage_id_key"));
 
         AssertUniqueGnValue(full, "proprietary_codecs", "true");
         AssertUniqueGnValue(full, "ffmpeg_branding", "\"Chrome\"");
         AssertUniqueGnValue(full, "bundle_widevine_cdm", "false");
         AssertUniqueGnValue(full, "is_component_ffmpeg", "true");
+        AssertUniqueGnValue(full, "generate_about_credits", "true");
         Assert.False(full.ContainsKey("alternate_cdm_storage_id_key"));
     }
 

@@ -1,30 +1,57 @@
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Transfer;
+using IslesBrowser.Infrastructure.Logging;
+using IslesBrowser.Infrastructure.Security;
+using IslesBrowser.Infrastructure.Storage;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace IslesBrowser.Infrastructure.Transfer;
 
 /// <summary>
 /// 提供多行批量代理导入以及基于 PBKDF2-SHA256 + AES-256-GCM 口令加密的工作区备份/恢复实现。
+/// 导出在单一只读事务中读取一致性快照；导入在内存中严格预检代理 ID 唯一性与外键引用完整性后，
+/// 于单一 SQLite 事务内原子提交全部代理与环境记录，中途取消或异常自动整体回滚。
 /// </summary>
 public sealed class WorkspaceTransferService : IWorkspaceTransferService
 {
-    private readonly IProfileRepository _profiles;
+    private readonly SqliteDatabase _database;
+    private readonly ISecretProtector _protector;
     private readonly IProxyRepository _proxies;
+    private readonly ILogger<WorkspaceTransferService> _logger;
 
     /// <summary>
     /// 初始化工作区批量导入与加密迁移服务。
     /// </summary>
+    /// <param name="database">
+    /// 本地 SQLite 数据库（提供一致只读快照导出与跨仓储单一原子导入事务）。
+    /// </param>
+    /// <param name="protector">
+    /// 本机密钥保护器（用于导出解密与目标机事务内重新加密代理密码）。
+    /// </param>
     /// <param name="profiles">
-    /// 本地浏览器环境仓储。
+    /// 本地浏览器环境仓储（保留依赖注入对称性校验）。
     /// </param>
     /// <param name="proxies">
-    /// 本地代理池仓储。
+    /// 本地代理池仓储（供多行批量导入逐条写入）。
     /// </param>
-    public WorkspaceTransferService(IProfileRepository profiles, IProxyRepository proxies)
+    /// <param name="logger">
+    /// 可选诊断日志记录器。
+    /// </param>
+    public WorkspaceTransferService(
+        SqliteDatabase database,
+        ISecretProtector protector,
+        IProfileRepository profiles,
+        IProxyRepository proxies,
+        ILogger<WorkspaceTransferService>? logger = null)
     {
-        _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
+        ArgumentNullException.ThrowIfNull(profiles);
+        _database = database ?? throw new ArgumentNullException(nameof(database));
+        _protector = protector ?? throw new ArgumentNullException(nameof(protector));
         _proxies = proxies ?? throw new ArgumentNullException(nameof(proxies));
+        _logger = logger ?? NullLogger<WorkspaceTransferService>.Instance;
     }
 
     /// <inheritdoc />
@@ -32,22 +59,24 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
         string rawLines,
         CancellationToken cancellationToken = default)
     {
-        var parsed = BatchProxyParser.ParseLines(rawLines);
-        var errors = new List<BatchProxyLineError>(parsed.Errors);
+        var (validEntries, parseErrors, _) = BatchProxyParser.ParseEntries(rawLines);
+        var errors = new List<BatchProxyLineError>(parseErrors);
         var imported = 0;
 
-        for (var i = 0; i < parsed.ValidDrafts.Count; i++)
+        for (var i = 0; i < validEntries.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var draft = parsed.ValidDrafts[i];
+            var entry = validEntries[i];
+            var draft = entry.Draft;
             try
             {
                 await _proxies.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
                 imported++;
             }
-            catch (Exception ex) when (ex is ArgumentException or IOException or InvalidOperationException or System.Security.Cryptography.CryptographicException or PlatformNotSupportedException or Microsoft.Data.Sqlite.SqliteException)
+            catch (Exception ex) when (ex is ArgumentException or IOException or InvalidOperationException or System.Security.Cryptography.CryptographicException or PlatformNotSupportedException or SqliteException)
             {
-                errors.Add(new BatchProxyLineError(0, $"{draft.Host}:{draft.Port}", ex.Message));
+                InfrastructureLog.BatchProxyImportFailed(_logger, ex, draft.Host, draft.Port);
+                errors.Add(new BatchProxyLineError(entry.LineNumber, $"{draft.Host}:{draft.Port}", ex.Message));
             }
         }
 
@@ -60,34 +89,25 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
         bool includeProxyPasswords = true,
         CancellationToken cancellationToken = default)
     {
-        var proxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
-        var profiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        List<ProxyTransferRecord> proxyRecords;
+        List<ProfileTransferRecord> profileRecords;
 
-        var proxyRecords = new List<ProxyTransferRecord>(proxies.Count);
-        foreach (var proxy in proxies)
+        // 在同一 SQLite 事务快照中读取全部代理（含可选解密密码）与环境，防止导出期间并发修改导致引用不一致。
+        await using (var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
+        await using (var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            string? password = null;
-            if (includeProxyPasswords && proxy.HasPassword)
-            {
-                var creds = await _proxies.GetCredentialsByIdAsync(proxy.Id, cancellationToken).ConfigureAwait(false);
-                password = creds?.Password;
-            }
-
-            proxyRecords.Add(new ProxyTransferRecord(
-                proxy.Id,
-                proxy.Name,
-                proxy.Protocol,
-                proxy.Host,
-                proxy.Port,
-                proxy.Username,
-                password,
-                proxy.Notes));
+            proxyRecords = await SqliteProxyRepository.ListAllForExportAsync(
+                conn,
+                tx,
+                _protector,
+                includeProxyPasswords,
+                cancellationToken).ConfigureAwait(false);
+            profileRecords = await SqliteProfileRepository.ListAllForExportAsync(
+                conn,
+                tx,
+                cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        var profileRecords = profiles
-            .Select(p => new ProfileTransferRecord(p.Id, p.Name, p.GroupName, p.ProxyId, p.Notes))
-            .ToList();
 
         var package = new WorkspaceExportPackage(
             WorkspaceExportPackage.CurrentSchemaVersion,
@@ -95,6 +115,7 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
             proxyRecords,
             profileRecords);
 
+        InfrastructureLog.BackupExported(_logger, profileRecords.Count, proxyRecords.Count);
         return BackupArchiveCrypto.Encrypt(package, passphrase);
     }
 
@@ -106,11 +127,22 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
     {
         var package = BackupArchiveCrypto.Decrypt(archiveJson, passphrase);
 
-        var proxyIdMap = new Dictionary<Guid, Guid>();
-        var importedProxies = 0;
+        // 1. 内存全量预检：验证代理 ID 非空且唯一，以及所有非空 ProxyId 外键引用均存在于备份包中（拒绝静默降级为直连）。
+        var seenProxyIds = new HashSet<Guid>();
+        var validatedProxies = new List<(Guid OldId, ProxyDraft Draft)>();
         foreach (var proxy in package.Proxies ?? [])
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (proxy.Id == Guid.Empty)
+            {
+                throw new FormatException("Backup archive contains a proxy record with an empty ID.");
+            }
+
+            if (!seenProxyIds.Add(proxy.Id))
+            {
+                throw new FormatException($"Backup archive contains duplicate proxy ID '{proxy.Id}'.");
+            }
+
             var draft = new ProxyDraft(
                 proxy.Name,
                 proxy.Protocol,
@@ -118,28 +150,50 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
                 proxy.Port,
                 proxy.Username,
                 proxy.Password,
-                proxy.Notes);
-            var created = await _proxies.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
-            proxyIdMap[proxy.Id] = created.Id;
-            importedProxies++;
+                proxy.Notes).NormalizeAndValidate();
+            validatedProxies.Add((proxy.Id, draft));
         }
 
-        var importedProfiles = 0;
+        var validatedProfiles = new List<(Guid? OldProxyId, ProfileDraft Draft)>();
         foreach (var profile in package.Profiles ?? [])
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Guid? remappedProxyId = profile.ProxyId is Guid oldId && proxyIdMap.TryGetValue(oldId, out var newId)
-                ? newId
-                : null;
+            if (profile.ProxyId is Guid referencedProxyId && !seenProxyIds.Contains(referencedProxyId))
+            {
+                throw new FormatException(
+                    $"Backup archive profile '{profile.Name}' references missing proxy ID '{referencedProxyId}'.");
+            }
+
             var draft = new ProfileDraft(
                 profile.Name,
                 profile.GroupName,
-                remappedProxyId,
-                profile.Notes);
-            await _profiles.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
-            importedProfiles++;
+                null,
+                profile.Notes).NormalizeAndValidate();
+            validatedProfiles.Add((profile.ProxyId, draft));
         }
 
-        return new WorkspaceImportResult(importedProfiles, importedProxies);
+        // 2. 在单一 SQLite 事务内原子写入全部代理与环境，任一环节失败或取消整体回滚。
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var proxyIdMap = new Dictionary<Guid, Guid>(validatedProxies.Count);
+        foreach (var (oldId, draft) in validatedProxies)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var created = await SqliteProxyRepository.CreateCoreAsync(conn, tx, _protector, draft, cancellationToken).ConfigureAwait(false);
+            proxyIdMap[oldId] = created.Id;
+        }
+
+        foreach (var (oldProxyId, draft) in validatedProfiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Guid? remappedProxyId = oldProxyId is Guid oldId ? proxyIdMap[oldId] : null;
+            var boundDraft = draft with { ProxyId = remappedProxyId };
+            await SqliteProfileRepository.CreateCoreAsync(conn, tx, boundDraft, cancellationToken).ConfigureAwait(false);
+        }
+
+        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        InfrastructureLog.BackupImported(_logger, validatedProfiles.Count, validatedProxies.Count);
+        return new WorkspaceImportResult(validatedProfiles.Count, validatedProxies.Count);
     }
 }

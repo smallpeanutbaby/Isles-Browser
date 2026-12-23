@@ -246,7 +246,7 @@ public static class AppLocalizer
             using var stream = assembly.GetManifestResourceStream(resourceName)
                 ?? throw new InvalidOperationException($"Missing embedded localization resource '{resourceName}'.");
 
-            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(stream)
+            var parsed = JsonSerializer.Deserialize(stream, LocaleJsonContext.Default.DictionaryStringString)
                 ?? throw new InvalidOperationException($"Failed to parse localization resource '{resourceName}'.");
 
             builder[descriptor.Code] = parsed.ToFrozenDictionary(StringComparer.Ordinal);

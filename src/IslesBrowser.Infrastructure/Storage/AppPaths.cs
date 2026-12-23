@@ -1,9 +1,11 @@
+using IslesBrowser.Core.Storage;
+
 namespace IslesBrowser.Infrastructure.Storage;
 
 /// <summary>
-/// 统一计算并创建本机客户端数据目录、SQLite 数据库、配置文件与浏览器资料目录路径。
+/// 统一计算并创建本机客户端数据目录、SQLite 数据库、配置文件、日志目录与浏览器资料目录路径。
 /// </summary>
-public sealed class AppPaths
+public sealed class AppPaths : IAppStoragePaths
 {
     /// <summary>
     /// 初始化路径解析器。
@@ -24,9 +26,7 @@ public sealed class AppPaths
         }
     }
 
-    /// <summary>
-    /// 获取客户端本机数据根目录的绝对路径。
-    /// </summary>
+    /// <inheritdoc />
     public string DataDirectory { get; }
 
     /// <summary>
@@ -39,10 +39,17 @@ public sealed class AppPaths
     /// </summary>
     public string SettingsPath => Path.Combine(DataDirectory, "settings.json");
 
-    /// <summary>
-    /// 获取各浏览器环境隔离资料根目录（<c>profiles</c>）的绝对路径。
-    /// </summary>
+    /// <inheritdoc />
     public string ProfilesDirectory => Path.Combine(DataDirectory, "profiles");
+
+    /// <inheritdoc />
+    public string LogsDirectory => Path.Combine(DataDirectory, "logs");
+
+    /// <inheritdoc />
+    public string AutomationDiscoveryPath => Path.Combine(DataDirectory, "automation-api.json");
+
+    /// <inheritdoc />
+    public string LocksDirectory => Path.Combine(DataDirectory, "locks");
 
     /// <summary>
     /// 确保数据根目录及浏览器资料目录均已在磁盘上创建。

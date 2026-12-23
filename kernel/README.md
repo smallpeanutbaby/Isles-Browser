@@ -24,19 +24,22 @@ Patch series and build scripts for compiling the Isles Browser Chromium kernel.
 
 ## Build Workflow (Windows x64)
 
-Always keep the Chromium source checkout in a short ASCII path (for example `D:\chromium\src`).
+Prerequisites: pre-installed `depot_tools` under `<Root>\depot_tools` (providing `gclient.bat`, `gn.bat`, and `autoninja.bat`) and the Visual Studio Windows C++ toolchain + Windows SDK (`-VsInstall` / `$env:vs2026_install`). Always keep the Chromium source checkout in a short ASCII path (for example `D:\chromium\src`) and run all commands below from the **repository root**.
 
 ```powershell
-# 1. Fetch pinned Chromium source
+# 1. Fetch pinned Chromium source (protects dirty checkouts when switching tags; pass -ForceReset explicitly to reset during a tag switch)
 powershell -ExecutionPolicy Bypass -File kernel\scripts\fetch-chromium.ps1 -Root D:\chromium
 
-# 2. Apply patches and verify config key rules
+# 2. Apply patches (validates series manifest, base.txt HEAD, copy SHA256, and isolated reverse-replay of all applied layers) and verify config key rules
 powershell -ExecutionPolicy Bypass -File kernel\scripts\apply-patches.ps1 -Src D:\chromium\src
 powershell -ExecutionPolicy Bypass -File kernel\scripts\check-config-keys.ps1
 
 # 3. Build open-source codec profile (or -Config windows-x64-full for local H.264/AAC)
 powershell -ExecutionPolicy Bypass -File kernel\scripts\build.ps1 -Config windows-x64-oss -Src D:\chromium\src
 
-# 4. Sync runtime binaries into kernel\current\
+# 4. Sync runtime binaries into kernel\current\ (named mutex, interrupted-rotation recovery, staged validation, and rollback compensation)
 powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -From D:\chromium\src\out\windows-x64-oss
+
+# Roll back to kernel\previous\ if needed
+powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollback
 ```

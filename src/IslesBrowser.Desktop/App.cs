@@ -2,15 +2,10 @@ using AwA.Arc;
 using AwAUI;
 using AwAUI.Platform;
 using AwAUI.UI;
-using IslesBrowser.Core.Environments;
-using IslesBrowser.Core.Kernel;
-using IslesBrowser.Core.Proxies;
-using IslesBrowser.Core.Runtime;
-using IslesBrowser.Core.Settings;
-using IslesBrowser.Core.Transfer;
+using IslesBrowser.Desktop.Services;
 using IslesBrowser.Desktop.Views;
 using Microsoft.Extensions.DependencyInjection;
-using LocalAppPaths = IslesBrowser.Infrastructure.Storage.AppPaths;
+using Microsoft.Extensions.Logging;
 
 namespace IslesBrowser.Desktop;
 
@@ -56,21 +51,15 @@ public sealed class App : Application
     /// 创建主窗口根视图。
     /// </summary>
     /// <returns>
-    /// 装配好服务依赖的 <see cref="MainShellView"/> 节点。
+    /// 装配好工作区控制器的 <see cref="MainShellView"/> 节点。
     /// </returns>
     protected override Node CreateMainView()
     {
         return new MainShellView(
-            _services.GetRequiredService<IProfileRepository>(),
-            _services.GetRequiredService<IProxyRepository>(),
-            _services.GetRequiredService<ISettingsStore>(),
-            _services.GetRequiredService<IKernelLocator>(),
-            _services.GetRequiredService<IProfileLauncher>(),
-            _services.GetRequiredService<ICheckupServer>(),
-            _services.GetRequiredService<IWorkspaceTransferService>(),
-            _services.GetRequiredService<LocalAppPaths>(),
+            _services.GetRequiredService<WorkspaceController>(),
             _preferDarkTheme,
-            _initialLanguage);
+            _initialLanguage,
+            _services.GetService<ILogger<MainShellView>>());
     }
 
     /// <summary>

@@ -20,9 +20,12 @@
 
 ## 提交前自检 / Pre-Submission Checklist
 
+（以下为核心本地检查；CI 还会额外执行 Desktop/CLI 标准与 NativeAOT 发布、PowerShell AST 及 `node --check` 语法检查）
+
 - [ ] 已从个人 Fork 仓库的独立功能分支提交 Pull Request（禁止直接推送 `main`）
-- [ ] `dotnet build IslesBrowser.sln --configuration Release` 0 警告、0 错误
-- [ ] `dotnet test IslesBrowser.sln --configuration Release --no-build` 全部测试通过
+- [ ] `dotnet restore IslesBrowser.sln --locked-mode` 与 `dotnet format IslesBrowser.sln --verify-no-changes --no-restore` 全部通过
+- [ ] `dotnet build IslesBrowser.sln --configuration Release --no-restore` 0 警告、0 错误
+- [ ] `dotnet test IslesBrowser.sln --configuration Release --no-build` 全部适用测试通过（含 Node.js ≥ 22 环境）
 - [ ] `powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\check-config-keys.ps1` 输出 `OK: consistent`
 - [ ] 若修改了桌面端文案，已同步更新 `zh-CN.json` 与 `en-US.json` 且占位符完全一致
 - [ ] 若修改了内核补丁，未触碰 `kernel/patches/fury/`、未引入 AGPL/GPL 代码、未启用 `bundle_widevine_cdm`
