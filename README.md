@@ -235,60 +235,18 @@ dotnet run --project src/IslesBrowser.Desktop --configuration Release
 
 ## 本地 CDP、CLI、HTTP API 与 MCP 自动化
 
-Isles Browser 现已提供完整、可选（默认关闭）、严格回环（仅 `127.0.0.1`）的自动化能力，在开启 CDP 时由内核补丁 `fury/0300` 自动保持 `navigator.webdriver === false`，并保留完整的指纹伪装、独立 `os_crypt` 持久登录态与防 DNS 泄露本地中继：
+> **完整开发与接口手册请见专项文档：[docs/AUTOMATION.md](docs/AUTOMATION.md)（[English](docs/AUTOMATION.en.md)）**，涵盖全部 18 个 HTTP API 端点与状态码、19 项 CLI 子命令、`isles run` 脚本对象 API 与 `receipt.json` 结构、Playwright 接管示例、3 种 Cookie 迁移格式以及全部 14 项 MCP 工具完整参数表。
 
-### 1. 受控本地 CDP 远程调试
-- 在桌面端「设置 → 自动化与本地 CDP」中开启后，每次启动环境会自动注入 `--remote-debugging-address=127.0.0.1 --remote-debugging-port=0`（支持指定端口，通过清理并核验 `<user-data-dir>/DevToolsActivePort` + `/json/version` 无竞态获取实际回环端口与 `webSocketDebuggerUrl`）。
-- 运行中的环境行会显示 `CDP :<port>` 标签，可直接被 Playwright（`chromium.connectOverCDP("http://127.0.0.1:<port>")`）或原生 CDP 客户端接管。
+Isles Browser 提供可选（默认关闭）、严格回环（`127.0.0.1`）的四大自动化接口，全程保持 `navigator.webdriver === false`（`fury/0300`）、独立 `os_crypt` 持久登录态、跨进程租约锁与防 DNS 泄露本地中继：
 
-### 2. 本地认证自动化 HTTP API
-- 可在桌面端设置中一键启停，或通过无头守护命令 `isles serve` 启动：
-  ```powershell
-  dotnet run --project src/IslesBrowser.Cli --configuration Release -- serve
-  ```
-- **安全边界**：严格绑定 `127.0.0.1`、校验 `Host` 头防 DNS Rebinding、拒绝全部携带 `Origin` 头的浏览器跨源请求、所有端点均强制经恒定时间比对的 `Authorization: Bearer <token>` 鉴权；运行期端口与 Bearer Token 写入敏感发现文件 `<dataDir>/automation-api.json`（配合 `<dataDir>/locks/automation-api.lock` 协调实例），正常停机时对仍属本进程的发现文件尽力清理（异常强杀或外部占用时可能残留）。
-- **核心路由**：`/api/v1/health`、`/api/v1/profiles`（列表/创建/删除/启动/停止）、`/api/v1/proxies`（列表/批量导入）、`/api/v1/sessions`（列表/全停/targets/cookies 导入导出/navigate/observe/eval/screenshot/cdp 透传）。
+| 能力 | 入口 | 核心说明 |
+|---|---|---|
+| **受控本地 CDP** | 桌面端「设置」或 `isles launch --cdp` | 仅绑定 `127.0.0.1`，清理并校验 `DevToolsActivePort` + `/json/version`，可直接用 Playwright `chromium.connectOverCDP(...)` 接管 |
+| **本地认证 HTTP API** | 桌面端开关 / `--enable-api` / `isles serve` | 18 个 `/api/v1/*` 端点；校验 `Host` 防 DNS Rebinding、拒绝全部 `Origin` 请求、恒定时间 `Authorization: Bearer <token>` 鉴权（发现文件 `<dataDir>\automation-api.json`） |
+| **原生 CLI 与 JS 运行器** | `src/IslesBrowser.Cli`（`isles.exe`）+ `automation/runner.mjs` | 覆盖 `diagnose`、`serve`、`profiles`、`proxies`、`launch`/`stop`、`navigate`/`observe`/`eval`/`screenshot`、`cookies export\|import` 与 `isles run`（Node.js ≥ 22 零依赖驱动，装 Playwright 自动升级并输出 `receipt.json`） |
+| **原生 stdio MCP Server** | `isles mcp` | 零依赖 JSON-RPC 2.0 MCP `2024-11-05` 服务端，暴露 `isles_diagnose` 到 `isles_import_cookies` 共 **14 项工具**，可直接接入 Claude / Cursor / VS Code / Antigravity / Codex |
 
-### 3. 原生命令行 `isles`、Cookie 迁移与 JS 运行器（`isles run`）
-
-> 提示：`isles serve` 会在**前台常驻运行**直到按 `Ctrl+C` 取消，后续 CLI 命令请**另开终端**执行；构建产出 `src\IslesBrowser.Cli\bin\Release\net10.0\isles.exe`（不会自动加入系统 `PATH`），以下简写 `isles` 示例默认已将该目录加入 `PATH`，否则请替换为完整可执行文件路径或 `dotnet run --project src/IslesBrowser.Cli --configuration Release -- <args>`。
-
-```powershell
-# 环境诊断（检查内核、SQLite 与守护进程状态）
-dotnet run --project src/IslesBrowser.Cli --configuration Release -- diagnose --json
-
-# 启动无头本地 API 守护服务（前台常驻；后续命令请在另一终端执行）
-dotnet run --project src/IslesBrowser.Cli --configuration Release -- serve
-
-# 创建环境、带 CDP 拉起、观测页面与导出/导入 Cookie（支持 JSON / Playwright storageState / Netscape cookies.txt）
-isles profiles create US-Auto-01
-isles launch US-Auto-01 --cdp --json
-isles navigate US-Auto-01 https://example.com
-isles observe US-Auto-01 --screenshot page.png --json
-isles cookies export US-Auto-01 --out cookies.json
-isles cookies import US-Auto-01 --in cookies.json
-
-# 运行 JS 自动化脚本并产出结构化 receipt.json（零依赖内置 CDP 驱动需 Node.js >= 22；安装 Playwright 时自动升级为 Playwright Page/Context）
-isles run automation/examples/check-fingerprint.mjs --profile US-Auto-01 --headless
-```
-
-### 4. 原生 MCP Server（`isles mcp`）
-- 内置符合 MCP `2024-11-05` 协议的零依赖 stdio JSON-RPC 2.0 服务器，可直接接入支持 MCP 的 AI Agent 客户端（`command` 请填写本机构建/发布后的 `isles.exe` 绝对路径，或确保其位于 `PATH`；暴露 `isles_diagnose`、`isles_list_profiles`、`isles_create_profile`、`isles_delete_profile`、`isles_launch_profile`、`isles_stop_profile`、`isles_list_sessions`、`isles_list_targets`、`isles_navigate`、`isles_observe`、`isles_evaluate`、`isles_screenshot`、`isles_export_cookies`、`isles_import_cookies` 共 14 项工具）：
-  ```json
-  {
-    "mcpServers": {
-      "isles-browser": {
-        "command": "isles.exe",
-        "args": ["mcp"]
-      }
-    }
-  }
-  ```
-
-> **登录态复用与当前预编内核边界说明**：
-> - 每个 Isles 环境的登录态依赖独立 `user-data` 目录与 32 字节 `os_crypt` 密钥持久化——在环境内登录一次后跨重启长期复用（停机优先通过浏览器级 CDP `Browser.close` 刷盘退出），亦支持通过 `isles cookies import/export` 或 API 导入导出 Cookie；出于 Chromium App-Bound Encryption（`v20`）与防关联隔离边界，不支持直接热接管宿主机 Chrome/Tabbit 原始 profile。
-> - **Node.js 版本要求**：零依赖内置 WebSocket CDP 驱动（`automation/isles-runtime.mjs`）需要 **Node.js ≥ 22**（内置全局 `WebSocket`）；若工作区已安装 `playwright` / `playwright-core` 则自动切换为 Playwright 驱动。
-> - **当前预编 Chromium 159 内核渲染进程已知限制**：当内核使用 `is_component_build = false` + `is_component_ffmpeg = true`（`windows-x64-oss.gn` / `windows-x64-full.gn`）且未在内核 `PreSpawnChild` 为 `ffmpeg.dll` 补加 `AllowExtraDll` 时，Windows 渲染进程 CIG 可能以 `0x241` 拒绝加载未签名 `ffmpeg.dll`；因此当前仓库在保持 Chromium 完整沙箱（不注入 `--no-sandbox`）的前提下，对真实 Chromium 159 完成了浏览器级 CDP 发现、Cookie 跨重启持久化与 `isles run` 实测，对页面级 `navigate`/`observe`/`eval`/`screenshot` 另行通过本地回环 RFC 6455 WebSocket 模拟 CDP 服务端完成离线全链路验证。
+> 提示：`isles serve` 为前台常驻守护进程（后续命令需另开终端），构建产出的 `isles.exe` 不会自动加入 `PATH`；关于登录态复用规则、Node.js ≥ 22 要求以及预编 Chromium 159 内核渲染进程 CIG 已知限制，详见 [docs/AUTOMATION.md](docs/AUTOMATION.md#9-安全边界已知限制与常见问题)。
 
 ### 内核自动探测优先级
 
@@ -565,5 +523,5 @@ Widevine CDM（`widevinecdm.dll`）属于 Google 专有闭源二进制，未经�
 
 ## 参与贡献与致谢
 
-- 本仓库 `main` 分支已启用分支保护，**所有贡献均通过 Fork → 功能分支 → Pull Request → CI 校验与 Code Owner 审查后合并**。提交前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
+- **仓库维护者（管理员）**可直接向 `main` 分支提交推送（已取消强制管理员绕过限制）；**外部社区贡献者**通过 **Fork → 功能分支 → Pull Request → CI 校验与 Code Owner 审查** 合入。提交前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
 - 致谢 [Chromium](https://www.chromium.org/)、[AwAUI & AwA.Arc](https://github.com/AwAUI/AwAUI)、[Fury `core/patches/` (BSD-3-Clause)](https://github.com/furyteamtop/fury-antidetect-browser) 与 [Lucide Icons](https://lucide.dev/) 等优秀开源项目。

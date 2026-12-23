@@ -22,7 +22,7 @@
 
 （以下为核心本地检查；CI 还会额外执行 Desktop/CLI 标准与 NativeAOT 发布、PowerShell AST 及 `node --check` 语法检查）
 
-- [ ] 已从个人 Fork 仓库的独立功能分支提交 Pull Request（禁止直接推送 `main`）
+- [ ] 外部贡献者已从个人 Fork 仓库的独立功能分支提交 Pull Request（仓库维护者可直接推送 `main`）
 - [ ] `dotnet restore IslesBrowser.sln --locked-mode` 与 `dotnet format IslesBrowser.sln --verify-no-changes --no-restore` 全部通过
 - [ ] `dotnet build IslesBrowser.sln --configuration Release --no-restore` 0 警告、0 错误
 - [ ] `dotnet test IslesBrowser.sln --configuration Release --no-build` 全部适用测试通过（含 Node.js ≥ 22 环境）

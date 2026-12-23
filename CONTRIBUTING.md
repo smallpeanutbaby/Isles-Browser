@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Isles Browser!
 
 ## Fork & Pull Request Workflow
 
-The `main` branch is protected and does not accept direct pushes. All changes must be contributed via **Fork + Pull Request**:
+Repository maintainers (admins) may push directly to `main` after local verification. All external community contributions must go through **Fork + Pull Request**:
 
 1. **Fork** `smallpeanutbaby/Isles-Browser` to your own GitHub account.
 2. **Clone** your fork and create a descriptive feature branch (e.g. `feat/offline-checkup` or `fix/proxy-parser`):
