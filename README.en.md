@@ -27,7 +27,7 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Real-Time Multi-Language UI
 - **Zero-Disk, Zero-Argv Anonymous-Pipe Injection**: Fingerprint JSON and per-profile 32-byte `os_crypt` cookie encryption keys are delivered strictly over Windows anonymous pipes using `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` explicit handle allowlisting—never written to temp files or exposed in process command lines.
 - **Deterministic Fingerprint Persona Engine**: Generates stable per-profile hardware seeds (Canvas, glyph-advance ClientRects via `isles-0018`, WebAudio), consistent WebGL/WebGPU descriptors (`isles-0017`), desktop screen metrics, and egress-aligned timezone, locale, geolocation, speech voices (`isles-0016`), and font hiding rules.
 - **Built-In Anti-DNS-Leak Local SOCKS5 Relay**: Launches a loopback (`127.0.0.1`) RFC 1928 SOCKS5 relay per proxied profile paired with `--host-resolver-rules` to keep DNS off the local machine. Supports upstream SOCKS5, HTTP, and HTTPS proxies with Windows DPAPI (`CurrentUser`) encrypted credentials.
-- **Frameless Modern Desktop UI & 4-Language i18n**: Clean frameless light/dark UI built on [AwAUI](https://github.com/AwAUI/AwAUI) + [AwA.Arc](https://github.com/AwAUI/AwA.Arc) with live zero-restart switching between **简体中文**, **繁體中文**, **English**, and **日本語** (plus Follow System).
+- **Frameless Modern Desktop UI & Bilingual i18n**: Clean frameless light/dark UI built on [AwAUI](https://github.com/AwAUI/AwAUI) + [AwA.Arc](https://github.com/AwAUI/AwA.Arc) with live zero-restart switching between **简体中文** and **English** (plus Follow System).
 - **Strict Engineering Quality Gates**: `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, StyleCop documentation & one-type-per-file enforcement, 69 automated unit/integration/compliance tests, and CI workflows.
 
 ## Architecture
@@ -99,7 +99,7 @@ See [kernel/README.md](kernel/README.md) for full details.
 
 ## Roadmap
 
-- [x] **Step 1**: Solution scaffold, MIT/NOTICE/LGPL-FFmpeg compliance gates, rebranded kernel patches + original icon, SQLite & DPAPI storage, frameless AwAUI + AwA.Arc shell with 4-language i18n.
+- [x] **Step 1**: Solution scaffold, MIT/NOTICE/LGPL-FFmpeg compliance gates, rebranded kernel patches + original icon, SQLite & DPAPI storage, frameless AwAUI + AwA.Arc shell with Chinese & English i18n.
 - [x] **Step 2**: Deterministic fingerprint persona engine & validator, per-profile DPAPI 32-byte `os_crypt` key store, anti-DNS-leak local SOCKS5 relay, egress IP geo-lookup, Win32 anonymous-pipe launcher, and live session lifecycle controls.
 - [ ] **Step 3**: Built-in offline fingerprint checkup page (Worker / iframe / WebGL / WebGPU / fonts / WebRTC / Canvas) + batch profile/proxy import & export.
 - [ ] **Step 4**: Optional local CDP automation API & packaged release automation.

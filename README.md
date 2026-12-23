@@ -5,7 +5,7 @@
 **开源、本地优先、壳核分离的防检测指纹浏览器**
 
 基于 **.NET 10**、**AwAUI + AwA.Arc**、**SQLite** 与深度加固的 **Chromium 159** 补丁体系构建  
-MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 支持 4 国语言实时切换
+MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 支持中英双语实时切换
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4.svg)](https://dotnet.microsoft.com/)
@@ -27,7 +27,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 支持 4 国语言实时切�
 - **零落盘、零命令行泄露的匿名管道注入**：指纹人格 JSON 与每环境独立的 32 字节 `os_crypt` Cookie 加密密钥全部通过 Windows 匿名管道配合 `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 精确句柄白名单注入内核进程，不写临时文件、不出现在进程 `argv` 中。
 - **确定性指纹人格引擎**：同一环境跨重启保持 Canvas / 字形推进量（`isles-0018`）/ WebAudio 种子、WebGL & WebGPU 一致性硬件参数（`isles-0017`）与屏幕参数稳定，并可根据出口 IP 自动对齐时区、语言、经纬度、语音列表（`isles-0016`）与字体隐藏规则。
 - **内置防 DNS 泄露本地 SOCKS5 中继**：每个代理环境自动在 `127.0.0.1` 随机端口拉起独立 RFC 1928 SOCKS5 中继，向下承接 Chromium 并配合 `--host-resolver-rules` 杜绝本机 DNS 解析，向上支持 SOCKS5 / HTTP / HTTPS 代理与认证，代理密码使用 Windows DPAPI（`CurrentUser`）加密保存。
-- **极简无边框桌面端 & 4 语种实时切换**：基于 [AwAUI](https://github.com/AwAUI/AwAUI) 与 [AwA.Arc](https://github.com/AwAUI/AwA.Arc) 打造的无边框一体化现代界面，支持浅/深色主题与 **简体中文 / 繁體中文 / English / 日本語**（含跟随系统）无重启即时切换。
+- **极简无边框桌面端 & 中英双语实时切换**：基于 [AwAUI](https://github.com/AwAUI/AwAUI) 与 [AwA.Arc](https://github.com/AwAUI/AwA.Arc) 打造的无边框一体化现代界面，支持浅/深色主题与 **简体中文 / English**（含跟随系统）无重启即时切换。
 - **严格工程化质量门禁**：全方案启用 `TreatWarningsAsErrors=true`、`AnalysisLevel=latest-recommended`、`StyleCop.Analyzers` 全量 XML 注释与单文件单类型约束，附带 69 项单元测试、合规守卫测试与 CI 工作流。
 
 ## 架构总览
@@ -102,14 +102,12 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -From D:
 
 ## 多语言（i18n）与翻译贡献
 
-桌面端内置 4 套嵌入式 JSON 语言词条，位于 `src/IslesBrowser.Desktop/Localization/Locales/`：
+桌面端内置中英双语嵌入式 JSON 词条，位于 `src/IslesBrowser.Desktop/Localization/Locales/`：
 
 | 语言代码 | 显示名称 | 词条文件 |
 |---|---|---|
 | `zh-CN` | 简体中文 | [zh-CN.json](src/IslesBrowser.Desktop/Localization/Locales/zh-CN.json) |
-| `zh-TW` | 繁體中文 | [zh-TW.json](src/IslesBrowser.Desktop/Localization/Locales/zh-TW.json) |
 | `en-US` | English | [en-US.json](src/IslesBrowser.Desktop/Localization/Locales/en-US.json) |
-| `ja-JP` | 日本語 | [ja-JP.json](src/IslesBrowser.Desktop/Localization/Locales/ja-JP.json) |
 
 新增一门语言只需两步：
 1. 在 `src/IslesBrowser.Desktop/Localization/Locales/` 新增对应的 `<bcp47>.json` 文件；
@@ -151,7 +149,7 @@ Isles-Browser/
 
 ## 开发路线图
 
-- [x] **第 1 步**：完整工程化骨架、MIT/NOTICE/LGPL-FFmpeg 合规门禁、独立品牌与原创图标内核补丁、SQLite 与 DPAPI 持久化、无边框 AwAUI + AwA.Arc 桌面端与 4 语种多语言。
+- [x] **第 1 步**：完整工程化骨架、MIT/NOTICE/LGPL-FFmpeg 合规门禁、独立品牌与原创图标内核补丁、SQLite 与 DPAPI 持久化、无边框 AwAUI + AwA.Arc 桌面端与中英双语切换。
 - [x] **第 2 步**：确定性指纹人格引擎与预检、每环境独立 32 字节 `os_crypt` 密钥库、本地防 DNS 泄露 SOCKS5 中继、出口 IP 自动探测、Win32 匿名管道内核启动器与实时会话管理。
 - [ ] **第 3 步**：内置离线指纹自检页（Main Frame / Worker / iframe / WebGL / WebGPU / 字体 / WebRTC / Canvas）与环境/代理批量导入导出。
 - [ ] **第 4 步**：可选本地 CDP 自动化接口与安装包/发行工作流自动化。

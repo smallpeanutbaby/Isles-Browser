@@ -31,7 +31,7 @@ public sealed record AppSettings
     public string IpLookupUrl { get; init; } = DefaultIpLookupUrl;
 
     /// <summary>
-    /// 界面显示语言偏好（如 <c>auto</c>、<c>zh-CN</c>、<c>zh-TW</c>、<c>en-US</c>、<c>ja-JP</c>）。
+    /// 界面显示语言偏好（如 <c>auto</c>、<c>zh-CN</c>、<c>en-US</c>）。
     /// </summary>
     public string Language { get; init; } = DefaultLanguage;
 

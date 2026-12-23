@@ -7,16 +7,18 @@ using Xunit;
 namespace IslesBrowser.Tests.Localization;
 
 /// <summary>
-/// 验证多语言嵌入式词条完整性、占位符一致性、系统区域解析与循环切换逻辑的单元测试。
+/// 验证中英双语嵌入式词条完整性、占位符一致性、系统区域解析与循环切换逻辑的单元测试。
 /// </summary>
 public sealed partial class AppLocalizerTests
 {
     /// <summary>
-    /// 验证全部内置语言词条集拥有完全一致的键集合、非空翻译文本以及完全一致的格式化占位符。
+    /// 验证内置语言为中英双语，且两套词条集拥有完全一致的键集合、非空翻译文本以及一致的格式化占位符。
     /// </summary>
     [Fact]
     public void AllLocaleCatalogs_HaveExactKeyAndPlaceholderParity()
     {
+        Assert.Equal(2, AppLocalizer.SupportedLocales.Count);
+
         var baseline = AppLocalizer.GetCatalog(AppLocalizer.ZhCnCode);
         Assert.NotEmpty(baseline);
 
@@ -42,7 +44,7 @@ public sealed partial class AppLocalizerTests
     }
 
     /// <summary>
-    /// 验证自动模式（<c>auto</c>）能按操作系统 UI 区域正确解析简中、繁中、日语或默认英语。
+    /// 验证自动模式（<c>auto</c>）能按操作系统 UI 区域正确解析中文或默认英语。
     /// </summary>
     /// <param name="cultureName">
     /// 模拟的操作系统区域标签。
@@ -53,11 +55,11 @@ public sealed partial class AppLocalizerTests
     [Theory]
     [InlineData("zh-CN", AppLocalizer.ZhCnCode)]
     [InlineData("zh-SG", AppLocalizer.ZhCnCode)]
-    [InlineData("zh-TW", AppLocalizer.ZhTwCode)]
-    [InlineData("zh-HK", AppLocalizer.ZhTwCode)]
-    [InlineData("ja-JP", AppLocalizer.JaJpCode)]
+    [InlineData("zh-TW", AppLocalizer.ZhCnCode)]
+    [InlineData("zh-HK", AppLocalizer.ZhCnCode)]
     [InlineData("en-US", AppLocalizer.EnUsCode)]
     [InlineData("en-GB", AppLocalizer.EnUsCode)]
+    [InlineData("ja-JP", AppLocalizer.EnUsCode)]
     [InlineData("fr-FR", AppLocalizer.EnUsCode)]
     public void ResolveEffectiveCode_AutoModeMatchesSystemCulture(string cultureName, string expectedCode)
     {
@@ -78,10 +80,10 @@ public sealed partial class AppLocalizerTests
     [Theory]
     [InlineData("zh", AppLocalizer.ZhCnCode)]
     [InlineData("zh-hans", AppLocalizer.ZhCnCode)]
-    [InlineData("zh-Hant", AppLocalizer.ZhTwCode)]
+    [InlineData("zh-CN", AppLocalizer.ZhCnCode)]
     [InlineData("en", AppLocalizer.EnUsCode)]
     [InlineData("en-GB", AppLocalizer.EnUsCode)]
-    [InlineData("ja", AppLocalizer.JaJpCode)]
+    [InlineData("en-US", AppLocalizer.EnUsCode)]
     public void ResolveEffectiveCode_ExplicitPreferenceOverridesSystemCulture(string preference, string expectedCode)
     {
         var french = CultureInfo.GetCultureInfo("fr-FR");
@@ -90,22 +92,13 @@ public sealed partial class AppLocalizerTests
     }
 
     /// <summary>
-    /// 验证侧边栏快捷切换按钮可覆盖全部内置语言并循环回到起点。
+    /// 验证侧边栏快捷切换按钮在中英之间正确循环切换。
     /// </summary>
     [Fact]
-    public void GetNextLocaleCode_CyclesThroughAllSupportedLocales()
+    public void GetNextLocaleCode_CyclesBetweenChineseAndEnglish()
     {
-        var seen = new List<string>();
-        var current = AppLocalizer.SupportedLocales[0].Code;
-
-        for (var i = 0; i < AppLocalizer.SupportedLocales.Count; i++)
-        {
-            seen.Add(current);
-            current = AppLocalizer.GetNextLocaleCode(current);
-        }
-
-        Assert.Equal(AppLocalizer.SupportedLocales.Select(x => x.Code).ToArray(), seen);
-        Assert.Equal(AppLocalizer.SupportedLocales[0].Code, current);
+        Assert.Equal(AppLocalizer.EnUsCode, AppLocalizer.GetNextLocaleCode(AppLocalizer.ZhCnCode));
+        Assert.Equal(AppLocalizer.ZhCnCode, AppLocalizer.GetNextLocaleCode(AppLocalizer.EnUsCode));
     }
 
     /// <summary>

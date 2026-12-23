@@ -6,7 +6,7 @@ using IslesBrowser.Core.Settings;
 namespace IslesBrowser.Desktop.Localization;
 
 /// <summary>
-/// 基于嵌入式 JSON 词条资源的多语言本地化服务，支持自动跟随系统语言、实时无缝切换与缺失词条回退。
+/// 基于嵌入式 JSON 词条资源的中英双语本地化服务，支持自动跟随系统语言、实时无缝切换与缺失词条回退。
 /// 新增社区语言仅需在 <c>Localization/Locales/</c> 目录添加对应 JSON 并注册元数据即可。
 /// </summary>
 public static class AppLocalizer
@@ -17,39 +17,27 @@ public static class AppLocalizer
     public const string ZhCnCode = "zh-CN";
 
     /// <summary>
-    /// 繁體中文语言代码。
-    /// </summary>
-    public const string ZhTwCode = "zh-TW";
-
-    /// <summary>
-    /// 英语（美国）语言代码（同时作为跨语言词条缺失时的默认回退语言）。
+    /// 英语（美国）语言代码（同时作为跨语言词条缺失与非中文系统时的默认回退语言）。
     /// </summary>
     public const string EnUsCode = "en-US";
-
-    /// <summary>
-    /// 日语语言代码。
-    /// </summary>
-    public const string JaJpCode = "ja-JP";
 
     private const string ResourcePrefix = "IslesBrowser.Desktop.Localization.Locales.";
 
     private static readonly IReadOnlyList<LocaleDescriptor> Locales =
     [
-        new(ZhCnCode, "简体中文", "简中"),
-        new(ZhTwCode, "繁體中文", "繁中"),
+        new(ZhCnCode, "简体中文", "中文"),
         new(EnUsCode, "English", "EN"),
-        new(JaJpCode, "日本語", "JP"),
     ];
 
     private static readonly FrozenDictionary<string, FrozenDictionary<string, string>> Catalogs = LoadAllCatalogs();
 
     /// <summary>
-    /// 获取所有内置支持的界面语言列表。
+    /// 获取所有内置支持的界面语言列表（简体中文与 English）。
     /// </summary>
     public static IReadOnlyList<LocaleDescriptor> SupportedLocales => Locales;
 
     /// <summary>
-    /// 将任意用户输入或配置文件中的语言偏好字符串归一化为规范值（<c>auto</c> 或内置语言代码）。
+    /// 将任意用户输入或配置文件中的语言偏好字符串归一化为规范值（<c>auto</c>、<c>zh-CN</c> 或 <c>en-US</c>）。
     /// </summary>
     /// <param name="preference">
     /// 待归一化的语言偏好值。
@@ -83,7 +71,7 @@ public static class AppLocalizer
     /// 可选操作系统 UI 区域设置（为空时读取 <see cref="CultureInfo.CurrentUICulture"/>）。
     /// </param>
     /// <returns>
-    /// 最终生效的内置语言代码（保证在 <see cref="SupportedLocales"/> 中存在）。
+    /// 最终生效的内置语言代码（<c>zh-CN</c> 或 <c>en-US</c>）。
     /// </returns>
     public static string ResolveEffectiveCode(string? preference, CultureInfo? systemCulture = null)
     {
@@ -116,11 +104,11 @@ public static class AppLocalizer
             }
         }
 
-        return Locales[2];
+        return Locales[1];
     }
 
     /// <summary>
-    /// 计算侧边栏快捷切换按钮的下一项内置语言代码（循环顺序与 <see cref="SupportedLocales"/> 一致）。
+    /// 计算侧边栏快捷切换按钮的下一项内置语言代码（在中英之间循环切换）。
     /// </summary>
     /// <param name="currentEffectiveCode">
     /// 当前正在显示的生效语言代码。
@@ -210,10 +198,10 @@ public static class AppLocalizer
     }
 
     /// <summary>
-    /// 将常见区域标签与语言别名映射到内置支持的规范语言代码。
+    /// 将常见区域标签与语言别名映射到内置支持的规范语言代码（中文系归入 <c>zh-CN</c>，英文系归入 <c>en-US</c>）。
     /// </summary>
     /// <param name="tag">
-    /// 原始语言或区域标签（如 <c>zh-HK</c>、<c>zh-Hans</c>、<c>en-GB</c>、<c>ja</c>）。
+    /// 原始语言或区域标签（如 <c>zh-CN</c>、<c>zh-HK</c>、<c>en-GB</c>）。
     /// </param>
     /// <returns>
     /// 匹配到的内置语言代码；不匹配时返回 <see langword="null"/>。
@@ -226,25 +214,10 @@ public static class AppLocalizer
         }
 
         var normalized = tag.Trim().Replace('_', '-');
-        if (normalized.Equals(ZhTwCode, StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith("zh-HK", StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith("zh-MO", StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith("zh-TW", StringComparison.OrdinalIgnoreCase))
-        {
-            return ZhTwCode;
-        }
-
         if (normalized.Equals("zh", StringComparison.OrdinalIgnoreCase)
             || normalized.StartsWith("zh-", StringComparison.OrdinalIgnoreCase))
         {
             return ZhCnCode;
-        }
-
-        if (normalized.Equals("ja", StringComparison.OrdinalIgnoreCase)
-            || normalized.StartsWith("ja-", StringComparison.OrdinalIgnoreCase))
-        {
-            return JaJpCode;
         }
 
         if (normalized.Equals("en", StringComparison.OrdinalIgnoreCase)
