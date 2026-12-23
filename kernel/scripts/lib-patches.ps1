@@ -86,7 +86,20 @@ function Get-GitDirtyPaths([string]$src) {
 
 function Get-AppliedDir([string]$src) { Join-Path $src ".git\isles-applied" }
 
-function Get-PatchHash([string]$file) { (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash }
+function Get-PatchHash([string]$file) {
+  $resolved = (Resolve-Path -LiteralPath $file).ProviderPath
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $stream = [System.IO.File]::OpenRead($resolved)
+    try {
+      return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace("-", "")
+    } finally {
+      $stream.Dispose()
+    }
+  } finally {
+    $sha.Dispose()
+  }
+}
 
 function Get-AppliedBase([string]$src) {
   $baseFile = Join-Path (Get-AppliedDir $src) "base.txt"
