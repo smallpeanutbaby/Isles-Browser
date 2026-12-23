@@ -9,19 +9,18 @@ Isles Browser distinguishes between two separate distribution layers:
 
 | Component | Source | License | Notes |
 |---|---|---|---|
-| AwAUI (`AwAUI.Desktop.App` 0.3.8 + 32 transitive `AwAUI.*` 0.3.8 packages; 33 total) | https://github.com/AwAUI/AwAUI | MIT (upstream repo) | Note: all 33 `AwAUI` 0.3.8 NuGet `.nuspec` files currently omit `<licenseExpression>`. Verify upstream `LICENSE` in `github.com/AwAUI/AwAUI` before public binary releases. |
+| AwAUI (`AwAUI.Desktop.App` 0.3.8 + 32 transitive `AwAUI.*` 0.3.8 packages; 33 total) | https://github.com/AwAUI/AwAUI | MIT (upstream repo) | Upstream repository is MIT-licensed (full notice reproduced below); note that the 33 published `AwAUI` 0.3.8 `.nuspec` manifests currently omit `<licenseExpression>`. |
 | Unicode Character Database / Data Files (via `AwAUI.Unicode` 0.3.8) | https://www.unicode.org | Unicode License V3 | Copyright © 1991-2026 Unicode, Inc. Full notice reproduced below. |
 | Tailwind CSS v4.3.5 (embedded/ported in `AwAUI.Tailwind` 0.3.8) | https://github.com/tailwindlabs/tailwindcss | MIT | Copyright (c) Tailwind Labs, Inc. Full notice reproduced below. |
 | tw-animate-css v1.4.0 (embedded in `AwAUI.Tailwind` 0.3.8) | https://github.com/Wombosvideo/tw-animate-css | MIT | Copyright (c) 2025 Wombosvideo. Full notice reproduced below. |
 | tailwind-merge v3.7.0 (ported in `AwAUI.Tailwind` 0.3.8) | https://github.com/dcastil/tailwind-merge | MIT | Copyright (c) 2021 Dany Castillo. Full notice reproduced below. |
 | class-variance-authority v0.7.1 (ported in `AwAUI.Tailwind` 0.3.8) | https://github.com/joe-bell/cva | Apache-2.0 | Copyright 2022 Joe Bell. Full Apache-2.0 license text reproduced below. |
 | AwA.Arc (`AwAUI.Arc` 0.3.4 & `AwAUI.Arc.*`) | https://github.com/AwAUI/AwA.Arc | MIT | Native AwAUI Arc component library and OKLCH theme system. |
-| Lucide Icons (glyphs bundled in `AwAUI.Arc.Core` 0.3.4) | https://lucide.dev | ISC | Verify full upstream Lucide attribution text prior to public binary releases. |
+| Lucide Icons (glyphs bundled in `AwAUI.Arc.Core` 0.3.4) | https://lucide.dev | ISC | Full Lucide ISC attribution notice reproduced below. |
 | Microsoft.Data.Sqlite & `Microsoft.Data.Sqlite.Core` | https://github.com/dotnet/efcore | MIT | Local SQLite ADO.NET provider. |
-| SQLitePCLRaw (`bundle_e_sqlite3`, `core`, `lib.e_sqlite3`, `provider.e_sqlite3` 2.1.13) | https://github.com/ericsink/SQLitePCL.raw | Apache-2.0 | Copyright Eric Sink; transitive SQLite P/Invoke wrapper. Full Apache-2.0 license text reproduced below. |
+| SQLitePCLRaw (`bundle_e_sqlite3`, `core`, `lib.e_sqlite3`, `provider.e_sqlite3`) | https://github.com/ericsink/SQLitePCL.raw | Apache-2.0 | Copyright 2014-2024 SourceGear, LLC; transitive SQLite P/Invoke wrapper. Full Apache-2.0 license text reproduced below. |
 | SQLite (`e_sqlite3` native library) | https://www.sqlite.org/copyright.html | Public Domain | Native SQLite engine bundled by `SQLitePCLRaw.lib.e_sqlite3`. |
-| Microsoft.Extensions.DependencyInjection / Logging / Options / Primitives | https://github.com/dotnet/runtime | MIT | DI, logging, and options infrastructure. |
-| System.Security.Cryptography.ProtectedData | https://github.com/dotnet/runtime | MIT | Windows DPAPI local secret encryption. |
+| Microsoft.Data.Sqlite, `Microsoft.Extensions.*` & `System.Security.Cryptography.ProtectedData` | https://github.com/dotnet/runtime | MIT | © Microsoft Corporation. All rights reserved. Full MIT license text reproduced below. |
 
 ## Build-Time & Test-Only Dependencies
 
@@ -167,10 +166,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### 3. Apache License, Version 2.0 (`class-variance-authority` v0.7.1 & `SQLitePCLRaw` 2.1.13)
+### 3. Apache License, Version 2.0 (`class-variance-authority` v0.7.1 & `SQLitePCLRaw`)
 
 - `class-variance-authority`: Copyright 2022 Joe Bell
-- `SQLitePCLRaw`: Copyright Eric Sink
+- `SQLitePCLRaw`: Copyright 2014-2024 SourceGear, LLC
 
 ```text
                                  Apache License
@@ -374,8 +373,134 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
 LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
 A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### 5. ISC & Feather MIT Notice (Lucide Icons 1.59.0, via `AwAUI.Arc.Core` 0.3.4)
+
+```text
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+```text
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2026 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 6. MIT Notice (AwAUI 0.3.8, commit `9062ca0`)
+
+```text
+MIT License
+
+Copyright (c) 2026 AwAUI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 7. MIT Notice (AwA.Arc 0.3.4, commit `306f82c`)
+
+```text
+MIT License
+
+Copyright (c) 2026 AwA.Arc Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 8. MIT Notice (`Microsoft.Data.Sqlite`, `Microsoft.Extensions.*`, `System.Security.Cryptography.ProtectedData`)
+
+```text
+The MIT License (MIT)
+
+Copyright (c) .NET Foundation and Contributors
+© Microsoft Corporation. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```

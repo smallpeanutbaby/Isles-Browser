@@ -27,6 +27,21 @@ namespace IslesBrowser.Core.Runtime;
 /// <param name="StartedAt">
 /// 会话启动的 UTC 时间戳。
 /// </param>
+/// <param name="CdpPort">
+/// 本地回环 CDP 远程调试监听端口；未启用 CDP 时为 <see langword="null"/>。
+/// </param>
+/// <param name="CdpHttpUrl">
+/// 本地回环 CDP HTTP 发现地址（如 <c>http://127.0.0.1:9222</c>）；未启用 CDP 时为 <see langword="null"/>。
+/// </param>
+/// <param name="CdpWebSocketUrl">
+/// 本地回环浏览器级 CDP WebSocket 地址（如 <c>ws://127.0.0.1:9222/devtools/browser/...</c>）；未启用 CDP 时为 <see langword="null"/>。
+/// </param>
+/// <param name="SessionId">
+/// 本次会话实例唯一标识（每次新拉起均重新生成，用于按会话实例执行条件停机，防止误杀被替换的新会话）。
+/// </param>
+/// <param name="ReusedExisting">
+/// 指示本次启动调用是否复用了已处于运行态的既有会话（用于调用方区分归属权）。
+/// </param>
 public sealed record ProfileSessionInfo(
     Guid ProfileId,
     int ProcessId,
@@ -35,4 +50,9 @@ public sealed record ProfileSessionInfo(
     string PublicIp,
     string Timezone,
     string Locale,
-    DateTimeOffset StartedAt);
+    DateTimeOffset StartedAt,
+    int? CdpPort = null,
+    string? CdpHttpUrl = null,
+    string? CdpWebSocketUrl = null,
+    Guid SessionId = default,
+    bool ReusedExisting = false);

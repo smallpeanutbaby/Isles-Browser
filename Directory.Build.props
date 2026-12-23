@@ -19,11 +19,8 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
-    <!--
-      AwAUI 桌面端 NativeAOT 转发开关：
-      通过 -p:NativeAot=true 传递，避免全局 PublishAot 传播到 netstandard2.0 源生成器导致 NETSDK1207。
-    -->
-    <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
+    <!-- 启用 NuGet 锁文件，保障本地与 CI 还原的传递依赖完全可复现 -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
 
   <!-- 统一接入 StyleCop 注释与一文件一类型检查（仅编译期分析，不随运行产物分发） -->

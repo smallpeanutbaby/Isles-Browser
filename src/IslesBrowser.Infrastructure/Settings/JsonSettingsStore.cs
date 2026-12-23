@@ -1,29 +1,33 @@
 using System.Globalization;
 using System.Text.Json;
 using IslesBrowser.Core.Settings;
+using IslesBrowser.Infrastructure.Logging;
 using IslesBrowser.Infrastructure.Storage;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace IslesBrowser.Infrastructure.Settings;
 
 /// <summary>
-/// 基于本地 JSON 文件（<c>settings.json</c>）的配置存储实现。
+/// 基于本地 JSON 文件（<c>settings.json</c>）的配置存储实现，全程使用源生成序列化上下文以兼容 NativeAOT。
 /// 读取时容忍注释与尾随逗号；文件损坏时先改名备份再返回默认设置；通过进程内信号量串行化全部读改写操作，防止并发覆盖。
 /// </summary>
 public sealed class JsonSettingsStore : ISettingsStore, IDisposable
 {
-    private static readonly JsonSerializerOptions ReadOptions = new()
+    private static readonly SettingsJsonContext ReadContext = new(new JsonSerializerOptions
     {
         PropertyNameCaseInsensitive = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
-    };
+    });
 
-    private static readonly JsonSerializerOptions WriteOptions = new()
+    private static readonly SettingsJsonContext WriteContext = new(new JsonSerializerOptions
     {
         WriteIndented = true,
-    };
+    });
 
     private readonly AppPaths _paths;
+    private readonly ILogger<JsonSettingsStore> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     /// <summary>
@@ -32,9 +36,13 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
     /// <param name="paths">
     /// 本机路径解析器。
     /// </param>
-    public JsonSettingsStore(AppPaths paths)
+    /// <param name="logger">
+    /// 可选诊断日志记录器。
+    /// </param>
+    public JsonSettingsStore(AppPaths paths, ILogger<JsonSettingsStore>? logger = null)
     {
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
+        _logger = logger ?? NullLogger<JsonSettingsStore>.Instance;
     }
 
     /// <inheritdoc />
@@ -111,13 +119,14 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
         try
         {
             var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-            var parsed = JsonSerializer.Deserialize<AppSettings>(json, ReadOptions);
+            var parsed = JsonSerializer.Deserialize(json, ReadContext.AppSettings);
             return parsed is null
                 ? new AppSettings()
                 : Normalize(parsed);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            InfrastructureLog.CorruptSettingsDetected(_logger, ex, path);
             BackupCorruptFile(path);
             return new AppSettings();
         }
@@ -143,14 +152,14 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
         var path = _paths.SettingsPath;
         var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
 
-        var json = JsonSerializer.Serialize(normalized, WriteOptions);
+        var json = JsonSerializer.Serialize(normalized, WriteContext.AppSettings);
         await File.WriteAllTextAsync(tempPath, json, cancellationToken).ConfigureAwait(false);
         File.Move(tempPath, path, overwrite: true);
         return normalized;
     }
 
     /// <summary>
-    /// 清理配置中的首尾空白并为必填项填充默认值。
+    /// 清理配置中的首尾空白并为必填项填充默认值；<see cref="AppSettings.IpLookupUrl"/> 允许显式留空字符串以持久化禁用公网出口探测。
     /// </summary>
     /// <param name="settings">
     /// 待归一化的配置对象。
@@ -161,10 +170,8 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
     private static AppSettings Normalize(AppSettings settings) => settings with
     {
         KernelPath = string.IsNullOrWhiteSpace(settings.KernelPath) ? null : settings.KernelPath.Trim(),
-        DataDirectory = string.IsNullOrWhiteSpace(settings.DataDirectory) ? null : settings.DataDirectory.Trim(),
-        IpLookupUrl = string.IsNullOrWhiteSpace(settings.IpLookupUrl) ? AppSettings.DefaultIpLookupUrl : settings.IpLookupUrl.Trim(),
+        IpLookupUrl = settings.IpLookupUrl is null ? AppSettings.DefaultIpLookupUrl : settings.IpLookupUrl.Trim(),
         Language = string.IsNullOrWhiteSpace(settings.Language) ? AppSettings.DefaultLanguage : settings.Language.Trim(),
-        LocalChromeWidevinePath = string.IsNullOrWhiteSpace(settings.LocalChromeWidevinePath) ? null : settings.LocalChromeWidevinePath.Trim(),
     };
 
     /// <summary>
@@ -173,7 +180,7 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
     /// <param name="path">
     /// 损坏的配置文件路径。
     /// </param>
-    private static void BackupCorruptFile(string path)
+    private void BackupCorruptFile(string path)
     {
         try
         {
@@ -183,7 +190,7 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // 若文件正被外部进程锁定或无权移动则保持回退默认设置，不阻断客户端启动。
+            InfrastructureLog.CorruptSettingsBackupFailed(_logger, ex, path);
         }
     }
 }

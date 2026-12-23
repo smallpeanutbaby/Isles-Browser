@@ -83,19 +83,65 @@ public sealed class FingerprintPersonaGeneratorTests
     }
 
     /// <summary>
-    /// 验证预检器能够捕获 WebRTC 策略不当、WebGPU 与 WebGL 厂商不一致以及非法语音条目。
+    /// 验证预检器与内核 <c>isles-0010</c>/<c>0016</c>/<c>0017</c> 语义等价：
+    /// 拒绝未知键、非法策略、非 IPv4、越界数值、非 IANA 时区与冲突 WebGPU 配置，并正确支持 <c>gpu.noWebgpuAdapter=true</c> 模式。
     /// </summary>
     [Fact]
-    public void ValidateKernelJson_RejectsMismatchedGpuOrInvalidPolicy()
+    public void ValidateKernelJson_EnforcesFullCppRuleEquivalenceAndIanaTimezoneSafety()
     {
         var now = DateTimeOffset.UtcNow;
+        var profile = new BrowserProfile(Guid.NewGuid(), "Check", null, null, null, now, now);
+
+        // 非法出口时区（如 UTC+8 / Mars/Olympus）不得透传导致内核 isles-0011 LOG(FATAL)，应回退到区域默认 IANA 时区。
+        var badTzPersona = FingerprintPersonaGenerator.Generate(
+            profile,
+            "159.0.8154.59",
+            new EgressNetworkInfo("203.0.113.10", "JP", "UTC+9", 35.0, 139.0));
+        Assert.Equal("Asia/Tokyo", badTzPersona.Timezone);
+        Assert.True(FingerprintPersonaGenerator.IsValidIanaTimezone("America/New_York"));
+        Assert.False(FingerprintPersonaGenerator.IsValidIanaTimezone("UTC+8"));
+        Assert.False(FingerprintPersonaGenerator.IsValidIanaTimezone("Mars/Olympus"));
+
         var baseJson = FingerprintPersonaGenerator.ToKernelJson(
-            FingerprintPersonaGenerator.Generate(new BrowserProfile(Guid.NewGuid(), "Check", null, null, null, now, now), "159.0.8154.59"));
+            FingerprintPersonaGenerator.Generate(profile, "159.0.8154.59"));
 
-        var badPolicy = baseJson.Replace("disable_non_proxied_udp", "default", StringComparison.Ordinal);
-        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(badPolicy, out _));
+        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(
+            baseJson.Replace("disable_non_proxied_udp", "default", StringComparison.Ordinal),
+            out _));
 
-        var badIp = baseJson.Replace("198.51.100.42", "2001:db8::1", StringComparison.Ordinal);
-        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(badIp, out _));
+        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(
+            baseJson.Replace("198.51.100.42", "2001:db8::1", StringComparison.Ordinal),
+            out _));
+
+        // 未知键必须被拒绝。
+        var unknownKey = System.Text.Json.Nodes.JsonNode.Parse(baseJson)!.AsObject();
+        unknownKey["unexpectedExtra"] = 123;
+        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(unknownKey.ToJsonString(), out _));
+
+        // 越界硬件值必须被拒绝。
+        var badCores = System.Text.Json.Nodes.JsonNode.Parse(baseJson)!.AsObject();
+        badCores["navigator"]!.AsObject()["hardwareConcurrency"] = 512;
+        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(badCores.ToJsonString(), out _));
+
+        // 非法 IANA 时区必须被预检拦截。
+        var badLocaleTz = System.Text.Json.Nodes.JsonNode.Parse(baseJson)!.AsObject();
+        badLocaleTz["locale"]!.AsObject()["timezone"] = "GMT+8";
+        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(badLocaleTz.ToJsonString(), out _));
+
+        // gpu.noWebgpuAdapter=true（不含 vendor/architecture）必须通过；同时携带 vendor 则冲突拒绝。
+        var noAdapterObj = System.Text.Json.Nodes.JsonNode.Parse(baseJson)!.AsObject();
+        var gpuObj = noAdapterObj["gpu"]!.AsObject();
+        gpuObj["noWebgpuAdapter"] = true;
+        gpuObj.Remove("webgpu");
+        Assert.True(FingerprintPersonaGenerator.ValidateKernelJson(noAdapterObj.ToJsonString(), out var noAdapterErr), noAdapterErr);
+
+        gpuObj["webgpu"] = new System.Text.Json.Nodes.JsonObject { ["vendor"] = "nvidia" };
+        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(noAdapterObj.ToJsonString(), out _));
+
+        // 顶层含点号键名（如 "screen.width": 1920）不可替代嵌套对象 screen.width，必须与 C++ FindByDottedPath 语义一致被拒绝。
+        var flatDottedObj = System.Text.Json.Nodes.JsonNode.Parse(baseJson)!.AsObject();
+        flatDottedObj["screen"]!.AsObject().Remove("width");
+        flatDottedObj["screen.width"] = 1920;
+        Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(flatDottedObj.ToJsonString(), out _));
     }
 }

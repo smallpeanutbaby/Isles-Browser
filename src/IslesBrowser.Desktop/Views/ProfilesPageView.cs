@@ -1,0 +1,431 @@
+using System.Globalization;
+using AwA.Arc;
+using AwAUI.UI;
+using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Proxies;
+using IslesBrowser.Core.Runtime;
+using ArcButton = AwA.Arc.Button;
+using ArcInput = AwA.Arc.Input;
+using ArcStatusDot = AwA.Arc.StatusDot;
+
+namespace IslesBrowser.Desktop.Views;
+
+/// <summary>
+/// 构建“环境管理”主工作区视图（搜索筛选、离线自检入口、启动/停止与删除操作）。
+/// </summary>
+internal static class ProfilesPageView
+{
+    /// <summary>
+    /// 生成环境管理页面节点树。
+    /// </summary>
+    /// <param name="locale">
+    /// 当前生效语言代码。
+    /// </param>
+    /// <param name="profiles">
+    /// 本地全部浏览器环境列表。
+    /// </param>
+    /// <param name="proxies">
+    /// 本地全部代理池列表（用于解析绑定展示）。
+    /// </param>
+    /// <param name="runningSessions">
+    /// 当前运行中会话快照字典。
+    /// </param>
+    /// <param name="launchingIds">
+    /// 当前处于启动中状态的环境标识集合。
+    /// </param>
+    /// <param name="hasKernel">
+    /// 当前是否已检测到可用内核。
+    /// </param>
+    /// <param name="searchQuery">
+    /// 当前搜索框文本。
+    /// </param>
+    /// <param name="onSearchChanged">
+    /// 搜索框文本变更回调。
+    /// </param>
+    /// <param name="onRefresh">
+    /// 刷新按钮回调。
+    /// </param>
+    /// <param name="onOpenBackup">
+    /// 打开备份/恢复弹窗回调。
+    /// </param>
+    /// <param name="onOpenCreate">
+    /// 打开创建环境弹窗回调。
+    /// </param>
+    /// <param name="onLaunch">
+    /// 启动环境回调。
+    /// </param>
+    /// <param name="onLaunchCheckup">
+    /// 启动离线指纹自检回调。
+    /// </param>
+    /// <param name="onStop">
+    /// 停止运行中环境回调。
+    /// </param>
+    /// <param name="onDelete">
+    /// 删除环境回调。
+    /// </param>
+    /// <returns>
+    /// 环境管理页面容器节点。
+    /// </returns>
+    public static Div Build(
+        string locale,
+        IReadOnlyList<BrowserProfile> profiles,
+        IReadOnlyList<ProxyServer> proxies,
+        IReadOnlyDictionary<Guid, ProfileSessionInfo> runningSessions,
+        IReadOnlySet<Guid> launchingIds,
+        bool hasKernel,
+        string searchQuery,
+        Action<string> onSearchChanged,
+        Action onRefresh,
+        Action onOpenBackup,
+        Action onOpenCreate,
+        Action<BrowserProfile> onLaunch,
+        Action<BrowserProfile> onLaunchCheckup,
+        Action<Guid, string> onStop,
+        Action<Guid, string> onDelete)
+    {
+        var proxyLookup = proxies.ToDictionary(p => p.Id);
+        var query = searchQuery.Trim();
+        var filtered = string.IsNullOrEmpty(query)
+            ? profiles
+            : profiles.Where(p =>
+                p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                (p.GroupName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (p.Notes?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+
+        Node contentNode = filtered.Count == 0
+            ? BuildEmptyState(locale, profiles.Count == 0, onOpenCreate)
+            : BuildTable(locale, filtered, proxyLookup, runningSessions, launchingIds, hasKernel, onLaunch, onLaunchCheckup, onStop, onDelete);
+
+        return new Div
+        {
+            Class = "isles-page",
+            Children =
+            [
+                new Div
+                {
+                    Class = "isles-page-header",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "isles-page-title-group",
+                            Children =
+                            [
+                                new Text(ShellLocalization.T(locale, "profiles.title")) { Class = "isles-page-title" },
+                                new Text(ShellLocalization.Tf(locale, "profiles.subtitle", profiles.Count)) { Class = "isles-page-subtitle" },
+                            ],
+                        },
+                        new Div
+                        {
+                            Class = "isles-header-actions",
+                            Children =
+                            [
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Secondary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => onOpenBackup(),
+                                    Children =
+                                    [
+                                        new Div
+                                        {
+                                            Class = "isles-btn-content",
+                                            Children =
+                                            [
+                                                new Icon(ArcIcons.Archive) { Size = "14px" },
+                                                new Text(ShellLocalization.T(locale, "profiles.backupBtn")),
+                                            ],
+                                        },
+                                    ],
+                                },
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Primary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => onOpenCreate(),
+                                    Children =
+                                    [
+                                        new Div
+                                        {
+                                            Class = "isles-btn-content",
+                                            Children =
+                                            [
+                                                new Icon(ArcIcons.Plus) { Size = "15px" },
+                                                new Text(ShellLocalization.T(locale, "profiles.createBtn")),
+                                            ],
+                                        },
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+                new Div
+                {
+                    Class = "isles-toolbar",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "isles-search-wrap",
+                            Children =
+                            [
+                                new ArcInput
+                                {
+                                    Size = ControlSize.Small,
+                                    Leading = new Icon(ArcIcons.Search) { Size = "14px" },
+                                    Placeholder = ShellLocalization.T(locale, "profiles.searchPlaceholder"),
+                                    Value = searchQuery,
+                                    ValueChanged = onSearchChanged,
+                                },
+                            ],
+                        },
+                        new ArcButton
+                        {
+                            Variant = ButtonVariant.Secondary,
+                            Size = ControlSize.Small,
+                            OnClick = _ => onRefresh(),
+                            Children =
+                            [
+                                new Div
+                                {
+                                    Class = "isles-btn-content",
+                                    Children =
+                                    [
+                                        new Icon(ArcIcons.RefreshCw) { Size = "14px" },
+                                        new Text(ShellLocalization.T(locale, "common.refresh")),
+                                    ],
+                                },
+                            ],
+                        },
+                    ],
+                },
+                contentNode,
+            ],
+        };
+    }
+
+    /// <summary>
+    /// 构建空列表或搜索无结果提示区。
+    /// </summary>
+    /// <param name="locale">
+    /// 当前生效语言代码。
+    /// </param>
+    /// <param name="isWorkspaceEmpty">
+    /// 为 <see langword="true"/> 表示尚未创建任何环境，否则为搜索未命中。
+    /// </param>
+    /// <param name="onOpenCreate">
+    /// 打开创建弹窗回调。
+    /// </param>
+    /// <returns>
+    /// 空状态容器节点。
+    /// </returns>
+    private static Div BuildEmptyState(string locale, bool isWorkspaceEmpty, Action onOpenCreate)
+    {
+        var emptyChildren = new List<Node>
+        {
+            new Div
+            {
+                Class = "isles-empty-icon",
+                Children = [new Icon(ArcIcons.Globe) { Size = "20px" }],
+            },
+            new Text(isWorkspaceEmpty ? ShellLocalization.T(locale, "profiles.empty.title") : ShellLocalization.T(locale, "profiles.emptySearch.title")) { Class = "isles-empty-title" },
+            new Text(isWorkspaceEmpty ? ShellLocalization.T(locale, "profiles.empty.desc") : ShellLocalization.T(locale, "profiles.emptySearch.desc")) { Class = "isles-empty-desc" },
+        };
+
+        if (isWorkspaceEmpty)
+        {
+            emptyChildren.Add(new ArcButton
+            {
+                Variant = ButtonVariant.Primary,
+                Size = ControlSize.Small,
+                OnClick = _ => onOpenCreate(),
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "isles-btn-content",
+                        Children =
+                        [
+                            new Icon(ArcIcons.Plus) { Size = "14px" },
+                            new Text(ShellLocalization.T(locale, "profiles.createBtn")),
+                        ],
+                    },
+                ],
+            });
+        }
+
+        return new Div { Class = "isles-empty-box", Children = [.. emptyChildren] };
+    }
+
+    /// <summary>
+    /// 构建环境列表表头与全部数据行。
+    /// </summary>
+    /// <param name="locale">
+    /// 当前生效语言代码。
+    /// </param>
+    /// <param name="filtered">
+    /// 过滤后的环境列表。
+    /// </param>
+    /// <param name="proxyLookup">
+    /// 按标识索引的代理查找表。
+    /// </param>
+    /// <param name="runningSessions">
+    /// 运行中会话字典。
+    /// </param>
+    /// <param name="launchingIds">
+    /// 正在启动中的环境集合。
+    /// </param>
+    /// <param name="hasKernel">
+    /// 是否存在可用内核。
+    /// </param>
+    /// <param name="onLaunch">
+    /// 启动回调。
+    /// </param>
+    /// <param name="onLaunchCheckup">
+    /// 离线自检回调。
+    /// </param>
+    /// <param name="onStop">
+    /// 停止回调。
+    /// </param>
+    /// <param name="onDelete">
+    /// 删除回调。
+    /// </param>
+    /// <returns>
+    /// 表格容器节点。
+    /// </returns>
+    private static Div BuildTable(
+        string locale,
+        IReadOnlyList<BrowserProfile> filtered,
+        Dictionary<Guid, ProxyServer> proxyLookup,
+        IReadOnlyDictionary<Guid, ProfileSessionInfo> runningSessions,
+        IReadOnlySet<Guid> launchingIds,
+        bool hasKernel,
+        Action<BrowserProfile> onLaunch,
+        Action<BrowserProfile> onLaunchCheckup,
+        Action<Guid, string> onStop,
+        Action<Guid, string> onDelete)
+    {
+        var rows = new List<Node>(filtered.Count);
+        foreach (var profile in filtered)
+        {
+            var p = profile;
+            var isRunning = runningSessions.TryGetValue(p.Id, out var activeSession);
+            var isLaunching = launchingIds.Contains(p.Id);
+
+            var titleChildren = new List<Node> { new Text(p.Name) { Class = "isles-row-title" } };
+            if (!string.IsNullOrWhiteSpace(p.GroupName))
+            {
+                titleChildren.Add(new Text(p.GroupName) { Class = "isles-inline-tag" });
+            }
+
+            if (isRunning && activeSession is not null)
+            {
+                titleChildren.Add(new ArcStatusDot
+                {
+                    Tone = StatusDotTone.Success,
+                    Label = ShellLocalization.Tf(locale, "profiles.status.running", activeSession.Timezone),
+                    ShowLabel = true,
+                });
+                if (activeSession.CdpPort is int cdpPort)
+                {
+                    titleChildren.Add(new Text($"CDP :{cdpPort.ToString(CultureInfo.InvariantCulture)}") { Class = "isles-inline-tag" });
+                }
+            }
+
+            var proxyNodeChildren = new List<Node>();
+            if (p.ProxyId is Guid pid && proxyLookup.TryGetValue(pid, out var boundProxy))
+            {
+                proxyNodeChildren.Add(new Text($"{boundProxy.Protocol.ToString().ToUpperInvariant()} · {boundProxy.Host}:{boundProxy.Port}") { Class = "isles-proxy-endpoint" });
+                proxyNodeChildren.Add(new Text(boundProxy.Name) { Class = "isles-inline-tag" });
+            }
+            else
+            {
+                proxyNodeChildren.Add(new Text(ShellLocalization.T(locale, "profiles.proxyDirect")) { Class = "isles-row-sub" });
+            }
+
+            var subInfo = string.IsNullOrWhiteSpace(p.Notes)
+                ? $"ID: {p.Id.ToString("N")[..8]}"
+                : $"ID: {p.Id.ToString("N")[..8]} · {p.Notes}";
+            var createdDisplay = p.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+            rows.Add(new Div
+            {
+                Class = "isles-table-row",
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "isles-col-name",
+                        Children =
+                        [
+                            new Div { Class = "isles-row-title-line", Children = [.. titleChildren] },
+                            new Text(subInfo) { Class = "isles-row-sub" },
+                        ],
+                    },
+                    new Div
+                    {
+                        Class = "isles-col-proxy",
+                        Children = [.. proxyNodeChildren],
+                    },
+                    new Text(createdDisplay) { Class = "isles-col-time" },
+                    new Div
+                    {
+                        Class = "isles-col-actions",
+                        Children =
+                        [
+                            new Div
+                            {
+                                Class = "isles-icon-btn",
+                                OnClick = _ => onLaunchCheckup(p),
+                                Children = [new Icon(ArcIcons.ShieldCheck) { Size = "15px" }],
+                            },
+                            isRunning
+                                ? new ArcButton
+                                {
+                                    Variant = ButtonVariant.Secondary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => onStop(p.Id, p.Name),
+                                    Children = [new Text(ShellLocalization.T(locale, "common.stop"))],
+                                }
+                                : new ArcButton
+                                {
+                                    Variant = hasKernel ? ButtonVariant.Primary : ButtonVariant.Secondary,
+                                    Size = ControlSize.Small,
+                                    Disabled = isLaunching,
+                                    OnClick = _ => onLaunch(p),
+                                    Children = [new Text(isLaunching ? ShellLocalization.T(locale, "common.launching") : ShellLocalization.T(locale, "common.open"))],
+                                },
+                            new Div
+                            {
+                                Class = "isles-icon-danger",
+                                OnClick = _ => onDelete(p.Id, p.Name),
+                                Children = [new Icon(ArcIcons.Trash2) { Size = "15px" }],
+                            },
+                        ],
+                    },
+                ],
+            });
+        }
+
+        return new Div
+        {
+            Class = "isles-table-body",
+            Children =
+            [
+                new Div
+                {
+                    Class = "isles-table-header",
+                    Children =
+                    [
+                        new Text(ShellLocalization.T(locale, "profiles.col.name")) { Class = "isles-col-name" },
+                        new Text(ShellLocalization.T(locale, "profiles.col.proxy")) { Class = "isles-col-proxy" },
+                        new Text(ShellLocalization.T(locale, "common.createdAt")) { Class = "isles-col-time" },
+                        new Div { Class = "isles-col-actions-header", Children = [new Text(ShellLocalization.T(locale, "common.actions"))] },
+                    ],
+                },
+                .. rows,
+            ],
+        };
+    }
+}

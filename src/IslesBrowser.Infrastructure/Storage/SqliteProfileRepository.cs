@@ -1,5 +1,6 @@
 using System.Globalization;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Transfer;
 using Microsoft.Data.Sqlite;
 
 namespace IslesBrowser.Infrastructure.Storage;
@@ -64,27 +65,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
     /// <inheritdoc />
     public async Task<BrowserProfile> CreateAsync(ProfileDraft draft, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(draft);
-        var clean = draft.NormalizeAndValidate();
-        var now = DateTimeOffset.UtcNow;
-        var id = Guid.NewGuid();
-
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            INSERT INTO profiles (id, name, group_name, proxy_id, notes, created_at, updated_at)
-            VALUES ($id, $name, $group_name, $proxy_id, $notes, $created_at, $updated_at);
-            """;
-        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
-        cmd.Parameters.AddWithValue("$name", clean.Name);
-        cmd.Parameters.AddWithValue("$group_name", (object?)clean.GroupName ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$proxy_id", (object?)clean.ProxyId?.ToString("D") ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$notes", (object?)clean.Notes ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$created_at", now.ToString("O", CultureInfo.InvariantCulture));
-        cmd.Parameters.AddWithValue("$updated_at", now.ToString("O", CultureInfo.InvariantCulture));
-        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-
-        return new BrowserProfile(id, clean.Name, clean.GroupName, clean.ProxyId, clean.Notes, now, now);
+        return await CreateCoreAsync(conn, null, draft, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -130,6 +112,92 @@ public sealed class SqliteProfileRepository : IProfileRepository
         cmd.CommandText = "DELETE FROM profiles WHERE id = $id;";
         cmd.Parameters.AddWithValue("$id", id.ToString("D"));
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>
+    /// 在调用方提供的连接与可选事务上插入单条浏览器环境记录（供跨仓储原子导入复用）。
+    /// </summary>
+    /// <param name="conn">
+    /// 已打开的 SQLite 连接。
+    /// </param>
+    /// <param name="transaction">
+    /// 可选活动事务。
+    /// </param>
+    /// <param name="draft">
+    /// 环境创建草稿。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 已持久化的环境对象。
+    /// </returns>
+    internal static async Task<BrowserProfile> CreateCoreAsync(
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        ProfileDraft draft,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(conn);
+        ArgumentNullException.ThrowIfNull(draft);
+        var clean = draft.NormalizeAndValidate();
+        var now = DateTimeOffset.UtcNow;
+        var id = Guid.NewGuid();
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            INSERT INTO profiles (id, name, group_name, proxy_id, notes, created_at, updated_at)
+            VALUES ($id, $name, $group_name, $proxy_id, $notes, $created_at, $updated_at);
+            """;
+        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
+        cmd.Parameters.AddWithValue("$name", clean.Name);
+        cmd.Parameters.AddWithValue("$group_name", (object?)clean.GroupName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$proxy_id", (object?)clean.ProxyId?.ToString("D") ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$notes", (object?)clean.Notes ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$created_at", now.ToString("O", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$updated_at", now.ToString("O", CultureInfo.InvariantCulture));
+        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        return new BrowserProfile(id, clean.Name, clean.GroupName, clean.ProxyId, clean.Notes, now, now);
+    }
+
+    /// <summary>
+    /// 在调用方提供的只读事务快照中导出全部浏览器环境记录。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="transaction">活动只读事务。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>按创建时间倒序的环境导出记录列表。</returns>
+    internal static async Task<List<ProfileTransferRecord>> ListAllForExportAsync(
+        SqliteConnection conn,
+        SqliteTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(conn);
+        ArgumentNullException.ThrowIfNull(transaction);
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            SELECT id, name, group_name, proxy_id, notes
+            FROM profiles
+            ORDER BY created_at DESC, name ASC;
+            """;
+
+        var result = new List<ProfileTransferRecord>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var id = Guid.Parse(reader.GetString(0));
+            var name = reader.GetString(1);
+            var groupName = reader.IsDBNull(2) ? null : reader.GetString(2);
+            Guid? proxyId = reader.IsDBNull(3) ? null : Guid.Parse(reader.GetString(3));
+            var notes = reader.IsDBNull(4) ? null : reader.GetString(4);
+            result.Add(new ProfileTransferRecord(id, name, groupName, proxyId, notes));
+        }
+
+        return result;
     }
 
     /// <summary>

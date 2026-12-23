@@ -21,7 +21,14 @@ public sealed class DpapiSecretProtector : ISecretProtector
         }
 
         var raw = Encoding.UTF8.GetBytes(plaintext);
-        return ProtectedData.Protect(raw, Entropy, DataProtectionScope.CurrentUser);
+        try
+        {
+            return ProtectedData.Protect(raw, Entropy, DataProtectionScope.CurrentUser);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(raw);
+        }
     }
 
     /// <inheritdoc />
@@ -34,6 +41,13 @@ public sealed class DpapiSecretProtector : ISecretProtector
         }
 
         var raw = ProtectedData.Unprotect(ciphertext, Entropy, DataProtectionScope.CurrentUser);
-        return Encoding.UTF8.GetString(raw);
+        try
+        {
+            return Encoding.UTF8.GetString(raw);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(raw);
+        }
     }
 }

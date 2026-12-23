@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using IslesBrowser.Core.Fingerprints;
 
@@ -6,10 +7,12 @@ namespace IslesBrowser.Infrastructure.Networking;
 
 /// <summary>
 /// 通过本地 SOCKS5 代理中继（或直连模式下的本机网络）查询出口公网 IP 与地理/时区元数据。
-/// 所有网络错误与超时均优雅回退为 <see langword="null"/>，绝不阻断离线或内网环境下的浏览器启动。
+/// 禁用跨协议自动重定向并限制响应体读取上限（64 KiB），所有网络错误与超时均优雅回退为 <see langword="null"/>，
+/// 绝不阻断离线或内网环境下的浏览器启动。
 /// </summary>
 public static class EgressIpLookupService
 {
+    private const int MaxResponseBytes = 64 * 1024;
     private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
@@ -27,9 +30,34 @@ public static class EgressIpLookupService
     /// <returns>
     /// 解析成功返回 <see cref="EgressNetworkInfo"/>，超时或失败时返回 <see langword="null"/>。
     /// </returns>
-    public static async Task<EgressNetworkInfo?> LookupAsync(
+    public static Task<EgressNetworkInfo?> LookupAsync(
         string lookupUrl,
         int? localSocks5Port,
+        CancellationToken cancellationToken = default) =>
+        LookupAsync(lookupUrl, localSocks5Port, LookupTimeout, cancellationToken);
+
+    /// <summary>
+    /// 使用指定端到端总超时时长发起一次出口 IP 与地理位置探测请求（总超时覆盖建连、响应头与完整响应体读取）。
+    /// </summary>
+    /// <param name="lookupUrl">
+    /// 配置的出口查询接口地址（如 <c>https://ipwho.is/</c>）。
+    /// </param>
+    /// <param name="localSocks5Port">
+    /// 可选本机 SOCKS5 中继端口。
+    /// </param>
+    /// <param name="overallTimeout">
+    /// 覆盖请求头与响应体全流程的总超时时长。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 解析成功返回 <see cref="EgressNetworkInfo"/>，超时或失败时返回 <see langword="null"/>。
+    /// </returns>
+    internal static async Task<EgressNetworkInfo?> LookupAsync(
+        string lookupUrl,
+        int? localSocks5Port,
+        TimeSpan overallTimeout,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(lookupUrl) ||
@@ -39,10 +67,14 @@ public static class EgressIpLookupService
             return null;
         }
 
+        using var overallCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        overallCts.CancelAfter(overallTimeout);
+        var ct = overallCts.Token;
+
         using var handler = new SocketsHttpHandler
         {
-            ConnectTimeout = LookupTimeout,
-            AllowAutoRedirect = true,
+            ConnectTimeout = overallTimeout,
+            AllowAutoRedirect = false,
             UseProxy = localSocks5Port.HasValue,
             Proxy = localSocks5Port.HasValue
                 ? new WebProxy($"socks5://127.0.0.1:{localSocks5Port.Value}")
@@ -51,24 +83,63 @@ public static class EgressIpLookupService
 
         using var client = new HttpClient(handler)
         {
-            Timeout = LookupTimeout,
+            Timeout = Timeout.InfiniteTimeSpan,
         };
 
         try
         {
-            using var response = await client.GetAsync(uri, cancellationToken).ConfigureAwait(false);
+            using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            return ParsePayload(json);
+            if (response.Content.Headers.ContentLength is long contentLength && contentLength > MaxResponseBytes)
+            {
+                return null;
+            }
+
+            var json = await ReadBoundedUtf8Async(response.Content, MaxResponseBytes, ct).ConfigureAwait(false);
+            return json is null ? null : ParsePayload(json);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException or OperationCanceledException or JsonException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 在指定最大字节上限内安全读取 HTTP 响应体 UTF-8 文本，超出上限时立即中止并返回 <see langword="null"/>。
+    /// </summary>
+    /// <param name="content">HTTP 响应内容。</param>
+    /// <param name="maxBytes">允许读取的最大字节数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>读取到的文本；超过上限时返回 <see langword="null"/>。</returns>
+    private static async Task<string?> ReadBoundedUtf8Async(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var ms = new MemoryStream(Math.Min(4096, maxBytes));
+        var buffer = new byte[4096];
+        var total = 0;
+
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > maxBytes)
+            {
+                return null;
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
     }
 
     /// <summary>

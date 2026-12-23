@@ -39,6 +39,12 @@ public static partial class Win32PipeProcessLauncher
     /// <param name="initialUrl">
     /// 可选初始打开的 HTTP/HTTPS 页面地址（如本地离线指纹自检页）。
     /// </param>
+    /// <param name="remoteDebuggingPort">
+    /// 可选本地回环 CDP 远程调试端口（<c>0</c> 表示自动分配空闲端口，<c>1..65535</c> 表示显式端口；为空时关闭远程调试）。
+    /// </param>
+    /// <param name="headless">
+    /// 是否以无头模式（<c>--headless=new</c>）启动浏览器。
+    /// </param>
     /// <returns>
     /// 已启动的 <see cref="Process"/> 对象（由调用方负责释放与生命周期管理）。
     /// </returns>
@@ -48,7 +54,9 @@ public static partial class Win32PipeProcessLauncher
         string fingerprintJson,
         byte[] osCryptKey,
         int? localSocks5Port,
-        string? initialUrl = null)
+        string? initialUrl = null,
+        int? remoteDebuggingPort = null,
+        bool headless = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -103,7 +111,15 @@ public static partial class Win32PipeProcessLauncher
 
         var fpHandleValue = unchecked((uint)fpRead.DangerousGetHandle().ToInt64());
         var keyHandleValue = unchecked((uint)keyRead.DangerousGetHandle().ToInt64());
-        var commandLine = BuildCommandLine(executablePath, userDataDirectory, fpHandleValue, keyHandleValue, localSocks5Port, initialUrl);
+        var commandLine = BuildCommandLine(
+            executablePath,
+            userDataDirectory,
+            fpHandleValue,
+            keyHandleValue,
+            localSocks5Port,
+            initialUrl,
+            remoteDebuggingPort,
+            headless);
 
         var process = SpawnWithExplicitHandles(
             executablePath,
@@ -141,6 +157,12 @@ public static partial class Win32PipeProcessLauncher
     /// <param name="initialUrl">
     /// 可选初始打开的 HTTP/HTTPS 页面地址（非合法 HTTP/HTTPS URL 时抛出 <see cref="ArgumentException"/> 以防止命令行开关注入）。
     /// </param>
+    /// <param name="remoteDebuggingPort">
+    /// 可选受控本地回环 CDP 调试端口（仅允许 <c>0..65535</c>，并始终强制配合 <c>--remote-debugging-address=127.0.0.1</c>）。
+    /// </param>
+    /// <param name="headless">
+    /// 是否以无头模式（<c>--headless=new</c>）启动。
+    /// </param>
     /// <returns>
     /// 转义后的完整 Windows 命令行字符串。
     /// </returns>
@@ -150,8 +172,18 @@ public static partial class Win32PipeProcessLauncher
         uint fpHandleValue,
         uint keyHandleValue,
         int? localSocks5Port,
-        string? initialUrl = null)
+        string? initialUrl = null,
+        int? remoteDebuggingPort = null,
+        bool headless = false)
     {
+        if (remoteDebuggingPort.HasValue && (remoteDebuggingPort.Value < 0 || remoteDebuggingPort.Value > 65535))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(remoteDebuggingPort),
+                remoteDebuggingPort.Value,
+                "Remote debugging port must be between 0 and 65535.");
+        }
+
         var args = new List<string>
         {
             QuoteArg(executablePath),
@@ -167,6 +199,17 @@ public static partial class Win32PipeProcessLauncher
             args.Add($"--proxy-server=socks5://127.0.0.1:{localSocks5Port.Value.ToString(CultureInfo.InvariantCulture)}");
             args.Add(QuoteArg("--proxy-bypass-list=127.0.0.1;localhost"));
             args.Add(QuoteArg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"));
+        }
+
+        if (remoteDebuggingPort.HasValue)
+        {
+            args.Add("--remote-debugging-address=127.0.0.1");
+            args.Add($"--remote-debugging-port={remoteDebuggingPort.Value.ToString(CultureInfo.InvariantCulture)}");
+        }
+
+        if (headless)
+        {
+            args.Add("--headless=new");
         }
 
         if (!string.IsNullOrWhiteSpace(initialUrl))
@@ -328,7 +371,7 @@ public static partial class Win32PipeProcessLauncher
     }
 
     /// <summary>
-    /// 按 Windows 命令行解析规则安全包裹包含空格或引号的参数。
+    /// 按 Windows <c>CommandLineToArgvW</c> 规则安全转义包含空格、双引号或尾部反斜杠的命令行参数。
     /// </summary>
     /// <param name="arg">
     /// 原始参数文本。
@@ -336,16 +379,66 @@ public static partial class Win32PipeProcessLauncher
     /// <returns>
     /// 转义后的命令行参数片段。
     /// </returns>
-    private static string QuoteArg(string arg)
+    public static string EscapeWindowsArg(string arg)
     {
+        ArgumentNullException.ThrowIfNull(arg);
+        if (arg.Length == 0)
+        {
+            return "\"\"";
+        }
+
         if (!arg.Any(c => char.IsWhiteSpace(c) || c == '"'))
         {
             return arg;
         }
 
-        var escaped = arg.Replace("\"", "\\\"", StringComparison.Ordinal);
-        return $"\"{escaped}\"";
+        var sb = new StringBuilder(arg.Length + 8);
+        sb.Append('"');
+
+        var backslashes = 0;
+        foreach (var ch in arg)
+        {
+            if (ch == '\\')
+            {
+                backslashes++;
+            }
+            else if (ch == '"')
+            {
+                sb.Append('\\', (backslashes * 2) + 1);
+                sb.Append('"');
+                backslashes = 0;
+            }
+            else
+            {
+                if (backslashes > 0)
+                {
+                    sb.Append('\\', backslashes);
+                    backslashes = 0;
+                }
+
+                sb.Append(ch);
+            }
+        }
+
+        if (backslashes > 0)
+        {
+            sb.Append('\\', backslashes * 2);
+        }
+
+        sb.Append('"');
+        return sb.ToString();
     }
+
+    /// <summary>
+    /// 按 Windows 命令行解析规则安全包裹参数（委托给 <see cref="EscapeWindowsArg"/>）。
+    /// </summary>
+    /// <param name="arg">
+    /// 原始参数文本。
+    /// </param>
+    /// <returns>
+    /// 转义后的命令行参数片段。
+    /// </returns>
+    private static string QuoteArg(string arg) => EscapeWindowsArg(arg);
 
     /// <summary>
     /// 调用 Win32 <c>CreatePipe</c> 创建单向匿名管道。

@@ -61,13 +61,37 @@ public sealed class BackupArchiveCryptoTests
     }
 
     /// <summary>
-    /// 验证过短口令与非法备份格式会被明确拒绝。
+    /// 验证过短口令、非法备份格式与超过容量上限的超大归档会被明确拒绝。
     /// </summary>
     [Fact]
-    public void EncryptAndDecrypt_RejectShortPassphraseAndInvalidFormat()
+    public void EncryptAndDecrypt_RejectShortPassphraseInvalidFormatAndOversizedArchive()
     {
         var pkg = new WorkspaceExportPackage(WorkspaceExportPackage.CurrentSchemaVersion, DateTimeOffset.UtcNow, [], []);
         Assert.Throws<ArgumentException>(() => BackupArchiveCrypto.Encrypt(pkg, "12345"));
         Assert.Throws<FormatException>(() => BackupArchiveCrypto.Decrypt("{\"format\":\"unknown\"}", "ValidPassphrase123"));
+
+        var oversized = new string('x', BackupArchiveCrypto.MaxArchiveBytes + 1);
+        Assert.Throws<FormatException>(() => BackupArchiveCrypto.Decrypt(oversized, "ValidPassphrase123"));
+    }
+
+    /// <summary>
+    /// 验证明文小于 16 MiB 但 Base64 信封膨胀后超过 <see cref="BackupArchiveCrypto.MaxArchiveBytes"/> 的导出包会被
+    /// <see cref="BackupArchiveCrypto.Encrypt"/> 提前拒绝，不会产出无法被 <see cref="BackupArchiveCrypto.Decrypt"/> 解回的归档。
+    /// </summary>
+    [Fact]
+    public void Encrypt_RejectsPayloadWhoseBase64EnvelopeExceedsMaxArchiveBytes()
+    {
+        // 每条环境备注约 12 KiB，1100 条明文约 13.2 MiB（低于 16 MiB 明文阈值），Base64 膨胀后约 17.6 MiB（高于 16 MiB 归档上限）。
+        var note = new string('N', 12 * 1024);
+        var profiles = Enumerable.Range(0, 1100)
+            .Select(i => new ProfileTransferRecord(Guid.NewGuid(), $"Env-{i}", "Ops", null, note))
+            .ToArray();
+        var oversizedAfterBase64 = new WorkspaceExportPackage(
+            WorkspaceExportPackage.CurrentSchemaVersion,
+            DateTimeOffset.UtcNow,
+            [],
+            profiles);
+
+        Assert.Throws<InvalidDataException>(() => BackupArchiveCrypto.Encrypt(oversizedAfterBase64, "ValidPassphrase123"));
     }
 }

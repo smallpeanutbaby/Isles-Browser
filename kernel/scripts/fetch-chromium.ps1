@@ -34,12 +34,26 @@ if (-not $PSBoundParameters.ContainsKey("Tag")) {
   }
 }
 
+if (-not [string]::IsNullOrWhiteSpace($Proxy)) {
+  [Uri]$parsedProxy = $null
+  if (-not [Uri]::TryCreate($Proxy.Trim(), [UriKind]::Absolute, [ref]$parsedProxy) -or
+      ($parsedProxy.Scheme -notin @("http", "https", "socks5")) -or
+      $parsedProxy.Port -le 0) {
+    [Console]::Error.WriteLine("FAILED: invalid -Proxy '$Proxy' (expected http/https/socks5 URI with port)")
+    exit 1
+  }
+  $Proxy = $parsedProxy.AbsoluteUri
+}
+
 $ErrorActionPreference = "Continue"
 $log = Join-Path $Root "logs\fetch-$(Get-Date -Format yyyyMMdd-HHmmss).log"
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
-function Step($msg) { "[$(Get-Date -Format HH:mm:ss)] $msg" | Tee-Object -FilePath $log -Append }
-function Run($cmdline) { cmd /c "$cmdline 2>&1" | Tee-Object -FilePath $log -Append | Out-Host; return $LASTEXITCODE }
-function Fail($msg) { Step "FAILED: $msg"; exit 1 }
+function Step([string]$msg) { "[$(Get-Date -Format HH:mm:ss)] $msg" | Tee-Object -FilePath $log -Append }
+function Run-Tool([string]$exe, [string[]]$argv) {
+  & $exe @argv 2>&1 | Tee-Object -FilePath $log -Append | Out-Host
+  return $LASTEXITCODE
+}
+function Fail([string]$msg) { Step "FAILED: $msg"; exit 1 }
 
 $env:PATH = "$Root\depot_tools;" + $env:PATH
 $env:DEPOT_TOOLS_WIN_TOOLCHAIN = "0"
@@ -56,7 +70,15 @@ if (-not [string]::IsNullOrWhiteSpace($Proxy)) {
 
 Set-Location $Root
 Step "bootstrap depot_tools"
-if ((Run "gclient --version") -ne 0) { Fail "depot_tools bootstrap" }
+if ((Run-Tool "gclient.bat" @("--version")) -ne 0) { Fail "depot_tools bootstrap" }
+
+$depotToolsDir = Join-Path $Root "depot_tools"
+if (Test-Path -LiteralPath (Join-Path $depotToolsDir ".git")) {
+  $dtCommit = (& git -C $depotToolsDir rev-parse HEAD 2>$null)
+  if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace("$dtCommit")) {
+    Step "depot_tools commit: $(("$dtCommit").Trim())"
+  }
+}
 
 $gclient = @"
 solutions = [
@@ -75,25 +97,31 @@ $src = Join-Path $Root "src"
 $appliedDir = Join-Path $src ".git\isles-applied"
 $rebaseDir = Join-Path $Root "rebase-state"
 
-if (-not (Test-Path (Join-Path $src ".git"))) {
+if (-not (Test-Path -LiteralPath (Join-Path $src ".git"))) {
   Step "shallow fetch chromium/src at refs/tags/$Tag"
   New-Item -ItemType Directory -Force $src | Out-Null
-  foreach ($c in @("init -q",
-                   "config core.autocrlf false", "config core.filemode false", "config core.longpaths true",
-                   "config core.preloadindex true", "config core.fscache true",
-                   "remote add origin https://chromium.googlesource.com/chromium/src.git")) {
-    if ((Run "git -C $src $c") -ne 0) { Fail "git $c" }
+  $initCommands = @(
+    @("init", "-q"),
+    @("config", "core.autocrlf", "false"),
+    @("config", "core.filemode", "false"),
+    @("config", "core.longpaths", "true"),
+    @("config", "core.preloadindex", "true"),
+    @("config", "core.fscache", "true"),
+    @("remote", "add", "origin", "https://chromium.googlesource.com/chromium/src.git")
+  )
+  foreach ($cmdArgs in $initCommands) {
+    if ((Run-Tool "git" (@("-C", $src) + $cmdArgs)) -ne 0) { Fail "git $($cmdArgs -join ' ')" }
   }
-  if ((Run "git -C $src fetch --depth 1 --progress origin refs/tags/${Tag}:refs/tags/${Tag}") -ne 0) { Fail "fetch src" }
-  if ((Run "git -C $src -c advice.detachedHead=false checkout -q refs/tags/$Tag") -ne 0) { Fail "checkout src" }
+  if ((Run-Tool "git" @("-C", $src, "fetch", "--depth", "1", "--progress", "origin", "refs/tags/${Tag}:refs/tags/${Tag}")) -ne 0) { Fail "fetch src" }
+  if ((Run-Tool "git" @("-C", $src, "-c", "advice.detachedHead=false", "checkout", "-q", "refs/tags/$Tag")) -ne 0) { Fail "checkout src" }
   $switched = $false
 } else {
-  if ((Run "git -C $src fetch --depth 1 --progress origin refs/tags/${Tag}:refs/tags/${Tag}") -ne 0) { Fail "fetch tag $Tag" }
-  $head = (git -C $src rev-parse HEAD).Trim()
-  $want = (git -C $src rev-parse "refs/tags/$Tag^{commit}").Trim()
+  if ((Run-Tool "git" @("-C", $src, "fetch", "--depth", "1", "--progress", "origin", "refs/tags/${Tag}:refs/tags/${Tag}")) -ne 0) { Fail "fetch tag $Tag" }
+  $head = (& git -C $src rev-parse HEAD).Trim()
+  $want = (& git -C $src rev-parse "refs/tags/$Tag^{commit}").Trim()
   $switched = ($head -ne $want)
   if ($switched) {
-    $dirty = @(git -C $src status --porcelain 2>&1)
+    $dirty = @(& git -C $src status --porcelain 2>&1)
     if ($LASTEXITCODE -ne 0) { Fail "git status check failed in $src" }
     $hasApplied = Test-Path -LiteralPath $appliedDir
     $hasRebase = Test-Path -LiteralPath $rebaseDir
@@ -104,21 +132,24 @@ if (-not (Test-Path (Join-Path $src ".git"))) {
 
     if ($ForceReset) {
       Step "switching src from $head to $Tag (-ForceReset: discarding local modifications and patch state)"
-      if ((Run "git -C $src -c advice.detachedHead=false checkout -f -q refs/tags/$Tag") -ne 0) { Fail "checkout $Tag" }
-      if ((Run "git -C $src clean -fdq") -ne 0) { Fail "clean src" }
+      if ((Run-Tool "git" @("-C", $src, "-c", "advice.detachedHead=false", "checkout", "-f", "-q", "refs/tags/$Tag")) -ne 0) { Fail "checkout $Tag" }
+      if ((Run-Tool "git" @("-C", $src, "clean", "-fdq")) -ne 0) { Fail "clean src" }
       Remove-Item -LiteralPath $appliedDir, $rebaseDir -Recurse -Force -ErrorAction SilentlyContinue
     } else {
       Step "switching clean src from $head to $Tag"
-      if ((Run "git -C $src -c advice.detachedHead=false checkout -q refs/tags/$Tag") -ne 0) { Fail "checkout $Tag" }
+      if ((Run-Tool "git" @("-C", $src, "-c", "advice.detachedHead=false", "checkout", "-q", "refs/tags/$Tag")) -ne 0) { Fail "checkout $Tag" }
     }
   }
 }
 
+$resolvedCommit = (& git -C $src rev-parse HEAD).Trim()
+Step "chromium/src HEAD commit: $resolvedCommit"
+
 Step "gclient sync"
 # Only pass destructive gclient reset flags when -ForceReset was explicitly requested.
-$syncArgs = if ($switched -and $ForceReset) { "--nohooks --no-history -j 8 --reset --force -D" } else { "--nohooks --no-history -j 8" }
-if ((Run "gclient sync $syncArgs") -ne 0) { Fail "gclient sync" }
+$syncArgs = if ($switched -and $ForceReset) { @("sync", "--nohooks", "--no-history", "-j", "8", "--reset", "--force", "-D") } else { @("sync", "--nohooks", "--no-history", "-j", "8") }
+if ((Run-Tool "gclient.bat" $syncArgs) -ne 0) { Fail "gclient sync" }
 
 Step "gclient runhooks"
-if ((Run "gclient runhooks") -ne 0) { Fail "gclient runhooks" }
-Step "DONE: Chromium $Tag ready at $src"
+if ((Run-Tool "gclient.bat" @("runhooks")) -ne 0) { Fail "gclient runhooks" }
+Step "DONE: Chromium $Tag ($resolvedCommit) ready at $src"

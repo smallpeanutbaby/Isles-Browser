@@ -16,6 +16,106 @@ public static class FingerprintPersonaGenerator
 {
     private const string DefaultFallbackPublicIp = "198.51.100.42";
 
+    private static readonly double[] ValidDeviceMemoryBuckets = [2, 4, 8, 16, 32];
+    private static readonly double[] ValidColorDepths = [24, 30, 32, 48];
+    private static readonly string[] ValidNetEffectiveTypes = ["slow-2g", "2g", "3g", "4g"];
+
+    private static readonly KernelConfigRule[] KernelConfigRules =
+    [
+        new("schema_version", KernelValueKind.Int, true),
+
+        new("noise.canvasSeed", KernelValueKind.Int, true),
+        new("noise.clientRectsSeed", KernelValueKind.Int, true),
+        new("noise.audioSeed", KernelValueKind.Int, true),
+
+        new("navigator.userAgent", KernelValueKind.String, true),
+        new("navigator.platform", KernelValueKind.String, true),
+        new("navigator.languages", KernelValueKind.StringList, true),
+        new("navigator.hardwareConcurrency", KernelValueKind.Int, true),
+        new("navigator.deviceMemory", KernelValueKind.Number, true),
+        new("navigator.maxTouchPoints", KernelValueKind.Int, false),
+
+        new("clientHints.platform", KernelValueKind.String, true),
+        new("clientHints.platformVersion", KernelValueKind.String, true),
+        new("clientHints.architecture", KernelValueKind.String, true),
+        new("clientHints.bitness", KernelValueKind.String, true),
+        new("clientHints.fullVersion", KernelValueKind.String, true),
+        new("clientHints.brands", KernelValueKind.StringList, true),
+        new("clientHints.fullVersionList", KernelValueKind.StringList, true),
+        new("clientHints.model", KernelValueKind.String, false),
+        new("clientHints.mobile", KernelValueKind.Bool, false),
+        new("clientHints.wow64", KernelValueKind.Bool, false),
+        new("clientHints.formFactors", KernelValueKind.StringList, false),
+
+        new("screen.width", KernelValueKind.Int, true),
+        new("screen.height", KernelValueKind.Int, true),
+        new("screen.availWidth", KernelValueKind.Int, true),
+        new("screen.availHeight", KernelValueKind.Int, true),
+        new("screen.colorDepth", KernelValueKind.Int, true),
+        new("screen.devicePixelRatio", KernelValueKind.Number, true),
+        new("screen.availLeft", KernelValueKind.Int, false),
+        new("screen.availTop", KernelValueKind.Int, false),
+        new("screen.chromeWidthDelta", KernelValueKind.Int, false),
+        new("screen.chromeHeightDelta", KernelValueKind.Int, false),
+        new("screen.scrollbarWidth", KernelValueKind.Int, false),
+
+        new("mobile.enabled", KernelValueKind.Bool, false),
+
+        new("gpu.webglParams.UNMASKED_VENDOR_WEBGL", KernelValueKind.String, true),
+        new("gpu.webglParams.UNMASKED_RENDERER_WEBGL", KernelValueKind.String, true),
+        new("gpu.webglParams.*", KernelValueKind.IntOrString, false),
+        new("gpu.shaderPrecision.*.*", KernelValueKind.String, false),
+        new("gpu.webgl1Extensions", KernelValueKind.StringList, false),
+        new("gpu.webgl2Extensions", KernelValueKind.StringList, false),
+        new("gpu.webglExtensions", KernelValueKind.StringList, false),
+        new("gpu.webgpu.features", KernelValueKind.StringList, false),
+        new("gpu.webgpu.vendor", KernelValueKind.String, false),
+        new("gpu.webgpu.architecture", KernelValueKind.String, false),
+        new("gpu.webgpu.device", KernelValueKind.String, false),
+        new("gpu.webgpu.description", KernelValueKind.String, false),
+        new("gpu.webgpu.limits.*", KernelValueKind.Number, false),
+        new("gpu.noWebgpuAdapter", KernelValueKind.Bool, false),
+
+        new("audio.baseLatency", KernelValueKind.Number, false),
+        new("audio.outputLatency", KernelValueKind.Number, false),
+
+        new("speech.voiceList", KernelValueKind.StringList, true),
+        new("speech.voices", KernelValueKind.StringList, false),
+        new("fontsHidden", KernelValueKind.StringList, false),
+        new("fonts", KernelValueKind.StringList, false),
+
+        new("mediaDevices.audioInputCount", KernelValueKind.Int, false),
+        new("mediaDevices.audioOutputCount", KernelValueKind.Int, false),
+        new("mediaDevices.videoInputCount", KernelValueKind.Int, false),
+
+        new("webrtc.ipHandlingPolicy", KernelValueKind.String, true),
+        new("webrtc.publicIp", KernelValueKind.String, true),
+        new("webrtc.hostName", KernelValueKind.String, false),
+
+        new("locale.timezone", KernelValueKind.String, true),
+        new("locale.locale", KernelValueKind.String, true),
+
+        new("geolocation.latitude", KernelValueKind.Number, true),
+        new("geolocation.longitude", KernelValueKind.Number, true),
+        new("geolocation.accuracy", KernelValueKind.Number, false),
+
+        new("engine.jsHeapSizeLimit", KernelValueKind.Number, false),
+
+        new("battery.charging", KernelValueKind.Bool, true),
+        new("battery.level", KernelValueKind.Number, true),
+        new("battery.chargingTime", KernelValueKind.Number, true),
+        new("battery.dischargingTime", KernelValueKind.Number, true),
+
+        new("netinfo.effectiveType", KernelValueKind.String, false),
+        new("netinfo.rtt", KernelValueKind.Int, false),
+        new("netinfo.downlink", KernelValueKind.Number, false),
+        new("netinfo.saveData", KernelValueKind.Bool, false),
+
+        new("automation.hideTraces", KernelValueKind.Bool, false),
+
+        new("window.profileName", KernelValueKind.String, false),
+    ];
+
     private static readonly (string Vendor, string Renderer, string WebGpuVendor, string WebGpuArch, string WebGpuDesc)[] DesktopGpus =
     [
         (
@@ -303,7 +403,9 @@ public static class FingerprintPersonaGenerator
     }
 
     /// <summary>
-    /// 在启动内核前执行客户端侧镜像预检，验证 JSON 满足 <c>isles-0010</c>/<c>0016</c>/<c>0017</c> 全部必填与一致性约束。
+    /// 在启动内核前执行与 C++ <c>isles-0010</c>/<c>0016</c>/<c>0017</c> 语义等价的客户端全量预检：
+    /// 逐键核验 75 条白名单形状与类型（拒绝未知键与越界数值）、全部必填键、WebGPU/WebGL 互斥或厂商对齐、
+    /// 合法 IANA 时区以及语音/字体规则。
     /// </summary>
     /// <param name="json">
     /// 待送入内核管道的指纹配置 JSON 文本。
@@ -326,46 +428,143 @@ public static class FingerprintPersonaGenerator
                 return false;
             }
 
-            if (!root.TryGetProperty("schema_version", out var sv) || sv.GetInt32() != FingerprintPersona.SupportedSchemaVersion)
+            var leaves = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            if (!CheckShapeAndCollectLeaves(root, string.Empty, leaves, out error))
+            {
+                return false;
+            }
+
+            foreach (var rule in KernelConfigRules)
+            {
+                if (rule.Required && !leaves.ContainsKey(rule.Pattern))
+                {
+                    error = $"Missing required key '{rule.Pattern}'.";
+                    return false;
+                }
+            }
+
+            if (leaves["schema_version"].GetInt32() != FingerprintPersona.SupportedSchemaVersion)
             {
                 error = "schema_version must equal 1.";
                 return false;
             }
 
-            if (!TryGetPath(root, "webrtc.ipHandlingPolicy", out var policy) ||
-                policy.GetString() != FingerprintPersona.RequiredWebRtcPolicy)
+            var languages = leaves["navigator.languages"];
+            if (languages.GetArrayLength() == 0)
+            {
+                error = "navigator.languages is empty.";
+                return false;
+            }
+
+            foreach (var lang in languages.EnumerateArray())
+            {
+                if (string.IsNullOrEmpty(lang.GetString()))
+                {
+                    error = "navigator.languages has an empty entry.";
+                    return false;
+                }
+            }
+
+            if (!InRange(leaves["navigator.hardwareConcurrency"].GetDouble(), 1, 128))
+            {
+                error = "navigator.hardwareConcurrency must be 1..128.";
+                return false;
+            }
+
+            var memory = leaves["navigator.deviceMemory"].GetDouble();
+            if (!ValidDeviceMemoryBuckets.Contains(memory))
+            {
+                error = "navigator.deviceMemory must be one of 2, 4, 8, 16, 32.";
+                return false;
+            }
+
+            if (leaves.TryGetValue("navigator.maxTouchPoints", out var touch) &&
+                !InRange(touch.GetDouble(), 0, 32))
+            {
+                error = "navigator.maxTouchPoints must be 0..32.";
+                return false;
+            }
+
+            var width = leaves["screen.width"].GetDouble();
+            var height = leaves["screen.height"].GetDouble();
+            if (!InRange(width, 320, 16384) || !InRange(height, 320, 16384))
+            {
+                error = "screen.width/height must be 320..16384.";
+                return false;
+            }
+
+            if (!InRange(leaves["screen.availWidth"].GetDouble(), 1, width) ||
+                !InRange(leaves["screen.availHeight"].GetDouble(), 1, height))
+            {
+                error = "screen.availWidth/availHeight must be within screen dimensions.";
+                return false;
+            }
+
+            if (!InRange(leaves["screen.devicePixelRatio"].GetDouble(), 0.5, 5))
+            {
+                error = "screen.devicePixelRatio must be 0.5..5.";
+                return false;
+            }
+
+            if (!ValidColorDepths.Contains(leaves["screen.colorDepth"].GetDouble()))
+            {
+                error = "screen.colorDepth must be 24, 30, 32, or 48.";
+                return false;
+            }
+
+            if (leaves.TryGetValue("mobile.enabled", out var mobile) && mobile.GetBoolean())
+            {
+                error = "mobile.enabled is not supported (desktop-only build).";
+                return false;
+            }
+
+            if (!string.Equals(leaves["webrtc.ipHandlingPolicy"].GetString(), FingerprintPersona.RequiredWebRtcPolicy, StringComparison.Ordinal))
             {
                 error = "webrtc.ipHandlingPolicy must be disable_non_proxied_udp.";
                 return false;
             }
 
-            if (!TryGetPath(root, "webrtc.publicIp", out var pubIp) || !IsValidIpv4(pubIp.GetString()))
+            if (!IsValidIpv4(leaves["webrtc.publicIp"].GetString()))
             {
                 error = "webrtc.publicIp must be dotted IPv4.";
                 return false;
             }
 
-            if (!TryGetPath(root, "gpu.webglParams.UNMASKED_VENDOR_WEBGL", out var webglVendor) ||
-                !TryGetPath(root, "gpu.webgpu.vendor", out var webgpuVendor) ||
-                !TryGetPath(root, "gpu.webgpu.architecture", out var webgpuArch))
+            var timezone = leaves["locale.timezone"].GetString();
+            var locale = leaves["locale.locale"].GetString();
+            if (string.IsNullOrEmpty(timezone) || string.IsNullOrEmpty(locale))
             {
-                error = "WebGL and WebGPU vendor/architecture are required.";
+                error = "locale.timezone and locale.locale must not be empty.";
                 return false;
             }
 
-            var glVendorStr = webglVendor.GetString() ?? string.Empty;
-            var gpuVendorStr = webgpuVendor.GetString() ?? string.Empty;
-            var gpuArchStr = webgpuArch.GetString() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(gpuVendorStr) || string.IsNullOrWhiteSpace(gpuArchStr) ||
-                !glVendorStr.Contains($"({gpuVendorStr})", StringComparison.OrdinalIgnoreCase))
+            if (!IsValidIanaTimezone(timezone))
             {
-                error = "gpu.webgpu.vendor does not match gpu.webglParams.UNMASKED_VENDOR_WEBGL.";
+                error = $"locale.timezone '{timezone}' is not a valid IANA timezone identifier.";
                 return false;
             }
 
-            if (!TryGetPath(root, "speech.voiceList", out var voices) ||
-                voices.ValueKind != JsonValueKind.Array ||
-                voices.GetArrayLength() == 0)
+            if (!InRange(leaves["geolocation.latitude"].GetDouble(), -90, 90) ||
+                !InRange(leaves["geolocation.longitude"].GetDouble(), -180, 180))
+            {
+                error = "geolocation.latitude/longitude out of range.";
+                return false;
+            }
+
+            if (leaves.TryGetValue("geolocation.accuracy", out var accuracy) && !(accuracy.GetDouble() > 0))
+            {
+                error = "geolocation.accuracy must be > 0.";
+                return false;
+            }
+
+            if (!InRange(leaves["battery.level"].GetDouble(), 0, 1))
+            {
+                error = "battery.level must be 0..1.";
+                return false;
+            }
+
+            var voices = leaves["speech.voiceList"];
+            if (voices.GetArrayLength() == 0)
             {
                 error = "speech.voiceList must be a non-empty array.";
                 return false;
@@ -385,26 +584,102 @@ public static class FingerprintPersonaGenerator
                 }
             }
 
-            var hasFontsHidden = root.TryGetProperty("fontsHidden", out var fh) &&
-                                 fh.ValueKind == JsonValueKind.Array &&
-                                 fh.GetArrayLength() > 0;
-            var hasFonts = root.TryGetProperty("fonts", out var f) &&
-                           f.ValueKind == JsonValueKind.Array &&
-                           f.GetArrayLength() > 0;
+            var hasFontsHidden = leaves.TryGetValue("fontsHidden", out var fh) && fh.GetArrayLength() > 0;
+            var hasFonts = leaves.TryGetValue("fonts", out var f) && f.GetArrayLength() > 0;
             if (!hasFontsHidden && !hasFonts)
             {
                 error = "One of fontsHidden or fonts must be non-empty.";
                 return false;
             }
 
+            var noWebGpu = leaves.TryGetValue("gpu.noWebgpuAdapter", out var noneEl) && noneEl.GetBoolean();
+            var hasGpuVendor = leaves.TryGetValue("gpu.webgpu.vendor", out var gpuVendorEl);
+            var hasGpuArch = leaves.TryGetValue("gpu.webgpu.architecture", out var gpuArchEl);
+            if (noWebGpu)
+            {
+                if (hasGpuVendor || hasGpuArch)
+                {
+                    error = "gpu.noWebgpuAdapter contradicts gpu.webgpu.vendor/architecture.";
+                    return false;
+                }
+            }
+            else
+            {
+                var gpuVendorStr = hasGpuVendor ? gpuVendorEl.GetString() : null;
+                var gpuArchStr = hasGpuArch ? gpuArchEl.GetString() : null;
+                if (string.IsNullOrEmpty(gpuVendorStr) || string.IsNullOrEmpty(gpuArchStr))
+                {
+                    error = "gpu.webgpu.vendor and gpu.webgpu.architecture are required unless gpu.noWebgpuAdapter is true.";
+                    return false;
+                }
+
+                var glVendorStr = leaves["gpu.webglParams.UNMASKED_VENDOR_WEBGL"].GetString() ?? string.Empty;
+                if (!glVendorStr.Contains($"({gpuVendorStr})", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "gpu.webgpu.vendor does not match gpu.webglParams.UNMASKED_VENDOR_WEBGL.";
+                    return false;
+                }
+            }
+
+            if (leaves.TryGetValue("netinfo.effectiveType", out var netType) &&
+                !ValidNetEffectiveTypes.Contains(netType.GetString(), StringComparer.Ordinal))
+            {
+                error = "netinfo.effectiveType must be slow-2g, 2g, 3g, or 4g.";
+                return false;
+            }
+
             error = null;
             return true;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
         {
             error = ex.Message;
             return false;
         }
+    }
+
+    /// <summary>
+    /// 校验时区字符串是否为合法的 IANA 时区标识（防止非法时区触发内核 <c>isles-0011</c> ICU 致命退出）。
+    /// </summary>
+    /// <param name="timezone">
+    /// 待验证的 IANA 时区字符串（如 <c>America/New_York</c>、<c>Asia/Tokyo</c>）。
+    /// </param>
+    /// <returns>
+    /// 合法 IANA 时区返回 <see langword="true"/>，否则返回 <see langword="false"/>。
+    /// </returns>
+    public static bool IsValidIanaTimezone(string? timezone)
+    {
+        if (string.IsNullOrWhiteSpace(timezone))
+        {
+            return false;
+        }
+
+        var trimmed = timezone.Trim();
+        if (trimmed.Length > 64)
+        {
+            return false;
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch))
+            {
+                return false;
+            }
+        }
+
+        // 仅接受标准 IANA 标识（如 Area/Location 或 UTC），拒绝 Windows 时区名或裸偏移量（如 "UTC+8"、"EST"）。
+        if (string.Equals(trimmed, "UTC", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!trimmed.Contains('/', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return TimeZoneInfo.TryConvertIanaIdToWindowsId(trimmed, out _);
     }
 
     /// <summary>
@@ -466,26 +741,93 @@ public static class FingerprintPersonaGenerator
     }
 
     /// <summary>
-    /// 按点分路径查找 JSON 元素节点。
+    /// 递归遍历 JSON 对象并镜像 C++ <c>CheckShape</c> 校验全部键名白名单与值类型。
     /// </summary>
-    /// <param name="root">
-    /// JSON 根对象。
-    /// </param>
-    /// <param name="dottedPath">
-    /// 点分属性路径。
-    /// </param>
-    /// <param name="element">
-    /// 查找到的目标元素。
-    /// </param>
-    /// <returns>
-    /// 找到返回 <see langword="true"/>，否则返回 <see langword="false"/>。
-    /// </returns>
-    private static bool TryGetPath(JsonElement root, string dottedPath, out JsonElement element)
+    /// <param name="obj">当前 JSON 对象节点。</param>
+    /// <param name="prefix">当前点分路径前缀。</param>
+    /// <param name="leaves">收集到的合法叶子路径映射。</param>
+    /// <param name="error">失败时的具体错误原因。</param>
+    /// <returns>形状与类型均合法返回 <see langword="true"/>。</returns>
+    private static bool CheckShapeAndCollectLeaves(
+        JsonElement obj,
+        string prefix,
+        Dictionary<string, JsonElement> leaves,
+        out string? error)
     {
-        element = root;
-        foreach (var segment in dottedPath.Split('.'))
+        foreach (var prop in obj.EnumerateObject())
         {
-            if (element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(segment, out element))
+            // C++ FindByDottedPath 按嵌套 JSON 对象逐层查找；单段属性名包含 '.' 会与嵌套路径歧义，必须直接拒绝。
+            if (prop.Name.Contains('.', StringComparison.Ordinal))
+            {
+                error = $"Property name '{prop.Name}' must not contain '.' (use nested JSON objects).";
+                return false;
+            }
+
+            var path = string.IsNullOrEmpty(prefix) ? prop.Name : $"{prefix}.{prop.Name}";
+            KernelConfigRule? leafRule = null;
+            var isBranch = false;
+
+            foreach (var rule in KernelConfigRules)
+            {
+                if (leafRule is null && MatchesPattern(rule.Pattern, path, prefixOnly: false))
+                {
+                    leafRule = rule;
+                }
+
+                if (MatchesPattern(rule.Pattern, path, prefixOnly: true))
+                {
+                    isBranch = true;
+                }
+            }
+
+            if (prop.Value.ValueKind == JsonValueKind.Object && isBranch)
+            {
+                if (!CheckShapeAndCollectLeaves(prop.Value, path, leaves, out error))
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (leafRule is null)
+            {
+                error = $"Unknown key '{path}'.";
+                return false;
+            }
+
+            if (!MatchesKind(leafRule.Kind, prop.Value))
+            {
+                error = $"Wrong type for '{path}' (integers must fit in 32 bits, numbers must be finite).";
+                return false;
+            }
+
+            leaves[path] = prop.Value;
+        }
+
+        error = null;
+        return true;
+    }
+
+    /// <summary>
+    /// 判断点分路径是否匹配规则模式（<c>*</c> 精确匹配单个段）。
+    /// </summary>
+    /// <param name="pattern">规则模式。</param>
+    /// <param name="path">JSON 点分路径。</param>
+    /// <param name="prefixOnly">为 <see langword="true"/> 时判断严格前缀匹配。</param>
+    /// <returns>匹配返回 <see langword="true"/>。</returns>
+    private static bool MatchesPattern(string pattern, string path, bool prefixOnly)
+    {
+        var want = pattern.Split('.');
+        var have = path.Split('.');
+        if (prefixOnly ? have.Length >= want.Length : have.Length != want.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < have.Length; i++)
+        {
+            if (want[i] != "*" && !string.Equals(want[i], have[i], StringComparison.Ordinal))
             {
                 return false;
             }
@@ -493,6 +835,33 @@ public static class FingerprintPersonaGenerator
 
         return true;
     }
+
+    /// <summary>
+    /// 判断 JSON 元素是否满足 C++ <c>KindMatches</c> 类型要求。
+    /// </summary>
+    /// <param name="kind">规则值类型。</param>
+    /// <param name="value">JSON 元素。</param>
+    /// <returns>匹配返回 <see langword="true"/>。</returns>
+    private static bool MatchesKind(KernelValueKind kind, JsonElement value) => kind switch
+    {
+        KernelValueKind.Int => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _),
+        KernelValueKind.Number => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var d) && double.IsFinite(d),
+        KernelValueKind.String => value.ValueKind == JsonValueKind.String,
+        KernelValueKind.Bool => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+        KernelValueKind.IntOrString => value.ValueKind == JsonValueKind.String || (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _)),
+        KernelValueKind.StringList => value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(e => e.ValueKind == JsonValueKind.String),
+        _ => false,
+    };
+
+    /// <summary>
+    /// 判断数值是否落在闭区间 <c>[low, high]</c> 内。
+    /// </summary>
+    /// <param name="value">待检测数值。</param>
+    /// <param name="low">下界（含）。</param>
+    /// <param name="high">上界（含）。</param>
+    /// <returns>处于区间内返回 <see langword="true"/>。</returns>
+    private static bool InRange(double value, double low, double high) =>
+        double.IsFinite(value) && value >= low && value <= high;
 
     /// <summary>
     /// 将内核版本字符串归一化为标准四段式版本（无合法版本时回退到 159.0.8154.59）。
@@ -634,9 +1003,41 @@ public static class FingerprintPersonaGenerator
                 false),
         };
 
-        var timezone = !string.IsNullOrWhiteSpace(egress?.Timezone) ? egress!.Timezone.Trim() : defaultTz;
+        var timezone = IsValidIanaTimezone(egress?.Timezone) ? egress!.Timezone!.Trim() : defaultTz;
         var lat = egress?.Latitude is double dLat && double.IsFinite(dLat) && dLat is >= -90 and <= 90 ? dLat : defaultLat;
         var lon = egress?.Longitude is double dLon && double.IsFinite(dLon) && dLon is >= -180 and <= 180 ? dLon : defaultLon;
         return (locale, languages, timezone, lat, lon, voices, isZhCn);
     }
+
+    /// <summary>
+    /// 内核配置白名单规则值类型枚举（镜像 C++ <c>fury_config.cc</c> 中的 <c>Kind</c>）。
+    /// </summary>
+    private enum KernelValueKind
+    {
+        /// <summary>32 位有符号整数。</summary>
+        Int,
+
+        /// <summary>有限浮点数或整数。</summary>
+        Number,
+
+        /// <summary>UTF-8 字符串。</summary>
+        String,
+
+        /// <summary>布尔值。</summary>
+        Bool,
+
+        /// <summary>字符串数组。</summary>
+        StringList,
+
+        /// <summary>32 位整数或字符串。</summary>
+        IntOrString,
+    }
+
+    /// <summary>
+    /// 描述单条内核指纹配置白名单规则。
+    /// </summary>
+    /// <param name="Pattern">点分键路径（支持单段通配符 <c>*</c>）。</param>
+    /// <param name="Kind">允许的 JSON 值类型。</param>
+    /// <param name="Required">是否必填。</param>
+    private sealed record KernelConfigRule(string Pattern, KernelValueKind Kind, bool Required);
 }

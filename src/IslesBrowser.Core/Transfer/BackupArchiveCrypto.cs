@@ -20,6 +20,16 @@ public static class BackupArchiveCrypto
     /// </summary>
     public const int MinimumPassphraseLength = 6;
 
+    /// <summary>
+    /// 允许加解密的备份归档最大字符/字节上限（16 MiB），防止异常超大文件耗尽内存。
+    /// </summary>
+    public const int MaxArchiveBytes = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// 单个备份包允许包含的最大代理与环境记录总数上限。
+    /// </summary>
+    public const int MaxRecordCount = 50_000;
+
     private const int DefaultIterations = 310_000;
     private const int MinAcceptedIterations = 100_000;
     private const int MaxAcceptedIterations = 2_000_000;
@@ -27,12 +37,6 @@ public static class BackupArchiveCrypto
     private const int NonceSizeBytes = 12;
     private const int TagSizeBytes = 16;
     private const int KeySizeBytes = 32;
-
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-    };
 
     /// <summary>
     /// 将工作区备份载荷用用户口令加密为可跨机传输的 JSON 信封文本。
@@ -51,25 +55,46 @@ public static class BackupArchiveCrypto
         ArgumentNullException.ThrowIfNull(package);
         ValidatePassphrase(passphrase);
 
-        var plaintext = JsonSerializer.SerializeToUtf8Bytes(package, JsonOptions);
-        var salt = RandomNumberGenerator.GetBytes(SaltSizeBytes);
-        var nonce = RandomNumberGenerator.GetBytes(NonceSizeBytes);
-        var ciphertext = new byte[plaintext.Length];
-        var tag = new byte[TagSizeBytes];
-        var key = DeriveKey(passphrase, salt, DefaultIterations);
+        var totalRecords = (package.Proxies?.Count ?? 0) + (package.Profiles?.Count ?? 0);
+        if (totalRecords > MaxRecordCount)
+        {
+            throw new InvalidDataException($"Backup package exceeds maximum supported record count ({MaxRecordCount}).");
+        }
+
+        var plaintext = JsonSerializer.SerializeToUtf8Bytes(package, BackupArchiveJsonContext.Default.WorkspaceExportPackage);
+        byte[]? key = null;
+        byte[] salt;
+        byte[] nonce;
+        byte[] ciphertext;
+        byte[] tag;
 
         try
         {
+            var estimatedBase64Chars = (((long)plaintext.Length + 2) / 3) * 4;
+            if (plaintext.Length > MaxArchiveBytes || estimatedBase64Chars >= MaxArchiveBytes)
+            {
+                throw new InvalidDataException($"Backup payload exceeds maximum supported size ({MaxArchiveBytes} bytes).");
+            }
+
+            salt = RandomNumberGenerator.GetBytes(SaltSizeBytes);
+            nonce = RandomNumberGenerator.GetBytes(NonceSizeBytes);
+            ciphertext = new byte[plaintext.Length];
+            tag = new byte[TagSizeBytes];
+            key = DeriveKey(passphrase, salt, DefaultIterations);
             using var aes = new AesGcm(key, TagSizeBytes);
             aes.Encrypt(nonce, plaintext, ciphertext, tag);
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(key);
+            if (key is not null)
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+
             CryptographicOperations.ZeroMemory(plaintext);
         }
 
-        var envelope = new EncryptedEnvelope(
+        var envelope = new BackupArchiveEnvelope(
             ArchiveFormat,
             "PBKDF2-SHA256",
             DefaultIterations,
@@ -79,7 +104,13 @@ public static class BackupArchiveCrypto
             Convert.ToBase64String(tag),
             Convert.ToBase64String(ciphertext));
 
-        return JsonSerializer.Serialize(envelope, JsonOptions);
+        var archiveJson = JsonSerializer.Serialize(envelope, BackupArchiveJsonContext.Default.BackupArchiveEnvelope);
+        if (archiveJson.Length > MaxArchiveBytes)
+        {
+            throw new InvalidDataException($"Encrypted backup archive exceeds maximum supported size ({MaxArchiveBytes} characters).");
+        }
+
+        return archiveJson;
     }
 
     /// <summary>
@@ -98,15 +129,20 @@ public static class BackupArchiveCrypto
     public static WorkspaceExportPackage Decrypt(string archiveJson, string passphrase)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archiveJson);
+        if (archiveJson.Length > MaxArchiveBytes)
+        {
+            throw new FormatException($"Backup archive exceeds maximum allowed size ({MaxArchiveBytes} characters).");
+        }
+
         if (string.IsNullOrEmpty(passphrase))
         {
             throw new ArgumentException("Passphrase is required.", nameof(passphrase));
         }
 
-        EncryptedEnvelope envelope;
+        BackupArchiveEnvelope envelope;
         try
         {
-            envelope = JsonSerializer.Deserialize<EncryptedEnvelope>(archiveJson, JsonOptions)
+            envelope = JsonSerializer.Deserialize(archiveJson, BackupArchiveJsonContext.Default.BackupArchiveEnvelope)
                 ?? throw new FormatException("Backup archive JSON is empty.");
         }
         catch (JsonException ex)
@@ -130,20 +166,31 @@ public static class BackupArchiveCrypto
         var nonce = DecodeBase64Field(envelope.Nonce, NonceSizeBytes, "nonce");
         var tag = DecodeBase64Field(envelope.Tag, TagSizeBytes, "tag");
         var ciphertext = DecodeBase64Field(envelope.Ciphertext, null, "ciphertext");
+        if (ciphertext.Length > MaxArchiveBytes)
+        {
+            throw new FormatException($"Backup ciphertext exceeds maximum allowed size ({MaxArchiveBytes} bytes).");
+        }
 
         var plaintext = new byte[ciphertext.Length];
-        var key = DeriveKey(passphrase, salt, envelope.Iterations);
+        byte[]? key = null;
         try
         {
+            key = DeriveKey(passphrase, salt, envelope.Iterations);
             using var aes = new AesGcm(key, TagSizeBytes);
             aes.Decrypt(nonce, ciphertext, tag, plaintext);
 
-            var package = JsonSerializer.Deserialize<WorkspaceExportPackage>(plaintext, JsonOptions)
+            var package = JsonSerializer.Deserialize(plaintext, BackupArchiveJsonContext.Default.WorkspaceExportPackage)
                 ?? throw new FormatException("Decrypted backup payload is empty.");
 
             if (package.SchemaVersion != WorkspaceExportPackage.CurrentSchemaVersion)
             {
                 throw new FormatException($"Unsupported backup payload schema version {package.SchemaVersion}.");
+            }
+
+            var totalRecords = (package.Proxies?.Count ?? 0) + (package.Profiles?.Count ?? 0);
+            if (totalRecords > MaxRecordCount)
+            {
+                throw new FormatException($"Backup payload exceeds maximum supported record count ({MaxRecordCount}).");
             }
 
             return package;
@@ -154,7 +201,11 @@ public static class BackupArchiveCrypto
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(key);
+            if (key is not null)
+            {
+                CryptographicOperations.ZeroMemory(key);
+            }
+
             CryptographicOperations.ZeroMemory(plaintext);
         }
     }
@@ -188,13 +239,23 @@ public static class BackupArchiveCrypto
     /// <returns>
     /// 32 字节派生密钥。
     /// </returns>
-    private static byte[] DeriveKey(string passphrase, byte[] salt, int iterations) =>
-        Rfc2898DeriveBytes.Pbkdf2(
-            Encoding.UTF8.GetBytes(passphrase),
-            salt,
-            iterations,
-            HashAlgorithmName.SHA256,
-            KeySizeBytes);
+    private static byte[] DeriveKey(string passphrase, byte[] salt, int iterations)
+    {
+        var passphraseBytes = Encoding.UTF8.GetBytes(passphrase);
+        try
+        {
+            return Rfc2898DeriveBytes.Pbkdf2(
+                passphraseBytes,
+                salt,
+                iterations,
+                HashAlgorithmName.SHA256,
+                KeySizeBytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passphraseBytes);
+        }
+    }
 
     /// <summary>
     /// 解码并按需验证固定长度的 Base64 信封字段。
@@ -235,25 +296,4 @@ public static class BackupArchiveCrypto
 
         return raw;
     }
-
-    /// <summary>
-    /// 加密备份信封的 JSON 序列化载体。
-    /// </summary>
-    /// <param name="Format">格式标识。</param>
-    /// <param name="Kdf">密钥派生算法。</param>
-    /// <param name="Iterations">迭代次数。</param>
-    /// <param name="Cipher">对称认证加密算法。</param>
-    /// <param name="Salt">Base64 编码随机盐。</param>
-    /// <param name="Nonce">Base64 编码随机 Nonce。</param>
-    /// <param name="Tag">Base64 编码 GCM 认证标签。</param>
-    /// <param name="Ciphertext">Base64 编码密文载荷。</param>
-    private sealed record EncryptedEnvelope(
-        string Format,
-        string Kdf,
-        int Iterations,
-        string Cipher,
-        string Salt,
-        string Nonce,
-        string Tag,
-        string Ciphertext);
 }

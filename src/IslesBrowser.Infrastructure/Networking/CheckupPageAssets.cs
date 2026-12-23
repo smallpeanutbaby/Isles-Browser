@@ -452,29 +452,29 @@ self.onmessage = async () => {
   function probeWorker() {
     return new Promise((resolve) => {
       let settled = false;
-      const timer = setTimeout(() => { if (!settled) { settled = true; resolve(null); } }, 2500);
+      let worker = null;
+      let timer = null;
+      function finish(val) {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (worker !== null) {
+          try { worker.terminate(); } catch (_) {}
+          worker = null;
+        }
+        resolve(val);
+      }
+      timer = setTimeout(() => finish(null), 2500);
       try {
-        const worker = new Worker('/worker.js');
-        worker.onmessage = (e) => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            worker.terminate();
-            resolve(e.data);
-          }
-        };
-        worker.onerror = () => {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timer);
-            worker.terminate();
-            resolve(null);
-          }
-        };
+        worker = new Worker('/worker.js');
+        worker.onmessage = (e) => finish(e.data);
+        worker.onerror = () => finish(null);
         worker.postMessage('probe');
       } catch (_) {
-        clearTimeout(timer);
-        resolve(null);
+        finish(null);
       }
     });
   }
@@ -572,7 +572,7 @@ self.onmessage = async () => {
   function probeWebRtc() {
     return new Promise((resolve) => {
       if (typeof RTCPeerConnection === 'undefined') {
-        resolve({ available: false, candidates: [], lanIps: [] });
+        resolve({ available: false, timedOut: false, candidates: [], lanIps: [] });
         return;
       }
       const candidates = [];
@@ -580,20 +580,24 @@ self.onmessage = async () => {
       const privateIpRe = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/g;
       let pc = null;
       let finished = false;
-      function done() {
+      let timer = null;
+      function settle(outcome) {
         if (finished) return;
         finished = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
         try { pc && pc.close(); } catch (_) {}
-        resolve({ available: true, candidates, lanIps: Array.from(new Set(lanIps)) });
+        resolve(outcome);
       }
-      const timer = setTimeout(done, 850);
+      timer = setTimeout(() => settle({ available: true, timedOut: true, candidates, lanIps: Array.from(new Set(lanIps)) }), 850);
       try {
         pc = new RTCPeerConnection({ iceServers: [] });
         pc.createDataChannel('isles-audit');
         pc.onicecandidate = (evt) => {
           if (!evt.candidate) {
-            clearTimeout(timer);
-            done();
+            settle({ available: true, timedOut: false, candidates, lanIps: Array.from(new Set(lanIps)) });
             return;
           }
           const c = evt.candidate.candidate || '';
@@ -603,13 +607,11 @@ self.onmessage = async () => {
             for (const ip of hits) lanIps.push(ip);
           }
         };
-        pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => {
-          clearTimeout(timer);
-          done();
-        });
+        Promise.resolve(pc.createOffer())
+          .then((offer) => pc.setLocalDescription(offer))
+          .catch((err) => settle({ available: true, timedOut: false, error: String(err), candidates, lanIps: Array.from(new Set(lanIps)) }));
       } catch (err) {
-        clearTimeout(timer);
-        resolve({ available: true, error: String(err), candidates: [], lanIps: [] });
+        settle({ available: true, timedOut: false, error: String(err), candidates: [], lanIps: [] });
       }
     });
   }
@@ -684,13 +686,14 @@ self.onmessage = async () => {
     const fields = ['userAgent', 'platform', 'languages', 'hardwareConcurrency', 'deviceMemory', 'timezone', 'locale', 'webglVendor', 'webglRenderer'];
     const tbody = document.getElementById('matrix-body');
     tbody.textContent = '';
-    let matrixOk = true;
+    const contextsComplete = Boolean(worker) && Boolean(frame);
+    let matrixOk = contextsComplete;
     for (const f of fields) {
       const mv = main[f] ?? 'N/A';
-      const wv = worker ? (worker[f] ?? 'N/A') : 'N/A';
-      const fv = frame ? (frame[f] ?? 'N/A') : 'N/A';
-      const comparable = [mv, wv, fv].filter((v) => v !== 'N/A' && v !== '');
-      const aligned = comparable.length <= 1 || comparable.every((v) => String(v) === String(comparable[0]));
+      const wv = worker ? (worker[f] ?? 'N/A') : 'TIMEOUT / UNAVAILABLE';
+      const fv = frame ? (frame[f] ?? 'N/A') : 'TIMEOUT / UNAVAILABLE';
+      const comparable = [mv, worker ? (worker[f] ?? 'N/A') : 'N/A', frame ? (frame[f] ?? 'N/A') : 'N/A'].filter((v) => v !== 'N/A' && v !== '');
+      const aligned = contextsComplete && (comparable.length <= 1 || comparable.every((v) => String(v) === String(comparable[0])));
       if (!aligned) matrixOk = false;
 
       const tr = document.createElement('tr');
@@ -746,10 +749,12 @@ self.onmessage = async () => {
       ['|Delta|', rects.delta.toFixed(4) + ' px'],
     ]);
 
-    const rtcStatus = webrtc.lanIps.length === 0 ? 'pass' : 'warn';
+    const rtcStatus = (!webrtc.available || webrtc.error || webrtc.timedOut)
+      ? 'info'
+      : (webrtc.lanIps.length === 0 ? 'pass' : 'warn');
     record('b-c5', rtcStatus);
     renderKvList('body-c5', [
-      ['RTCPeerConnection', webrtc.available ? 'Available' : 'Disabled'],
+      ['RTCPeerConnection', !webrtc.available ? 'Unavailable' : (webrtc.error ? 'Error: ' + webrtc.error : (webrtc.timedOut ? 'Timed out' : 'Available'))],
       ['ICE Candidates Observed', String(webrtc.candidates.length)],
       ['Private LAN IPv4 Leaks', webrtc.lanIps.length === 0 ? 'None (0)' : webrtc.lanIps.join(', ')],
       ['Sample Candidate', webrtc.candidates[0] ? webrtc.candidates[0].slice(0, 72) : 'None'],

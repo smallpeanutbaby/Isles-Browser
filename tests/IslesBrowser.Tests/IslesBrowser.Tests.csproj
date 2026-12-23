@@ -9,6 +9,7 @@
     <ProjectReference Include="..\..\src\IslesBrowser.Core\IslesBrowser.Core.csproj" />
     <ProjectReference Include="..\..\src\IslesBrowser.Infrastructure\IslesBrowser.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\IslesBrowser.Desktop\IslesBrowser.Desktop.csproj" />
+    <ProjectReference Include="..\..\src\IslesBrowser.Cli\IslesBrowser.Cli.csproj" />
   </ItemGroup>
 
   <ItemGroup>

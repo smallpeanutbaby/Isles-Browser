@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Proxies;
@@ -9,7 +10,8 @@ using Xunit;
 namespace IslesBrowser.Tests.Transfer;
 
 /// <summary>
-/// 验证 <see cref="WorkspaceTransferService"/> 在真实 SQLite 上的批量代理导入与跨机加密备份恢复（含代理外键重映射与新机密钥重加密）。
+/// 验证 <see cref="WorkspaceTransferService"/> 在真实 SQLite 上的批量代理导入、跨机加密备份恢复
+/// （含代理外键重映射与新机密钥重加密），以及中途失败时的跨仓储原子事务回滚与干净重试。
 /// </summary>
 public sealed class WorkspaceTransferServiceTests : IDisposable
 {
@@ -19,9 +21,7 @@ public sealed class WorkspaceTransferServiceTests : IDisposable
     /// <summary>
     /// 验证从源机导出加密备份并在全新目标数据库（不同本地加密保护器）导入后，代理凭据与环境代理绑定均完整还原。
     /// </summary>
-    /// <returns>
-    /// 异步测试任务。
-    /// </returns>
+    /// <returns>异步测试任务。</returns>
     [Fact]
     public async Task ExportAndImport_CrossMachineRoundTrip_RemapsProxyBindingsAndReEncryptsSecrets()
     {
@@ -33,7 +33,7 @@ public sealed class WorkspaceTransferServiceTests : IDisposable
         var srcProtector = new TaggedSecretProtector("SRC-MACHINE:");
         var srcProxies = new SqliteProxyRepository(srcDb, srcProtector);
         var srcProfiles = new SqliteProfileRepository(srcDb);
-        var srcTransfer = new WorkspaceTransferService(srcProfiles, srcProxies);
+        var srcTransfer = new WorkspaceTransferService(srcDb, srcProtector, srcProfiles, srcProxies);
 
         var batchOutcome = await srcTransfer.ImportProxiesFromTextAsync(
             """
@@ -54,14 +54,13 @@ public sealed class WorkspaceTransferServiceTests : IDisposable
         var archiveWithSecrets = await srcTransfer.ExportEncryptedBackupAsync("MigrationKey#2026", includeProxyPasswords: true, ct);
         var archiveWithoutSecrets = await srcTransfer.ExportEncryptedBackupAsync("MigrationKey#2026", includeProxyPasswords: false, ct);
 
-        // 在全新目标数据库 + 目标机独立保护器上还原（带密码）。
         var dstPaths = new AppPaths(_destDir);
         var dstDb = new SqliteDatabase(dstPaths);
         await dstDb.InitializeAsync(ct);
         var dstProtector = new TaggedSecretProtector("DST-MACHINE:");
         var dstProxies = new SqliteProxyRepository(dstDb, dstProtector);
         var dstProfiles = new SqliteProfileRepository(dstDb);
-        var dstTransfer = new WorkspaceTransferService(dstProfiles, dstProxies);
+        var dstTransfer = new WorkspaceTransferService(dstDb, dstProtector, dstProfiles, dstProxies);
 
         var restored = await dstTransfer.ImportEncryptedBackupAsync(archiveWithSecrets, "MigrationKey#2026", ct);
         Assert.Equal(2, restored.ImportedProxies);
@@ -81,9 +80,124 @@ public sealed class WorkspaceTransferServiceTests : IDisposable
         Assert.NotNull(restoredCreds);
         Assert.Equal("p1secret", restoredCreds.Password);
 
-        // 验证不含密码模式导出时不会写入代理密码。
         var noSecretPkg = Core.Transfer.BackupArchiveCrypto.Decrypt(archiveWithoutSecrets, "MigrationKey#2026");
         Assert.All(noSecretPkg.Proxies, p => Assert.Null(p.Password));
+    }
+
+    /// <summary>
+    /// 验证导入中途发生加密异常时，已插入的代理会在同一 SQLite 事务内完整回滚（零残留脏记录），随后重试可无重复地完整导入。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task ImportEncryptedBackupAsync_WhenFailsMidway_RollsBackAtomicallyAndAllowsCleanRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+
+        var srcDb = new SqliteDatabase(new AppPaths(_sourceDir));
+        await srcDb.InitializeAsync(ct);
+        var srcProtector = new TaggedSecretProtector("SRC:");
+        var srcProxies = new SqliteProxyRepository(srcDb, srcProtector);
+        var srcProfiles = new SqliteProfileRepository(srcDb);
+        var srcTransfer = new WorkspaceTransferService(srcDb, srcProtector, srcProfiles, srcProxies);
+
+        var p1 = await srcProxies.CreateAsync(new ProxyDraft("P1", ProxyProtocol.Socks5, "198.51.100.1", 1080, "u1", "pw1"), ct);
+        _ = await srcProxies.CreateAsync(new ProxyDraft("P2", ProxyProtocol.Socks5, "198.51.100.2", 1080, "u2", "pw2"), ct);
+        await srcProfiles.CreateAsync(new ProfileDraft("Env-1", "Ops", p1.Id, null), ct);
+
+        var archive = await srcTransfer.ExportEncryptedBackupAsync("RetryPass#2026", includeProxyPasswords: true, ct);
+
+        var dstDb = new SqliteDatabase(new AppPaths(_destDir));
+        await dstDb.InitializeAsync(ct);
+        var flakyProtector = new FailOnNthProtectProtector(failCallNumber: 2);
+        var dstProxies = new SqliteProxyRepository(dstDb, flakyProtector);
+        var dstProfiles = new SqliteProfileRepository(dstDb);
+        var dstTransfer = new WorkspaceTransferService(dstDb, flakyProtector, dstProfiles, dstProxies);
+
+        await Assert.ThrowsAsync<CryptographicException>(
+            () => dstTransfer.ImportEncryptedBackupAsync(archive, "RetryPass#2026", ct));
+
+        // 第一次中途失败后，SQLite 必须零残留记录。
+        Assert.Empty(await dstProxies.ListAsync(ct));
+        Assert.Empty(await dstProfiles.ListAsync(ct));
+
+        // 解除故障后重试导入，结果精确无重复。
+        flakyProtector.DisableFault();
+        var retried = await dstTransfer.ImportEncryptedBackupAsync(archive, "RetryPass#2026", ct);
+        Assert.Equal(2, retried.ImportedProxies);
+        Assert.Equal(1, retried.ImportedProfiles);
+        Assert.Equal(2, (await dstProxies.ListAsync(ct)).Count);
+        Assert.Single(await dstProfiles.ListAsync(ct));
+    }
+
+    /// <summary>
+    /// 验证导入预检会显式拒绝重复代理 ID 与悬挂的非空代理外键引用（绝不静默覆盖或降级为直连）。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task ImportEncryptedBackupAsync_RejectsDuplicateProxyIdAndDanglingProxyReference()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var dstDb = new SqliteDatabase(new AppPaths(_destDir));
+        await dstDb.InitializeAsync(ct);
+        var protector = new TaggedSecretProtector("DST:");
+        var proxies = new SqliteProxyRepository(dstDb, protector);
+        var profiles = new SqliteProfileRepository(dstDb);
+        var transfer = new WorkspaceTransferService(dstDb, protector, profiles, proxies);
+
+        var dupId = Guid.NewGuid();
+        var dupPackage = new Core.Transfer.WorkspaceExportPackage(
+            Core.Transfer.WorkspaceExportPackage.CurrentSchemaVersion,
+            DateTimeOffset.UtcNow,
+            [
+                new Core.Transfer.ProxyTransferRecord(dupId, "A", ProxyProtocol.Socks5, "198.51.100.1", 1080, null, null, null),
+                new Core.Transfer.ProxyTransferRecord(dupId, "B", ProxyProtocol.Http, "198.51.100.2", 8080, null, null, null),
+            ],
+            []);
+        var dupArchive = Core.Transfer.BackupArchiveCrypto.Encrypt(dupPackage, "Integrity#2026");
+
+        await Assert.ThrowsAsync<FormatException>(() => transfer.ImportEncryptedBackupAsync(dupArchive, "Integrity#2026", ct));
+
+        var danglingPackage = new Core.Transfer.WorkspaceExportPackage(
+            Core.Transfer.WorkspaceExportPackage.CurrentSchemaVersion,
+            DateTimeOffset.UtcNow,
+            [],
+            [
+                new Core.Transfer.ProfileTransferRecord(Guid.NewGuid(), "Dangling", null, Guid.NewGuid(), null),
+            ]);
+        var danglingArchive = Core.Transfer.BackupArchiveCrypto.Encrypt(danglingPackage, "Integrity#2026");
+
+        await Assert.ThrowsAsync<FormatException>(() => transfer.ImportEncryptedBackupAsync(danglingArchive, "Integrity#2026", ct));
+
+        Assert.Empty(await proxies.ListAsync(ct));
+        Assert.Empty(await profiles.ListAsync(ct));
+    }
+
+    /// <summary>
+    /// 验证批量代理导入在写入数据库/加密阶段失败时，错误明细保留原始 1-based 行号（而非报告 0）。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task ImportProxiesFromTextAsync_PreservesOriginalLineNumberOnPersistenceFailure()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = new SqliteDatabase(new AppPaths(_destDir));
+        await db.InitializeAsync(ct);
+        var flakyProtector = new FailOnNthProtectProtector(failCallNumber: 2);
+        var proxies = new SqliteProxyRepository(db, flakyProtector);
+        var profiles = new SqliteProfileRepository(db);
+        var transfer = new WorkspaceTransferService(db, flakyProtector, profiles, proxies);
+
+        const string lines = """
+            # comment line 1
+            socks5://u1:p1@198.51.100.1:1080
+
+            socks5://u2:p2@198.51.100.2:1080
+            """;
+
+        var outcome = await transfer.ImportProxiesFromTextAsync(lines, ct);
+        Assert.Equal(1, outcome.ImportedCount);
+        var err = Assert.Single(outcome.Errors);
+        Assert.Equal(4, err.LineNumber);
     }
 
     /// <summary>
@@ -122,5 +236,35 @@ public sealed class WorkspaceTransferServiceTests : IDisposable
 
             return raw[machineTag.Length..];
         }
+    }
+
+    /// <summary>
+    /// 在第 N 次调用 <see cref="Protect"/> 时注入加密故障以验证跨仓储事务回滚的测试保护器。
+    /// </summary>
+    private sealed class FailOnNthProtectProtector(int failCallNumber) : ISecretProtector
+    {
+        private int _calls;
+        private bool _faultEnabled = true;
+
+        /// <summary>
+        /// 关闭故障注入以允许重试成功。
+        /// </summary>
+        public void DisableFault() => _faultEnabled = false;
+
+        /// <inheritdoc />
+        public byte[] Protect(string plaintext)
+        {
+            _calls++;
+            if (_faultEnabled && _calls == failCallNumber)
+            {
+                throw new CryptographicException("Simulated DPAPI failure midway through import.");
+            }
+
+            return Encoding.UTF8.GetBytes("DST:" + plaintext);
+        }
+
+        /// <inheritdoc />
+        public string Unprotect(byte[] protectedBytes) =>
+            Encoding.UTF8.GetString(protectedBytes)[4..];
     }
 }

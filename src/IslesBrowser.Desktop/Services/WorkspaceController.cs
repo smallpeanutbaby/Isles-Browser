@@ -1,0 +1,813 @@
+using System.Globalization;
+using IslesBrowser.Core.Automation;
+using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Kernel;
+using IslesBrowser.Core.Proxies;
+using IslesBrowser.Core.Runtime;
+using IslesBrowser.Core.Settings;
+using IslesBrowser.Core.Storage;
+using IslesBrowser.Core.Transfer;
+using IslesBrowser.Infrastructure.Security;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace IslesBrowser.Desktop.Services;
+
+/// <summary>
+/// 桌面端工作区应用服务（无 UI 框架依赖），集中编排环境/代理 CRUD、环境磁盘目录清理、
+/// 原子设置更新、批量导入/加密备份恢复以及受管浏览器的启动与优雅停机。
+/// </summary>
+public sealed class WorkspaceController
+{
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly IProfileRepository _profiles;
+    private readonly IProxyRepository _proxies;
+    private readonly ISettingsStore _settingsStore;
+    private readonly IKernelLocator _kernelLocator;
+    private readonly IProfileLauncher _launcher;
+    private readonly ICheckupServer _checkupServer;
+    private readonly IWorkspaceTransferService _transferService;
+    private readonly IAppStoragePaths _paths;
+    private readonly IProfileDataStore _profileDataStore;
+    private readonly ProfileOperationGate _operationGate;
+    private readonly IProfileLeaseManager _leaseManager;
+    private readonly IAutomationApiHost? _automationApiHost;
+    private readonly ILogger<WorkspaceController> _logger;
+
+    /// <summary>
+    /// 初始化桌面工作区应用服务。
+    /// </summary>
+    /// <param name="profiles">
+    /// 本地浏览器环境仓储。
+    /// </param>
+    /// <param name="proxies">
+    /// 本地代理池仓储。
+    /// </param>
+    /// <param name="settingsStore">
+    /// 本地应用配置存储器。
+    /// </param>
+    /// <param name="kernelLocator">
+    /// 本地内核定位器。
+    /// </param>
+    /// <param name="launcher">
+    /// 浏览器环境运行时启动器。
+    /// </param>
+    /// <param name="checkupServer">
+    /// 本地回环离线指纹自检页服务。
+    /// </param>
+    /// <param name="transferService">
+    /// 批量代理导入与加密备份迁移服务。
+    /// </param>
+    /// <param name="paths">
+    /// 本机只读存储路径接口。
+    /// </param>
+    /// <param name="profileDataStore">
+    /// 环境隔离磁盘目录清理器。
+    /// </param>
+    /// <param name="logger">
+    /// 可选诊断日志记录器。
+    /// </param>
+    /// <param name="operationGate">
+    /// 可选跨入口环境操作互斥门。
+    /// </param>
+    /// <param name="automationApiHost">
+    /// 可选本地回环自动化 API 宿主。
+    /// </param>
+    /// <param name="leaseManager">
+    /// 可选跨进程浏览器环境独占租约管理器。
+    /// </param>
+    public WorkspaceController(
+        IProfileRepository profiles,
+        IProxyRepository proxies,
+        ISettingsStore settingsStore,
+        IKernelLocator kernelLocator,
+        IProfileLauncher launcher,
+        ICheckupServer checkupServer,
+        IWorkspaceTransferService transferService,
+        IAppStoragePaths paths,
+        IProfileDataStore profileDataStore,
+        ILogger<WorkspaceController>? logger = null,
+        ProfileOperationGate? operationGate = null,
+        IAutomationApiHost? automationApiHost = null,
+        IProfileLeaseManager? leaseManager = null)
+    {
+        _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
+        _proxies = proxies ?? throw new ArgumentNullException(nameof(proxies));
+        _settingsStore = settingsStore ?? throw new ArgumentNullException(nameof(settingsStore));
+        _kernelLocator = kernelLocator ?? throw new ArgumentNullException(nameof(kernelLocator));
+        _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
+        _checkupServer = checkupServer ?? throw new ArgumentNullException(nameof(checkupServer));
+        _transferService = transferService ?? throw new ArgumentNullException(nameof(transferService));
+        _paths = paths ?? throw new ArgumentNullException(nameof(paths));
+        _profileDataStore = profileDataStore ?? throw new ArgumentNullException(nameof(profileDataStore));
+        _operationGate = operationGate ?? new ProfileOperationGate();
+        _automationApiHost = automationApiHost;
+        _leaseManager = leaseManager ?? new FileProfileLeaseManager(_paths);
+        _logger = logger ?? NullLogger<WorkspaceController>.Instance;
+    }
+
+    /// <summary>
+    /// 当任意受管浏览器会话状态发生变化时触发。
+    /// </summary>
+    public event EventHandler? SessionsChanged
+    {
+        add => _launcher.SessionsChanged += value;
+        remove => _launcher.SessionsChanged -= value;
+    }
+
+    /// <summary>
+    /// 获取客户端本机数据根目录路径（供设置页展示）。
+    /// </summary>
+    public string DataDirectory => _paths.DataDirectory;
+
+    /// <summary>
+    /// 获取本地自动化 API 发现文件绝对路径（供设置页展示）。
+    /// </summary>
+    public string AutomationDiscoveryPath => _paths.AutomationDiscoveryPath;
+
+    /// <summary>
+    /// 获取本地自动化 API 当前基础监听地址；未启动时为 <see langword="null"/>。
+    /// </summary>
+    public string? AutomationApiBaseUrl => _automationApiHost?.BaseUrl;
+
+    /// <summary>
+    /// 生成不与已有备份重名的默认加密备份文件保存路径（精确到秒并自动追加递增序号）。
+    /// </summary>
+    /// <returns>
+    /// 默认 <c>.islesbackup</c> 绝对路径。
+    /// </returns>
+    public string GetDefaultBackupFilePath()
+    {
+        var backupDir = Path.Combine(_paths.DataDirectory, "backups");
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var candidate = Path.Combine(backupDir, $"isles-backup-{stamp}.islesbackup");
+        var suffix = 2;
+        while (File.Exists(candidate))
+        {
+            candidate = Path.Combine(backupDir, $"isles-backup-{stamp}-{suffix.ToString(CultureInfo.InvariantCulture)}.islesbackup");
+            suffix++;
+        }
+
+        return candidate;
+    }
+
+    /// <summary>
+    /// 获取当前所有运行中浏览器会话快照。
+    /// </summary>
+    /// <returns>
+    /// 按环境标识索引的运行会话字典。
+    /// </returns>
+    public IReadOnlyDictionary<Guid, ProfileSessionInfo> GetRunningSessions() =>
+        _launcher.GetRunningSessions();
+
+    /// <summary>
+    /// 检查指定环境是否正在运行。
+    /// </summary>
+    /// <param name="profileId">
+    /// 环境唯一标识。
+    /// </param>
+    /// <returns>
+    /// 正在运行返回 <see langword="true"/>。
+    /// </returns>
+    public bool IsProfileRunning(Guid profileId) => _launcher.IsRunning(profileId);
+
+    /// <summary>
+    /// 获取指向本地回环离线指纹自检页的 URL。
+    /// </summary>
+    /// <param name="locale">
+    /// 当前界面语言代码。
+    /// </param>
+    /// <param name="profileName">
+    /// 环境名称。
+    /// </param>
+    /// <param name="preferDarkTheme">
+    /// 是否深色主题。
+    /// </param>
+    /// <returns>
+    /// 完整本地回环自检 URL。
+    /// </returns>
+    public string GetCheckupUrl(string locale, string? profileName, bool preferDarkTheme) =>
+        _checkupServer.GetCheckupUrl(locale, profileName, preferDarkTheme);
+
+    /// <summary>
+    /// 并行加载设置、环境列表、代理列表并探测本机内核。
+    /// </summary>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 完整工作区初始化快照。
+    /// </returns>
+    public async Task<WorkspaceSnapshot> LoadInitialSnapshotAsync(CancellationToken cancellationToken = default)
+    {
+        var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var profiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        var proxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        var kernel = _kernelLocator.Locate(settings.KernelPath);
+        return new WorkspaceSnapshot(settings, profiles, proxies, kernel);
+    }
+
+    /// <summary>
+    /// 重新加载环境列表与代理池列表。
+    /// </summary>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 最新环境列表与代理列表元组。
+    /// </returns>
+    public async Task<(IReadOnlyList<BrowserProfile> Profiles, IReadOnlyList<ProxyServer> Proxies)> RefreshListsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var profiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        var proxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (profiles, proxies);
+    }
+
+    /// <summary>
+    /// 创建浏览器环境并返回刷新后的环境列表。
+    /// </summary>
+    /// <param name="draft">
+    /// 环境创建草稿。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 新建的环境记录及最新列表。
+    /// </returns>
+    public async Task<(BrowserProfile Created, IReadOnlyList<BrowserProfile> Profiles)> CreateProfileAsync(
+        ProfileDraft draft,
+        CancellationToken cancellationToken = default)
+    {
+        var created = await _profiles.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
+        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        DesktopLog.ProfileCreated(_logger, created.Id);
+        return (created, updated);
+    }
+
+    /// <summary>
+    /// 安全删除指定浏览器环境：与启动流程共享按环境 ID 的互斥区，拦截运行中或启动中的环境，
+    /// 删除数据库记录并同步清理本地 <c>profiles/&lt;guid&gt;/</c> 目录；若磁盘清理失败则明确回传错误供界面告警。
+    /// </summary>
+    /// <param name="profileId">
+    /// 待删除的环境唯一标识。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 删除状态、刷新后的环境列表以及可选磁盘清理告警。
+    /// </returns>
+    public async Task<ProfileDeleteResult> DeleteProfileAsync(Guid profileId, CancellationToken cancellationToken = default)
+    {
+        var gate = _operationGate.GetLock(profileId);
+        if (!gate.Wait(0, CancellationToken.None))
+        {
+            return new ProfileDeleteResult(ProfileDeleteStatus.Launching);
+        }
+
+        try
+        {
+            if (_launcher.IsRunning(profileId))
+            {
+                return new ProfileDeleteResult(ProfileDeleteStatus.Running);
+            }
+
+            if (_launcher.IsLaunching(profileId))
+            {
+                return new ProfileDeleteResult(ProfileDeleteStatus.Launching);
+            }
+
+            using var lease = _leaseManager.TryAcquire(profileId);
+            if (lease is null)
+            {
+                return new ProfileDeleteResult(ProfileDeleteStatus.Running);
+            }
+
+            var deleted = await _profiles.DeleteAsync(profileId, cancellationToken).ConfigureAwait(false);
+            if (!deleted)
+            {
+                return new ProfileDeleteResult(ProfileDeleteStatus.NotFound);
+            }
+
+            string? diskCleanupError = null;
+            try
+            {
+                _profileDataStore.DeleteProfileData(profileId);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                diskCleanupError = ex.Message;
+                DesktopLog.ProfileDiskCleanupFailed(_logger, ex, profileId);
+            }
+
+            var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+            DesktopLog.ProfileDeleted(_logger, profileId);
+            return new ProfileDeleteResult(ProfileDeleteStatus.Deleted, updated, diskCleanupError);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 针对已从数据库删除但本地隔离目录清理失败的环境，单独重试清理 <c>profiles/&lt;guid&gt;/</c> 磁盘目录。
+    /// </summary>
+    /// <param name="profileId">
+    /// 待重试清理的环境唯一标识。
+    /// </param>
+    /// <returns>
+    /// 清理成功返回 <see langword="null"/>；若环境仍在占用或磁盘清理再次失败则返回错误说明。
+    /// </returns>
+    public string? RetryProfileDiskCleanup(Guid profileId)
+    {
+        var gate = _operationGate.GetLock(profileId);
+        if (!gate.Wait(0, CancellationToken.None))
+        {
+            return "Profile operation is currently in progress.";
+        }
+
+        try
+        {
+            if (_launcher.IsRunning(profileId) || _launcher.IsLaunching(profileId))
+            {
+                return "Profile is currently running or launching.";
+            }
+
+            using var lease = _leaseManager.TryAcquire(profileId);
+            if (lease is null)
+            {
+                return "Profile is currently active or locked by another Isles Browser process.";
+            }
+
+            _profileDataStore.DeleteProfileData(profileId);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DesktopLog.ProfileDiskCleanupFailed(_logger, ex, profileId);
+            return ex.Message;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 新增单条上游代理并返回最新代理池列表。
+    /// </summary>
+    /// <param name="draft">
+    /// 代理创建草稿。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 新建的代理记录及最新列表。
+    /// </returns>
+    public async Task<(ProxyServer Created, IReadOnlyList<ProxyServer> Proxies)> CreateProxyAsync(
+        ProxyDraft draft,
+        CancellationToken cancellationToken = default)
+    {
+        var created = await _proxies.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
+        var updated = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        DesktopLog.ProxyCreated(_logger, created.Id, created.Protocol);
+        return (created, updated);
+    }
+
+    /// <summary>
+    /// 删除上游代理并返回刷新后的代理池与环境列表（反映外键置空结果）。
+    /// </summary>
+    /// <param name="proxyId">
+    /// 代理唯一标识。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 刷新后的代理列表与环境列表。
+    /// </returns>
+    public async Task<(IReadOnlyList<ProxyServer> Proxies, IReadOnlyList<BrowserProfile> Profiles)> DeleteProxyAsync(
+        Guid proxyId,
+        CancellationToken cancellationToken = default)
+    {
+        await _proxies.DeleteAsync(proxyId, cancellationToken).ConfigureAwait(false);
+        var updatedProxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        var updatedProfiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        DesktopLog.ProxyDeleted(_logger, proxyId);
+        return (updatedProxies, updatedProfiles);
+    }
+
+    /// <summary>
+    /// 原子更新内核路径与出口 IP 查询地址并立即重新探测可用内核。
+    /// </summary>
+    /// <param name="kernelPath">
+    /// 用户输入的内核路径。
+    /// </param>
+    /// <param name="ipLookupUrl">
+    /// 用户输入的出口 IP 查询接口地址。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 探测到的内核元数据（未找到时为 <see langword="null"/>）。
+    /// </returns>
+    public async Task<KernelInfo?> SaveKernelAndLookupSettingsAsync(
+        string? kernelPath,
+        string ipLookupUrl,
+        CancellationToken cancellationToken = default)
+    {
+        var saved = await _settingsStore.UpdateAsync(
+            existing => existing with
+            {
+                KernelPath = kernelPath,
+                IpLookupUrl = ipLookupUrl,
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return _kernelLocator.Locate(saved.KernelPath);
+    }
+
+    /// <summary>
+    /// 原子保存本地 CDP 与自动化控制 API 配置，并在不重启桌面端的情况下动态启停本地回环 API 服务。
+    /// </summary>
+    /// <param name="enableRemoteDebugging">
+    /// 启动环境时是否默认开启仅绑定 <c>127.0.0.1</c> 的本地 CDP 调试接口。
+    /// </param>
+    /// <param name="enableAutomationApi">
+    /// 是否开启本地回环认证自动化 HTTP API 服务。
+    /// </param>
+    /// <param name="automationApiPort">
+    /// 期望监听回环端口（<c>0</c> 表示自动分配，<c>1..65535</c> 表示显式端口）。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 生效后的本地自动化 API 基础地址；停用时为 <see langword="null"/>。
+    /// </returns>
+    public async Task<string?> SaveAutomationSettingsAsync(
+        bool enableRemoteDebugging,
+        bool enableAutomationApi,
+        int automationApiPort,
+        CancellationToken cancellationToken = default)
+    {
+        if (automationApiPort is < 0 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(automationApiPort),
+                automationApiPort,
+                "Automation API port must be between 0 and 65535.");
+        }
+
+        string? resultingBaseUrl = null;
+        if (_automationApiHost is not null)
+        {
+            var wasRunning = _automationApiHost.IsRunning;
+            var previousPort = _automationApiHost.ListeningPort ?? 0;
+
+            if (!enableAutomationApi)
+            {
+                await _automationApiHost.StopAsync(cancellationToken).ConfigureAwait(false);
+                resultingBaseUrl = null;
+            }
+            else if (wasRunning && (automationApiPort == 0 || previousPort == automationApiPort))
+            {
+                resultingBaseUrl = _automationApiHost.BaseUrl;
+            }
+            else
+            {
+                await _automationApiHost.StopAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    var discovery = await _automationApiHost.StartAsync(
+                        automationApiPort,
+                        mode: "desktop",
+                        writeDiscoveryFile: true,
+                        cancellationToken: cancellationToken).ConfigureAwait(false);
+                    resultingBaseUrl = discovery.BaseUrl;
+                }
+                catch
+                {
+                    // 端口绑定或发布冲突时尽力恢复原监听状态，绝不将不可用端口持久化落盘。
+                    if (wasRunning && previousPort > 0)
+                    {
+                        try
+                        {
+                            await _automationApiHost.StartAsync(
+                                previousPort,
+                                mode: "desktop",
+                                writeDiscoveryFile: true,
+                                cancellationToken: CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception restoreEx) when (restoreEx is IOException or System.Net.Sockets.SocketException or InvalidOperationException)
+                        {
+                            DesktopLog.AutomationApiFailed(_logger, restoreEx);
+                        }
+                    }
+
+                    throw;
+                }
+            }
+        }
+
+        await _settingsStore.UpdateAsync(
+            existing => existing with
+            {
+                EnableRemoteDebugging = enableRemoteDebugging,
+                EnableAutomationApi = enableAutomationApi,
+                AutomationApiPort = automationApiPort,
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return resultingBaseUrl;
+    }
+
+    /// <summary>
+    /// 原子持久化深浅主题偏好，磁盘写盘失败时记录告警不阻断 UI。
+    /// </summary>
+    /// <param name="isDark">
+    /// 是否启用深色主题。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 持久化完成后的异步任务。
+    /// </returns>
+    public async Task PersistThemeAsync(bool isDark, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _settingsStore.UpdateAsync(
+                current => current with { PreferDarkTheme = isDark },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DesktopLog.PersistThemeFailed(_logger, ex);
+        }
+    }
+
+    /// <summary>
+    /// 原子持久化界面语言偏好，磁盘写盘失败时记录告警不阻断 UI。
+    /// </summary>
+    /// <param name="languagePreference">
+    /// 归一化后的语言偏好代码。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 持久化完成后的异步任务。
+    /// </returns>
+    public async Task PersistLanguageAsync(string languagePreference, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _settingsStore.UpdateAsync(
+                current => current with { Language = languagePreference },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DesktopLog.PersistLanguageFailed(_logger, ex);
+        }
+    }
+
+    /// <summary>
+    /// 批量解析并导入多行代理文本。
+    /// </summary>
+    /// <param name="rawLines">
+    /// 多行代理输入文本。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 导入统计结果与刷新后的代理列表。
+    /// </returns>
+    public async Task<(BatchProxyImportOutcome Outcome, IReadOnlyList<ProxyServer> Proxies)> ImportBatchProxiesAsync(
+        string rawLines,
+        CancellationToken cancellationToken = default)
+    {
+        var outcome = await _transferService.ImportProxiesFromTextAsync(rawLines, cancellationToken).ConfigureAwait(false);
+        var updatedProxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (outcome, updatedProxies);
+    }
+
+    /// <summary>
+    /// 导出工作区加密备份并通过临时文件原子写入目标路径（拒绝覆盖已有目录，并返回与当前导出快照一致的环境/代理数量）。
+    /// </summary>
+    /// <param name="filePath">
+    /// 目标备份文件绝对路径。
+    /// </param>
+    /// <param name="passphrase">
+    /// 加密口令。
+    /// </param>
+    /// <param name="includeProxyPasswords">
+    /// 是否包含已解密的代理密码。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 本次写入的备份包内环境数与代理数。
+    /// </returns>
+    public async Task<(int ProfileCount, int ProxyCount)> ExportBackupToFileAsync(
+        string filePath,
+        string passphrase,
+        bool includeProxyPasswords,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        if (Directory.Exists(filePath))
+        {
+            throw new ArgumentException("Backup target path points to an existing directory.", nameof(filePath));
+        }
+
+        var archiveJson = await _transferService.ExportEncryptedBackupAsync(passphrase, includeProxyPasswords, cancellationToken).ConfigureAwait(false);
+
+        // 在触碰目标文件之前先核验最终密文归档可被本机 Decrypt 无损解回并取得准确统计，绝不在超限或异常时覆盖已有备份。
+        var verified = BackupArchiveCrypto.Decrypt(archiveJson, passphrase);
+
+        var parentDir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrWhiteSpace(parentDir))
+        {
+            Directory.CreateDirectory(parentDir);
+        }
+
+        var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, archiveJson, cancellationToken).ConfigureAwait(false);
+            File.Move(tempPath, filePath, overwrite: true);
+        }
+        catch
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+
+            throw;
+        }
+
+        return (verified.Profiles.Count, verified.Proxies.Count);
+    }
+
+    /// <summary>
+    /// 从磁盘读取加密备份文件并原子导入至本机 SQLite；先校验文件大小上限防 OOM，提交成功后若刷新列表发生异常则保留已提交结果并返回告警，避免用户误判失败后重复导入。
+    /// </summary>
+    /// <param name="filePath">
+    /// 备份文件路径。
+    /// </param>
+    /// <param name="passphrase">
+    /// 解密口令。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 包含已提交统计与可选刷新告警的结果对象。
+    /// </returns>
+    public async Task<WorkspaceImportOutcome> ImportBackupFromFileAsync(
+        string filePath,
+        string passphrase,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        var fileInfo = new FileInfo(filePath);
+        if (!fileInfo.Exists)
+        {
+            throw new FileNotFoundException("Backup file was not found.", filePath);
+        }
+
+        if (fileInfo.Length > BackupArchiveCrypto.MaxArchiveBytes)
+        {
+            throw new FormatException($"Backup file exceeds maximum supported size ({BackupArchiveCrypto.MaxArchiveBytes} bytes).");
+        }
+
+        var archiveJson = await File.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
+        var result = await _transferService.ImportEncryptedBackupAsync(archiveJson, passphrase, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            var updatedProfiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+            var updatedProxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+            return new WorkspaceImportOutcome(result, updatedProfiles, updatedProxies);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            DesktopLog.RefreshListsFailed(_logger, ex);
+            return new WorkspaceImportOutcome(result, null, null, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 在按环境 ID 的互斥区内复核环境记录仍存在，随后读取最新设置并拉起指定浏览器环境（杜绝启动与删除竞态重建已删目录）。
+    /// </summary>
+    /// <param name="profile">
+    /// 目标环境元数据。
+    /// </param>
+    /// <param name="kernel">
+    /// 已定位的内核信息。
+    /// </param>
+    /// <param name="initialUrl">
+    /// 可选初始打开页面地址。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 启动结果对象。
+    /// </returns>
+    public async Task<ProfileLaunchResult> LaunchProfileAsync(
+        BrowserProfile profile,
+        KernelInfo kernel,
+        string? initialUrl = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        var gate = _operationGate.GetLock(profile.Id);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+            if (latest is null)
+            {
+                return new ProfileLaunchResult(false, null, "Profile no longer exists.");
+            }
+
+            var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+            latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+            if (latest is null)
+            {
+                return new ProfileLaunchResult(false, null, "Profile no longer exists.");
+            }
+
+            var options = new ProfileLaunchOptions(
+                InitialUrl: initialUrl,
+                EnableRemoteDebugging: settings.EnableRemoteDebugging);
+            return await _launcher.LaunchAsync(latest, kernel, settings, options, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 停止运行中的单个浏览器环境。
+    /// </summary>
+    /// <param name="profileId">
+    /// 环境唯一标识。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 确认停止返回 <see langword="true"/>，否则返回 <see langword="false"/>。
+    /// </returns>
+    public Task<bool> StopProfileAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+        _launcher.StopAsync(profileId, cancellationToken);
+
+    /// <summary>
+    /// 在客户端主窗口关闭时，限时优雅关闭全部受管浏览器窗口及本地代理中继。
+    /// </summary>
+    /// <returns>
+    /// 全部受管会话停止（或超时收尾）后的异步任务。
+    /// </returns>
+    public async Task ShutdownAllSessionsAsync()
+    {
+        using var cts = new CancellationTokenSource(ShutdownTimeout);
+        try
+        {
+            if (_automationApiHost is not null)
+            {
+                await _automationApiHost.StopAsync(cts.Token).ConfigureAwait(false);
+            }
+
+            await _launcher.StopAllAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            DesktopLog.ShutdownTimedOut(_logger);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            DesktopLog.ShutdownError(_logger, ex);
+        }
+    }
+}

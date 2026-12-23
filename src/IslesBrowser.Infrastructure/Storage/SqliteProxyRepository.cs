@@ -1,5 +1,6 @@
 using System.Globalization;
 using IslesBrowser.Core.Proxies;
+using IslesBrowser.Core.Transfer;
 using IslesBrowser.Infrastructure.Security;
 using Microsoft.Data.Sqlite;
 
@@ -102,14 +103,58 @@ public sealed class SqliteProxyRepository : IProxyRepository
     /// <inheritdoc />
     public async Task<ProxyServer> CreateAsync(ProxyDraft draft, CancellationToken cancellationToken = default)
     {
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await CreateCoreAsync(conn, null, _protector, draft, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM proxies WHERE id = $id;";
+        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+    }
+
+    /// <summary>
+    /// 在调用方提供的连接与可选事务上插入单条代理记录（供跨仓储原子导入复用）。
+    /// </summary>
+    /// <param name="conn">
+    /// 已打开的 SQLite 连接。
+    /// </param>
+    /// <param name="transaction">
+    /// 可选活动事务。
+    /// </param>
+    /// <param name="protector">
+    /// 本机密钥保护器。
+    /// </param>
+    /// <param name="draft">
+    /// 代理创建草稿。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 已持久化的代理信息。
+    /// </returns>
+    internal static async Task<ProxyServer> CreateCoreAsync(
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        ISecretProtector protector,
+        ProxyDraft draft,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(conn);
+        ArgumentNullException.ThrowIfNull(protector);
         ArgumentNullException.ThrowIfNull(draft);
         var clean = draft.NormalizeAndValidate();
         var now = DateTimeOffset.UtcNow;
         var id = Guid.NewGuid();
-        byte[]? protectedPassword = clean.Password is null ? null : _protector.Protect(clean.Password);
+        byte[]? protectedPassword = clean.Password is null ? null : protector.Protect(clean.Password);
 
-        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = """
             INSERT INTO proxies (id, name, protocol, host, port, username, password_protected, notes, created_at, updated_at)
             VALUES ($id, $name, $protocol, $host, $port, $username, $password_protected, $notes, $created_at, $updated_at);
@@ -139,14 +184,56 @@ public sealed class SqliteProxyRepository : IProxyRepository
             now);
     }
 
-    /// <inheritdoc />
-    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// 在调用方提供的只读事务快照中导出全部代理记录并按需在内存中解密密码。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="transaction">活动只读事务。</param>
+    /// <param name="protector">本机密钥保护器。</param>
+    /// <param name="includePasswords">是否解密并包含代理密码。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>按创建时间倒序的代理导出记录列表。</returns>
+    internal static async Task<List<ProxyTransferRecord>> ListAllForExportAsync(
+        SqliteConnection conn,
+        SqliteTransaction transaction,
+        ISecretProtector protector,
+        bool includePasswords,
+        CancellationToken cancellationToken)
     {
-        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(conn);
+        ArgumentNullException.ThrowIfNull(transaction);
+        ArgumentNullException.ThrowIfNull(protector);
+
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM proxies WHERE id = $id;";
-        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
-        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            SELECT id, name, protocol, host, port, username, password_protected, notes
+            FROM proxies
+            ORDER BY created_at DESC, name ASC;
+            """;
+
+        var result = new List<ProxyTransferRecord>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var id = Guid.Parse(reader.GetString(0));
+            var name = reader.GetString(1);
+            var protocol = (ProxyProtocol)reader.GetInt32(2);
+            var host = reader.GetString(3);
+            var port = reader.GetInt32(4);
+            var username = reader.IsDBNull(5) ? null : reader.GetString(5);
+            string? password = null;
+            if (includePasswords && !reader.IsDBNull(6))
+            {
+                var blob = (byte[])reader.GetValue(6);
+                password = protector.Unprotect(blob);
+            }
+
+            var notes = reader.IsDBNull(7) ? null : reader.GetString(7);
+            result.Add(new ProxyTransferRecord(id, name, protocol, host, port, username, password, notes));
+        }
+
+        return result;
     }
 
     /// <summary>

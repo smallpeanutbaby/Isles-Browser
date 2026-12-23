@@ -6,7 +6,8 @@ using Xunit;
 namespace IslesBrowser.Tests.Kernel;
 
 /// <summary>
-/// <see cref="LocalKernelLocator"/> 内核查找优先级、完整 PE 结构校验、Chromium 同级运行时校验与清单解析的单元测试。
+/// <see cref="LocalKernelLocator"/> 内核查找优先级、强类型来源枚举、<c>ISLES_KERNEL_PATH</c> 环境变量兜底、
+/// 完整 PE 结构校验、Chromium 同级运行时校验与清单解析的单元测试。
 /// </summary>
 public sealed class LocalKernelLocatorTests : IDisposable
 {
@@ -24,13 +25,36 @@ public sealed class LocalKernelLocatorTests : IDisposable
             Path.Combine(kernelDir, "kernel.json"),
             """{"version":"159.0.8154.59","codecProfile":"oss"}""");
 
-        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "empty-app"));
+        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "empty-app"), _ => null);
         var found = locator.Locate(kernelDir);
 
         Assert.NotNull(found);
         Assert.Equal(Path.GetFullPath(exe), found.ExecutablePath);
         Assert.False(string.IsNullOrWhiteSpace(found.Version));
         Assert.Equal(KernelCodecProfile.Oss, found.CodecProfile);
+        Assert.Equal(KernelSourceKind.Settings, found.Source);
+    }
+
+    /// <summary>
+    /// 验证在配置路径、程序目录与仓库目录均未命中时，能够通过环境变量 <c>ISLES_KERNEL_PATH</c> 兜底定位并标记对应来源。
+    /// </summary>
+    [Fact]
+    public void Locate_FallsBackToIslesKernelPathEnvironmentVariable()
+    {
+        var envKernelDir = Path.Combine(_tempDir, "env-kernel");
+        var exe = CreateValidKernelDirectory(envKernelDir);
+
+        var locator = new LocalKernelLocator(
+            Path.Combine(_tempDir, "empty-app"),
+            name => string.Equals(name, LocalKernelLocator.KernelPathEnvironmentVariable, StringComparison.Ordinal)
+                ? envKernelDir
+                : null);
+
+        var found = locator.Locate(null);
+
+        Assert.NotNull(found);
+        Assert.Equal(Path.GetFullPath(exe), found.ExecutablePath);
+        Assert.Equal(KernelSourceKind.EnvironmentVariable, found.Source);
     }
 
     /// <summary>
@@ -59,7 +83,7 @@ public sealed class LocalKernelLocatorTests : IDisposable
         var standalonePe = Path.Combine(_tempDir, "standalone.exe");
         File.Copy(desktopExe, standalonePe, overwrite: true);
 
-        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "empty-app"));
+        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "empty-app"), _ => null);
 
         Assert.Null(locator.Locate(readme));
         Assert.Null(locator.Locate(json));
@@ -79,7 +103,7 @@ public sealed class LocalKernelLocatorTests : IDisposable
         CreateValidKernelDirectory(kernelDir);
         File.WriteAllText(Path.Combine(kernelDir, "kernel.json"), "[1, 2, 3]");
 
-        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "empty-app"));
+        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "empty-app"), _ => null);
         var found = locator.Locate(kernelDir);
 
         Assert.NotNull(found);
@@ -87,12 +111,12 @@ public sealed class LocalKernelLocatorTests : IDisposable
     }
 
     /// <summary>
-    /// 验证候选目录均无内核时返回 <see langword="null"/>。
+    /// 验证候选目录与环境变量均无内核时返回 <see langword="null"/>。
     /// </summary>
     [Fact]
     public void Locate_ReturnsNullWhenNoKernelExists()
     {
-        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "missing-app"));
+        var locator = new LocalKernelLocator(Path.Combine(_tempDir, "missing-app"), _ => null);
         var found = locator.Locate(Path.Combine(_tempDir, "nonexistent"));
 
         Assert.Null(found);
@@ -112,12 +136,8 @@ public sealed class LocalKernelLocatorTests : IDisposable
     /// <summary>
     /// 在指定目录中使用真实有效的 Windows PE 可执行映像和 Chromium 必需同级文件构造测试内核目录。
     /// </summary>
-    /// <param name="directory">
-    /// 目标内核目录路径。
-    /// </param>
-    /// <returns>
-    /// 生成的 <c>chrome.exe</c> 路径。
-    /// </returns>
+    /// <param name="directory">目标内核目录路径。</param>
+    /// <returns>生成的 <c>chrome.exe</c> 路径。</returns>
     private static string CreateValidKernelDirectory(string directory)
     {
         Directory.CreateDirectory(directory);
@@ -135,9 +155,7 @@ public sealed class LocalKernelLocatorTests : IDisposable
     /// <summary>
     /// 生成仅含 DOS 头与 <c>PE\0\0</c> 签名、但缺少后续 COFF/Optional/Section 结构的 68 字节非法 PE 样本（应被 <c>PEReader</c> 拒绝）。
     /// </summary>
-    /// <returns>
-    /// 68 字节不完整 PE 头数组。
-    /// </returns>
+    /// <returns>68 字节不完整 PE 头数组。</returns>
     private static byte[] CreateHeaderOnlyInvalidPeBytes()
     {
         var bytes = new byte[68];
