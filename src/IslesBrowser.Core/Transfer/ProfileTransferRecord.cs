@@ -1,0 +1,26 @@
+namespace IslesBrowser.Core.Transfer;
+
+/// <summary>
+/// 用于口令加密备份包序列化与跨机迁移的浏览器环境记录模型。
+/// </summary>
+/// <param name="Id">
+/// 原始环境唯一标识。
+/// </param>
+/// <param name="Name">
+/// 环境显示名称。
+/// </param>
+/// <param name="GroupName">
+/// 可选分组名。
+/// </param>
+/// <param name="ProxyId">
+/// 可选绑定的原始代理标识（导入时会映射为新入库代理的新 ID）。
+/// </param>
+/// <param name="Notes">
+/// 可选备注信息。
+/// </param>
+public sealed record ProfileTransferRecord(
+    Guid Id,
+    string Name,
+    string? GroupName,
+    Guid? ProxyId,
+    string? Notes);

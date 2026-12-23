@@ -25,26 +25,46 @@ public sealed class Win32PipeProcessLauncherTests
         Assert.Contains($"{KernelSwitches.FingerprintHandle}=1024", cmd, StringComparison.Ordinal);
         Assert.Contains($"{KernelSwitches.OsCryptHandle}=2048", cmd, StringComparison.Ordinal);
         Assert.Contains("--proxy-server=socks5://127.0.0.1:18080", cmd, StringComparison.Ordinal);
+        Assert.Contains("--proxy-bypass-list=127.0.0.1;localhost", cmd, StringComparison.Ordinal);
         Assert.Contains("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1", cmd, StringComparison.Ordinal);
         Assert.DoesNotContain("schema_version", cmd, StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// 验证直连模式下不会注入 <c>--proxy-server</c> 或 <c>--host-resolver-rules</c>。
+    /// 验证直连模式下不会注入 <c>--proxy-server</c> 或 <c>--host-resolver-rules</c>，并可安全附加合法 HTTP/HTTPS 初始页面。
     /// </summary>
     [Fact]
-    public void BuildCommandLine_OmitsProxySwitchesInDirectMode()
+    public void BuildCommandLine_OmitsProxySwitchesInDirectModeAndValidatesInitialUrl()
     {
         var cmd = Win32PipeProcessLauncher.BuildCommandLine(
             @"D:\kernel\chrome.exe",
             @"D:\data\user-data",
             512,
             768,
-            null);
+            null,
+            "http://127.0.0.1:45123/checkup?lang=zh-CN");
 
         Assert.Contains($"{KernelSwitches.FingerprintHandle}=512", cmd, StringComparison.Ordinal);
         Assert.Contains($"{KernelSwitches.OsCryptHandle}=768", cmd, StringComparison.Ordinal);
         Assert.DoesNotContain("--proxy-server", cmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("--proxy-bypass-list", cmd, StringComparison.Ordinal);
         Assert.DoesNotContain("--host-resolver-rules", cmd, StringComparison.Ordinal);
+        Assert.EndsWith("http://127.0.0.1:45123/checkup?lang=zh-CN", cmd, StringComparison.Ordinal);
+
+        Assert.Throws<ArgumentException>(() => Win32PipeProcessLauncher.BuildCommandLine(
+            @"D:\kernel\chrome.exe",
+            @"D:\data\user-data",
+            512,
+            768,
+            null,
+            "--remote-debugging-port=9222"));
+
+        Assert.Throws<ArgumentException>(() => Win32PipeProcessLauncher.BuildCommandLine(
+            @"D:\kernel\chrome.exe",
+            @"D:\data\user-data",
+            512,
+            768,
+            null,
+            "file:///C:/Windows/win.ini"));
     }
 }

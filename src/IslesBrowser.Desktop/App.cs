@@ -7,6 +7,7 @@ using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
+using IslesBrowser.Core.Transfer;
 using IslesBrowser.Desktop.Views;
 using Microsoft.Extensions.DependencyInjection;
 using LocalAppPaths = IslesBrowser.Infrastructure.Storage.AppPaths;
@@ -65,6 +66,8 @@ public sealed class App : Application
             _services.GetRequiredService<ISettingsStore>(),
             _services.GetRequiredService<IKernelLocator>(),
             _services.GetRequiredService<IProfileLauncher>(),
+            _services.GetRequiredService<ICheckupServer>(),
+            _services.GetRequiredService<IWorkspaceTransferService>(),
             _services.GetRequiredService<LocalAppPaths>(),
             _preferDarkTheme,
             _initialLanguage);

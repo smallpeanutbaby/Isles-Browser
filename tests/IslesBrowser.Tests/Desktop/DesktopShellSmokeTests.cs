@@ -4,6 +4,7 @@ using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
+using IslesBrowser.Core.Transfer;
 using IslesBrowser.Desktop;
 using IslesBrowser.Desktop.Views;
 using IslesBrowser.Infrastructure.Storage;
@@ -40,6 +41,8 @@ public sealed class DesktopShellSmokeTests : IDisposable
             services.GetRequiredService<ISettingsStore>(),
             services.GetRequiredService<IKernelLocator>(),
             services.GetRequiredService<IProfileLauncher>(),
+            services.GetRequiredService<ICheckupServer>(),
+            services.GetRequiredService<IWorkspaceTransferService>(),
             services.GetRequiredService<AppPaths>(),
             initialDarkTheme: false,
             initialLanguage: "en-US");

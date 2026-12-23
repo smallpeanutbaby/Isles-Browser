@@ -1,0 +1,73 @@
+using System.Security.Cryptography;
+using IslesBrowser.Core.Proxies;
+using IslesBrowser.Core.Transfer;
+using Xunit;
+
+namespace IslesBrowser.Tests.Transfer;
+
+/// <summary>
+/// 验证 <see cref="BackupArchiveCrypto"/> 的 PBKDF2-SHA256 + AES-256-GCM 加解密往返、口令校验与防篡改完整性。
+/// </summary>
+public sealed class BackupArchiveCryptoTests
+{
+    /// <summary>
+    /// 验证加密后再解密可完整还原代理凭据与环境绑定关系，且密文文本不泄露任何敏感明文。
+    /// </summary>
+    [Fact]
+    public void EncryptThenDecrypt_RoundTripsPackageWithoutLeakingPlaintext()
+    {
+        var proxyId = Guid.NewGuid();
+        var profileId = Guid.NewGuid();
+        var original = new WorkspaceExportPackage(
+            WorkspaceExportPackage.CurrentSchemaVersion,
+            new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero),
+            [new ProxyTransferRecord(proxyId, "US-Res-01", ProxyProtocol.Socks5, "198.51.100.20", 1080, "alice", "MySuperSecretPwd!", "residential")],
+            [new ProfileTransferRecord(profileId, "Store-Alpha", "US", proxyId, "sensitive-note")]);
+
+        var archive = BackupArchiveCrypto.Encrypt(original, "CorrectHorseBattery99");
+
+        Assert.Contains(BackupArchiveCrypto.ArchiveFormat, archive, StringComparison.Ordinal);
+        Assert.DoesNotContain("MySuperSecretPwd!", archive, StringComparison.Ordinal);
+        Assert.DoesNotContain("Store-Alpha", archive, StringComparison.Ordinal);
+
+        var restored = BackupArchiveCrypto.Decrypt(archive, "CorrectHorseBattery99");
+
+        Assert.Equal(original.SchemaVersion, restored.SchemaVersion);
+        Assert.Single(restored.Proxies);
+        Assert.Single(restored.Profiles);
+        Assert.Equal("MySuperSecretPwd!", restored.Proxies[0].Password);
+        Assert.Equal(proxyId, restored.Profiles[0].ProxyId);
+    }
+
+    /// <summary>
+    /// 验证口令错误或密文被篡改时均会抛出 <see cref="CryptographicException"/>。
+    /// </summary>
+    [Fact]
+    public void Decrypt_ThrowsOnWrongPassphraseOrTamperedCiphertext()
+    {
+        var pkg = new WorkspaceExportPackage(WorkspaceExportPackage.CurrentSchemaVersion, DateTimeOffset.UtcNow, [], []);
+        var archive = BackupArchiveCrypto.Encrypt(pkg, "ValidPassphrase123");
+
+        Assert.Throws<CryptographicException>(() => BackupArchiveCrypto.Decrypt(archive, "WrongPassphrase123"));
+
+        // 篡改密文字段的首个字节以破坏 GCM 认证标签。
+        var node = System.Text.Json.Nodes.JsonNode.Parse(archive)!.AsObject();
+        var ctBytes = Convert.FromBase64String(node["ciphertext"]!.GetValue<string>());
+        ctBytes[0] ^= 0xFF;
+        node["ciphertext"] = Convert.ToBase64String(ctBytes);
+        var tampered = node.ToJsonString();
+
+        Assert.Throws<CryptographicException>(() => BackupArchiveCrypto.Decrypt(tampered, "ValidPassphrase123"));
+    }
+
+    /// <summary>
+    /// 验证过短口令与非法备份格式会被明确拒绝。
+    /// </summary>
+    [Fact]
+    public void EncryptAndDecrypt_RejectShortPassphraseAndInvalidFormat()
+    {
+        var pkg = new WorkspaceExportPackage(WorkspaceExportPackage.CurrentSchemaVersion, DateTimeOffset.UtcNow, [], []);
+        Assert.Throws<ArgumentException>(() => BackupArchiveCrypto.Encrypt(pkg, "12345"));
+        Assert.Throws<FormatException>(() => BackupArchiveCrypto.Decrypt("{\"format\":\"unknown\"}", "ValidPassphrase123"));
+    }
+}

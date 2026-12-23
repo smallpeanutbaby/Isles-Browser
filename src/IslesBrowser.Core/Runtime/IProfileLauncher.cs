@@ -45,6 +45,9 @@ public interface IProfileLauncher : IDisposable
     /// <param name="settings">
     /// 当前客户端全局设置（含出口 IP 查询地址）。
     /// </param>
+    /// <param name="initialUrl">
+    /// 可选初始打开的 HTTP/HTTPS 页面地址（例如本地回环离线指纹自检页）。
+    /// </param>
     /// <param name="cancellationToken">
     /// 取消令牌。
     /// </param>
@@ -55,6 +58,7 @@ public interface IProfileLauncher : IDisposable
         BrowserProfile profile,
         KernelInfo kernel,
         AppSettings settings,
+        string? initialUrl = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>

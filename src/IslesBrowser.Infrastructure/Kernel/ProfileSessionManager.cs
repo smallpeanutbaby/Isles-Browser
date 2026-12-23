@@ -67,6 +67,7 @@ public sealed class ProfileSessionManager : IProfileLauncher
         BrowserProfile profile,
         KernelInfo kernel,
         AppSettings settings,
+        string? initialUrl = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -122,7 +123,8 @@ public sealed class ProfileSessionManager : IProfileLauncher
                 userDataDir,
                 fingerprintJson,
                 osCryptKey,
-                relay?.Port);
+                relay?.Port,
+                initialUrl);
 
             // 5. 短暂观察早期退出（如配置被内核拒绝导致立即退出码 78）。
             try
@@ -186,7 +188,7 @@ public sealed class ProfileSessionManager : IProfileLauncher
             RaiseSessionsChanged();
             return new ProfileLaunchResult(true, info);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or PlatformNotSupportedException or System.Security.Cryptography.CryptographicException)
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception or PlatformNotSupportedException or System.Security.Cryptography.CryptographicException)
         {
             process?.Dispose();
             if (relay is not null)

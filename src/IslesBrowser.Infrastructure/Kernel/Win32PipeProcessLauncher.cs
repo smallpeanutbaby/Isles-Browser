@@ -34,7 +34,10 @@ public static partial class Win32PipeProcessLauncher
     /// 32 字节环境 Cookie 加密密钥。
     /// </param>
     /// <param name="localSocks5Port">
-    /// 可选本机 SOCKS5 中继端口；非空时注入 <c>--proxy-server</c> 与防 DNS 泄露的 <c>--host-resolver-rules</c>。
+    /// 可选本机 SOCKS5 中继端口；非空时注入 <c>--proxy-server</c>、回环放行 <c>--proxy-bypass-list</c> 与防 DNS 泄露的 <c>--host-resolver-rules</c>。
+    /// </param>
+    /// <param name="initialUrl">
+    /// 可选初始打开的 HTTP/HTTPS 页面地址（如本地离线指纹自检页）。
     /// </param>
     /// <returns>
     /// 已启动的 <see cref="Process"/> 对象（由调用方负责释放与生命周期管理）。
@@ -44,7 +47,8 @@ public static partial class Win32PipeProcessLauncher
         string userDataDirectory,
         string fingerprintJson,
         byte[] osCryptKey,
-        int? localSocks5Port)
+        int? localSocks5Port,
+        string? initialUrl = null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -99,7 +103,7 @@ public static partial class Win32PipeProcessLauncher
 
         var fpHandleValue = unchecked((uint)fpRead.DangerousGetHandle().ToInt64());
         var keyHandleValue = unchecked((uint)keyRead.DangerousGetHandle().ToInt64());
-        var commandLine = BuildCommandLine(executablePath, userDataDirectory, fpHandleValue, keyHandleValue, localSocks5Port);
+        var commandLine = BuildCommandLine(executablePath, userDataDirectory, fpHandleValue, keyHandleValue, localSocks5Port, initialUrl);
 
         var process = SpawnWithExplicitHandles(
             executablePath,
@@ -134,6 +138,9 @@ public static partial class Win32PipeProcessLauncher
     /// <param name="localSocks5Port">
     /// 可选本机 SOCKS5 中继端口。
     /// </param>
+    /// <param name="initialUrl">
+    /// 可选初始打开的 HTTP/HTTPS 页面地址（非合法 HTTP/HTTPS URL 时抛出 <see cref="ArgumentException"/> 以防止命令行开关注入）。
+    /// </param>
     /// <returns>
     /// 转义后的完整 Windows 命令行字符串。
     /// </returns>
@@ -142,7 +149,8 @@ public static partial class Win32PipeProcessLauncher
         string userDataDirectory,
         uint fpHandleValue,
         uint keyHandleValue,
-        int? localSocks5Port)
+        int? localSocks5Port,
+        string? initialUrl = null)
     {
         var args = new List<string>
         {
@@ -157,7 +165,20 @@ public static partial class Win32PipeProcessLauncher
         if (localSocks5Port.HasValue)
         {
             args.Add($"--proxy-server=socks5://127.0.0.1:{localSocks5Port.Value.ToString(CultureInfo.InvariantCulture)}");
+            args.Add(QuoteArg("--proxy-bypass-list=127.0.0.1;localhost"));
             args.Add(QuoteArg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(initialUrl))
+        {
+            var trimmedUrl = initialUrl.Trim();
+            if (!Uri.TryCreate(trimmedUrl, UriKind.Absolute, out var parsed) ||
+                (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps))
+            {
+                throw new ArgumentException("Initial URL must be an absolute HTTP or HTTPS URI.", nameof(initialUrl));
+            }
+
+            args.Add(QuoteArg(parsed.AbsoluteUri));
         }
 
         return string.Join(' ', args);

@@ -12,7 +12,7 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 [![UI](https://img.shields.io/badge/UI-AwAUI%20%2B%20AwA.Arc-18181B.svg)](https://github.com/AwAUI/AwAUI)
 [![Chromium](https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4.svg)](kernel/patches/CHROMIUM_VERSION)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](#quick-start)
-[![Tests](https://img.shields.io/badge/Tests-69%20Passing-16A34A.svg)](#engineering-standards--tests)
+[![Tests](https://img.shields.io/badge/Tests-76%20Passing-16A34A.svg)](#engineering-standards--tests)
 
 [简体中文](README.md) · **English**
 
@@ -60,6 +60,8 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 - **Anti-DNS-Leak Loopback SOCKS5 Relay**: [LocalSocks5Relay.cs](src/IslesBrowser.Infrastructure/Networking/LocalSocks5Relay.cs) spawns an ephemeral `127.0.0.1` RFC 1928 SOCKS5 relay per proxied profile alongside `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"`, forwarding upstream SOCKS5 (with optional RFC 1929 auth), HTTP CONNECT, and HTTPS CONNECT (`SslStream` + Basic auth) while rejecting UDP ASSOCIATE.
 - **Dual WebRTC Gate & Deep Consistency Patches**: Enforces `disable_non_proxied_udp` in both renderer (`isles-0014`) and network service (`P2P_SOCKET_UDP` blocked; TURN over TCP preserved), glyph-advance ClientRects noise (`isles-0018`, matching `canvas.measureText()`), WebGPU/WebGL vendor parity (`isles-0017`), full persona speech voice synthesis (`isles-0016`), and DirectWrite Typeface font filtering (`isles-0015`).
 - **Deterministic Persona Engine & Per-Profile DPAPI Keys**: [FingerprintPersonaGenerator.cs](src/IslesBrowser.Core/Fingerprints/FingerprintPersonaGenerator.cs) derives stable hardware/GPU/screen/noise seeds from `SHA-256(ProfileId)`, aligns timezone/locale/geolocation/voices with egress IP lookups via [EgressIpLookupService.cs](src/IslesBrowser.Infrastructure/Networking/EgressIpLookupService.cs), and keeps per-profile 32-byte `os_crypt` keys protected via DPAPI in [ProfileKeyStore.cs](src/IslesBrowser.Infrastructure/Security/ProfileKeyStore.cs).
+- **Built-In Offline Fingerprint Checkup Page**: [LocalCheckupServer.cs](src/IslesBrowser.Infrastructure/Networking/LocalCheckupServer.cs) serves a zero-external-request Secure Context checkup suite on `http://127.0.0.1:<port>/checkup` (bypassing proxies via `--proxy-bypass-list=127.0.0.1;localhost`) auditing Main Frame / Worker / Same-Origin Iframe parity, WebGL vs WebGPU vendor alignment, Canvas readback determinism, ClientRects vs `canvas.measureText()` parity, WebRTC LAN IP leaks, and automation signals.
+- **Batch Proxy Import & Encrypted Cross-Machine Backup**: Paste multi-line proxy lists with live validation and credential-redacted error previews ([BatchProxyParser.cs](src/IslesBrowser.Core/Transfer/BatchProxyParser.cs)), and export/restore `.islesbackup` archives protected with **PBKDF2-SHA256 (310,000 iterations) + AES-256-GCM** ([BackupArchiveCrypto.cs](src/IslesBrowser.Core/Transfer/BackupArchiveCrypto.cs)), automatically remapping proxy bindings and re-encrypting credentials with the target machine's DPAPI on import.
 - **Frameless Modern UI & Live Bilingual i18n**: Built on [AwAUI 0.3.8](https://github.com/AwAUI/AwAUI) + [AwA.Arc 0.3.4](https://github.com/AwAUI/AwA.Arc) with `ExtendClientArea` custom chrome, Light/Dark themes, and zero-restart **简体中文 / English** switching.
 
 ---
@@ -180,7 +182,7 @@ Ordered in [kernel/patches/series](kernel/patches/series):
 ## Engineering Standards & Tests
 
 - `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, `EnforceCodeStyleInBuild=true`, full StyleCop XML documentation, and one-type-per-file enforcement.
-- **69 automated xUnit v3 tests** covering persona generation & pre-flight validation, loopback SOCKS5 relay with authenticated HTTP CONNECT upstream & UDP rejection, egress IP parsing, Win32 pipe command-line hygiene, DPAPI key store, SQLite CRUD & foreign-key cascade, concurrent settings serialization, proxy URI/colon/IPv6 parsing, PE kernel locator, PowerShell sync/rollback scripts, bilingual i18n parity, and repository license/compliance checks.
+- **76 automated xUnit v3 tests** covering persona generation & pre-flight validation, offline checkup server & CSP routes, batch proxy parsing & PBKDF2+AES-256-GCM encrypted backup round-trips, loopback SOCKS5 relay with authenticated HTTP CONNECT upstream & UDP rejection, egress IP parsing, Win32 pipe command-line hygiene, DPAPI key store, SQLite CRUD & foreign-key cascade, concurrent settings serialization, proxy URI/colon/IPv6 parsing, PE kernel locator, PowerShell sync/rollback scripts, bilingual i18n parity, and repository license/compliance checks.
 
 ---
 
@@ -212,9 +214,9 @@ Ordered in [kernel/patches/series](kernel/patches/series):
 
 - [x] **Step 1**: Engineering scaffold, MIT/NOTICE/LGPL-FFmpeg compliance gates, 56 kernel patches + original icon, SQLite & DPAPI storage, frameless AwAUI + AwA.Arc shell with live bilingual i18n.
 - [x] **Step 2**: Deterministic fingerprint persona engine & pre-flight validator, per-profile DPAPI 32-byte `os_crypt` key store, anti-DNS-leak local SOCKS5 relay, egress IP lookup, Win32 anonymous-pipe launcher, and live session lifecycle controls.
-- [ ] **Step 3**: Built-in offline fingerprint checkup page (Main Frame / Worker / iframe / WebGL / WebGPU / fonts / WebRTC / Canvas) + password-encrypted batch profile/proxy import & export.
+- [x] **Step 3**: Built-in offline fingerprint checkup page (Main Frame / Worker / iframe / WebGL / WebGPU / fonts / WebRTC / Canvas) + batch proxy import & PBKDF2-SHA256 + AES-256-GCM encrypted `.islesbackup` workspace backup/restore.
 - [ ] **Step 4**: Optional local CDP automation API, fine-grained persona editor, and automated release packaging.
 
 ## Contributing
 
-Contributions, bug reports, and pull requests are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before submitting a PR.
+The `main` branch is protected and accepts changes exclusively via **Fork → Feature Branch → Pull Request** (requiring passing CI `build-and-test` and code owner review). Please read [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before opening a PR.

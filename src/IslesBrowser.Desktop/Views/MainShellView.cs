@@ -7,6 +7,7 @@ using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
+using IslesBrowser.Core.Transfer;
 using IslesBrowser.Desktop.Localization;
 using IslesBrowser.Infrastructure.Storage;
 using ArcAlert = AwA.Arc.Alert;
@@ -20,6 +21,7 @@ using ArcInput = AwA.Arc.Input;
 using ArcSelect = AwA.Arc.Select;
 using ArcSelectOption = AwA.Arc.SelectOption;
 using ArcStatusDot = AwA.Arc.StatusDot;
+using ArcTextarea = AwA.Arc.Textarea;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -277,6 +279,12 @@ public sealed class MainShellView : Component, IDisposable
             justify-content: space-between;
             gap: 16px;
         }
+        .isles-header-actions {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 8px;
+        }
         .isles-page-title-group {
             display: flex;
             flex-direction: column;
@@ -368,14 +376,14 @@ public sealed class MainShellView : Component, IDisposable
             align-items: center;
             justify-content: flex-end;
             gap: 8px;
-            width: 144px;
-            min-width: 144px;
+            width: 176px;
+            min-width: 176px;
         }
         .isles-col-actions-header {
             display: flex;
             justify-content: flex-end;
-            width: 144px;
-            min-width: 144px;
+            width: 176px;
+            min-width: 176px;
         }
         .isles-row-title-line {
             display: flex;
@@ -438,6 +446,21 @@ public sealed class MainShellView : Component, IDisposable
             font-size: 13px;
             color: var(--arc-text-muted, #71717a);
         }
+        .isles-icon-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 30px;
+            border-radius: 7px;
+            color: var(--arc-text-muted, #71717a);
+            background-color: transparent;
+            cursor: pointer;
+        }
+        .isles-icon-btn:hover {
+            background-color: var(--arc-surface-muted, #f4f4f5);
+            color: var(--arc-foreground, #111113);
+        }
         .isles-icon-danger {
             display: flex;
             align-items: center;
@@ -476,6 +499,34 @@ public sealed class MainShellView : Component, IDisposable
         .isles-form div[data-slot="arc-field-frame"]:focus-within,
         .isles-form button[data-slot="arc-select-trigger"]:focus-visible {
             border-color: var(--arc-foreground, #18181b);
+        }
+        .isles-form div[data-slot="arc-textarea-wrapper"] {
+            box-sizing: border-box;
+            width: 100%;
+            min-width: 0;
+        }
+        .isles-form div[data-slot="arc-textarea-wrapper"] textarea {
+            box-sizing: border-box;
+            width: 100%;
+            min-width: 0;
+            min-height: 140px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--arc-border, #d4d4d8);
+            background-color: var(--arc-surface, #ffffff);
+            color: var(--arc-foreground, #111113);
+            font-size: 12px;
+            line-height: 1.5;
+        }
+        .isles-form div[data-slot="arc-textarea-wrapper"] textarea:hover {
+            border-color: var(--arc-border-strong, #a1a1aa);
+        }
+        .isles-form div[data-slot="arc-textarea-wrapper"] textarea:focus {
+            border-color: var(--arc-foreground, #18181b);
+        }
+        .isles-batch-error-line {
+            font-size: 11px;
+            color: var(--arc-danger, #dc2626);
         }
         .isles-form-row {
             display: flex;
@@ -721,6 +772,8 @@ public sealed class MainShellView : Component, IDisposable
     private readonly ISettingsStore _settingsStore;
     private readonly IKernelLocator _kernelLocator;
     private readonly IProfileLauncher _launcher;
+    private readonly ICheckupServer _checkupServer;
+    private readonly IWorkspaceTransferService _transferService;
     private readonly AppPaths _paths;
 
     private readonly State<NavSection> _activeSection = new(NavSection.Profiles);
@@ -742,6 +795,19 @@ public sealed class MainShellView : Component, IDisposable
     private readonly State<string> _newProxyRaw = new(string.Empty);
     private readonly State<string> _newProxyName = new(string.Empty);
     private readonly State<string?> _proxyDialogError = new((string?)null);
+
+    private readonly State<bool> _showBatchProxyDialog = new(false);
+    private readonly State<string> _batchProxyRaw = new(string.Empty);
+    private readonly State<string?> _batchProxyError = new((string?)null);
+    private readonly State<bool> _batchProxyBusy = new(false);
+
+    private readonly State<bool> _showBackupDialog = new(false);
+    private readonly State<bool> _backupImportMode = new(false);
+    private readonly State<string> _backupFilePath = new(string.Empty);
+    private readonly State<string> _backupPassphrase = new(string.Empty);
+    private readonly State<bool> _backupIncludePasswords = new(true);
+    private readonly State<string?> _backupDialogError = new((string?)null);
+    private readonly State<bool> _backupBusy = new(false);
 
     private readonly State<string> _kernelPathInput = new(string.Empty);
     private readonly State<string> _ipLookupInput = new(AppSettings.DefaultIpLookupUrl);
@@ -771,6 +837,12 @@ public sealed class MainShellView : Component, IDisposable
     /// <param name="launcher">
     /// 浏览器环境运行时启动与会话管理器。
     /// </param>
+    /// <param name="checkupServer">
+    /// 本地回环离线指纹自检页服务。
+    /// </param>
+    /// <param name="transferService">
+    /// 批量代理导入与口令加密工作区备份恢复服务。
+    /// </param>
     /// <param name="paths">
     /// 本机数据路径解析器。
     /// </param>
@@ -786,6 +858,8 @@ public sealed class MainShellView : Component, IDisposable
         ISettingsStore settingsStore,
         IKernelLocator kernelLocator,
         IProfileLauncher launcher,
+        ICheckupServer checkupServer,
+        IWorkspaceTransferService transferService,
         AppPaths paths,
         bool initialDarkTheme = false,
         string? initialLanguage = null)
@@ -795,6 +869,8 @@ public sealed class MainShellView : Component, IDisposable
         _settingsStore = settingsStore ?? throw new ArgumentNullException(nameof(settingsStore));
         _kernelLocator = kernelLocator ?? throw new ArgumentNullException(nameof(kernelLocator));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
+        _checkupServer = checkupServer ?? throw new ArgumentNullException(nameof(checkupServer));
+        _transferService = transferService ?? throw new ArgumentNullException(nameof(transferService));
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
         _darkTheme = new State<bool>(initialDarkTheme);
         _languagePreference = new State<string>(AppLocalizer.NormalizePreference(initialLanguage));
@@ -891,6 +967,8 @@ public sealed class MainShellView : Component, IDisposable
 
         mainChildren.Add(BuildCreateProfileDialog(locale));
         mainChildren.Add(BuildCreateProxyDialog(locale));
+        mainChildren.Add(BuildBatchProxyDialog(locale));
+        mainChildren.Add(BuildBackupDialog(locale));
 
         return new Div
         {
@@ -1322,6 +1400,12 @@ public sealed class MainShellView : Component, IDisposable
                             Class = "isles-col-actions",
                             Children =
                             [
+                                new Div
+                                {
+                                    Class = "isles-icon-btn",
+                                    OnClick = evt => { _ = LaunchProfileCheckupAsync(p); },
+                                    Children = [new Icon(ArcIcons.ShieldCheck) { Size = "15px" }],
+                                },
                                 isRunning
                                     ? new ArcButton
                                     {
@@ -1390,20 +1474,45 @@ public sealed class MainShellView : Component, IDisposable
                                 new Text(Tf(locale, "profiles.subtitle", all.Count)) { Class = "isles-page-subtitle" },
                             ],
                         },
-                        new ArcButton
+                        new Div
                         {
-                            Variant = ButtonVariant.Primary,
-                            Size = ControlSize.Small,
-                            OnClick = _ => OpenCreateProfileDialog(),
+                            Class = "isles-header-actions",
                             Children =
                             [
-                                new Div
+                                new ArcButton
                                 {
-                                    Class = "isles-btn-content",
+                                    Variant = ButtonVariant.Secondary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => OpenBackupDialog(),
                                     Children =
                                     [
-                                        new Icon(ArcIcons.Plus) { Size = "15px" },
-                                        new Text(T(locale, "profiles.createBtn")),
+                                        new Div
+                                        {
+                                            Class = "isles-btn-content",
+                                            Children =
+                                            [
+                                                new Icon(ArcIcons.Archive) { Size = "14px" },
+                                                new Text(T(locale, "profiles.backupBtn")),
+                                            ],
+                                        },
+                                    ],
+                                },
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Primary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => OpenCreateProfileDialog(),
+                                    Children =
+                                    [
+                                        new Div
+                                        {
+                                            Class = "isles-btn-content",
+                                            Children =
+                                            [
+                                                new Icon(ArcIcons.Plus) { Size = "15px" },
+                                                new Text(T(locale, "profiles.createBtn")),
+                                            ],
+                                        },
                                     ],
                                 },
                             ],
@@ -1610,20 +1719,45 @@ public sealed class MainShellView : Component, IDisposable
                                 new Text(Tf(locale, "proxies.subtitle", all.Count)) { Class = "isles-page-subtitle" },
                             ],
                         },
-                        new ArcButton
+                        new Div
                         {
-                            Variant = ButtonVariant.Primary,
-                            Size = ControlSize.Small,
-                            OnClick = _ => OpenCreateProxyDialog(),
+                            Class = "isles-header-actions",
                             Children =
                             [
-                                new Div
+                                new ArcButton
                                 {
-                                    Class = "isles-btn-content",
+                                    Variant = ButtonVariant.Secondary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => OpenBatchProxyDialog(),
                                     Children =
                                     [
-                                        new Icon(ArcIcons.Plus) { Size = "15px" },
-                                        new Text(T(locale, "proxies.addBtn")),
+                                        new Div
+                                        {
+                                            Class = "isles-btn-content",
+                                            Children =
+                                            [
+                                                new Icon(ArcIcons.Upload) { Size = "14px" },
+                                                new Text(T(locale, "proxies.batchImportBtn")),
+                                            ],
+                                        },
+                                    ],
+                                },
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Primary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => OpenCreateProxyDialog(),
+                                    Children =
+                                    [
+                                        new Div
+                                        {
+                                            Class = "isles-btn-content",
+                                            Children =
+                                            [
+                                                new Icon(ArcIcons.Plus) { Size = "15px" },
+                                                new Text(T(locale, "proxies.addBtn")),
+                                            ],
+                                        },
                                     ],
                                 },
                             ],
@@ -2329,6 +2463,322 @@ public sealed class MainShellView : Component, IDisposable
     }
 
     /// <summary>
+    /// 构建“批量导入代理”模态对话框（支持多行代理实时统计与首条错误预览）。
+    /// </summary>
+    /// <param name="locale">
+    /// 当前生效的界面语言代码。
+    /// </param>
+    /// <returns>
+    /// 模态对话框节点。
+    /// </returns>
+    private ArcDialog BuildBatchProxyDialog(string locale)
+    {
+        var raw = _batchProxyRaw.Value;
+        var parsed = BatchProxyParser.ParseLines(raw);
+        var busy = _batchProxyBusy.Value;
+
+        var bodyChildren = new List<Node>();
+        var err = _batchProxyError.Value;
+        if (!string.IsNullOrWhiteSpace(err))
+        {
+            bodyChildren.Add(new Text(err) { Class = "isles-dialog-error" });
+        }
+
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-field",
+            Children =
+            [
+                new Text(T(locale, "dialog.batchProxy.inputLabel")) { Class = "isles-field-label" },
+                new ArcTextarea
+                {
+                    Rows = 7,
+                    Placeholder = T(locale, "dialog.batchProxy.inputPlaceholder"),
+                    Value = raw,
+                    ValueChanged = v => _batchProxyRaw.Value = v,
+                },
+            ],
+        });
+
+        if (parsed.ValidDrafts.Count > 0 || parsed.Errors.Count > 0)
+        {
+            var previewChildren = new List<Node>
+            {
+                new ArcStatusDot
+                {
+                    Tone = parsed.ValidDrafts.Count > 0 ? StatusDotTone.Success : StatusDotTone.Warning,
+                    Label = Tf(locale, "dialog.batchProxy.previewSummary", parsed.ValidDrafts.Count),
+                    ShowLabel = true,
+                },
+            };
+
+            if (parsed.Errors.Count > 0)
+            {
+                previewChildren.Add(new Text(Tf(locale, "dialog.batchProxy.previewErrors", parsed.Errors.Count)) { Class = "isles-inline-tag" });
+            }
+
+            bodyChildren.Add(new Div { Class = "isles-proxy-preview", Children = [.. previewChildren] });
+
+            if (parsed.Errors.Count > 0)
+            {
+                var first = parsed.Errors[0];
+                bodyChildren.Add(new Text(Tf(locale, "dialog.batchProxy.firstError", first.LineNumber, first.RawLine)) { Class = "isles-batch-error-line" });
+            }
+        }
+
+        return new ArcDialog
+        {
+            Open = _showBatchProxyDialog.Value,
+            OpenChanged = open => _showBatchProxyDialog.Value = open,
+            Modal = true,
+            Children =
+            [
+                new ArcDialogContent
+                {
+                    ShowCloseButton = false,
+                    Class = "isles-dialog-card p-0 gap-0 max-w-[500px] overflow-hidden",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "isles-dialog-head",
+                            Children =
+                            [
+                                new Div
+                                {
+                                    Class = "isles-dialog-head-text",
+                                    Children =
+                                    [
+                                        new ArcDialogTitle { Children = [new Text(T(locale, "dialog.batchProxy.title"))] },
+                                        new ArcDialogDescription { Children = [new Text(T(locale, "dialog.batchProxy.desc"))] },
+                                    ],
+                                },
+                                new Div
+                                {
+                                    Class = "isles-dialog-close-btn",
+                                    OnClick = _ => _showBatchProxyDialog.Value = false,
+                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
+                                },
+                            ],
+                        },
+                        new Div { Class = "isles-dialog-body isles-form", Children = [.. bodyChildren] },
+                        new Div
+                        {
+                            Class = "isles-dialog-foot",
+                            Children =
+                            [
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Secondary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => _showBatchProxyDialog.Value = false,
+                                    Children = [new Text(T(locale, "common.cancel"))],
+                                },
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Primary,
+                                    Size = ControlSize.Small,
+                                    Disabled = busy || parsed.ValidDrafts.Count == 0,
+                                    OnClick = evt => { _ = ImportBatchProxiesAsync(); },
+                                    Children = [new Text(T(locale, "dialog.batchProxy.submit"))],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+    }
+
+    /// <summary>
+    /// 构建“加密备份与恢复”模态对话框（支持导出口令加密 <c>.islesbackup</c> 归档或从备份包跨机恢复）。
+    /// </summary>
+    /// <param name="locale">
+    /// 当前生效的界面语言代码。
+    /// </param>
+    /// <returns>
+    /// 模态对话框节点。
+    /// </returns>
+    private ArcDialog BuildBackupDialog(string locale)
+    {
+        var importMode = _backupImportMode.Value;
+        var includePasswords = _backupIncludePasswords.Value;
+        var busy = _backupBusy.Value;
+
+        var bodyChildren = new List<Node>();
+        var err = _backupDialogError.Value;
+        if (!string.IsNullOrWhiteSpace(err))
+        {
+            bodyChildren.Add(new Text(err) { Class = "isles-dialog-error" });
+        }
+
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-segmented",
+            Children =
+            [
+                new Div
+                {
+                    Class = !importMode ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
+                    OnClick = _ =>
+                    {
+                        _backupImportMode.Value = false;
+                        _backupDialogError.Value = null;
+                    },
+                    Children =
+                    [
+                        new Icon(ArcIcons.Download) { Size = "13px" },
+                        new Text(T(locale, "dialog.backup.tabExport")),
+                    ],
+                },
+                new Div
+                {
+                    Class = importMode ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
+                    OnClick = _ =>
+                    {
+                        _backupImportMode.Value = true;
+                        _backupDialogError.Value = null;
+                    },
+                    Children =
+                    [
+                        new Icon(ArcIcons.Upload) { Size = "13px" },
+                        new Text(T(locale, "dialog.backup.tabImport")),
+                    ],
+                },
+            ],
+        });
+
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-field",
+            Children =
+            [
+                new Text(T(locale, importMode ? "dialog.backup.pathLabelImport" : "dialog.backup.pathLabelExport")) { Class = "isles-field-label" },
+                new ArcInput
+                {
+                    Size = ControlSize.Medium,
+                    Placeholder = T(locale, "dialog.backup.pathPlaceholder"),
+                    Value = _backupFilePath.Value,
+                    ValueChanged = v => _backupFilePath.Value = v,
+                },
+            ],
+        });
+
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-field",
+            Children =
+            [
+                new Text(T(locale, "dialog.backup.passphraseLabel")) { Class = "isles-field-label" },
+                new ArcInput
+                {
+                    Size = ControlSize.Medium,
+                    InputType = "password",
+                    Placeholder = T(locale, "dialog.backup.passphrasePlaceholder"),
+                    Value = _backupPassphrase.Value,
+                    ValueChanged = v => _backupPassphrase.Value = v,
+                },
+            ],
+        });
+
+        if (!importMode)
+        {
+            bodyChildren.Add(new Div
+            {
+                Class = "isles-field",
+                Children =
+                [
+                    new Text(T(locale, "dialog.backup.includeSecretsLabel")) { Class = "isles-field-label" },
+                    new Div
+                    {
+                        Class = "isles-segmented",
+                        Children =
+                        [
+                            new Div
+                            {
+                                Class = includePasswords ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
+                                OnClick = _ => _backupIncludePasswords.Value = true,
+                                Children = [new Text(T(locale, "dialog.backup.includeSecretsOn"))],
+                            },
+                            new Div
+                            {
+                                Class = !includePasswords ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
+                                OnClick = _ => _backupIncludePasswords.Value = false,
+                                Children = [new Text(T(locale, "dialog.backup.includeSecretsOff"))],
+                            },
+                        ],
+                    },
+                ],
+            });
+        }
+
+        bodyChildren.Add(new Text(T(locale, importMode ? "dialog.backup.hintImport" : "dialog.backup.hintExport")) { Class = "isles-field-hint" });
+
+        return new ArcDialog
+        {
+            Open = _showBackupDialog.Value,
+            OpenChanged = open => _showBackupDialog.Value = open,
+            Modal = true,
+            Children =
+            [
+                new ArcDialogContent
+                {
+                    ShowCloseButton = false,
+                    Class = "isles-dialog-card p-0 gap-0 max-w-[500px] overflow-hidden",
+                    Children =
+                    [
+                        new Div
+                        {
+                            Class = "isles-dialog-head",
+                            Children =
+                            [
+                                new Div
+                                {
+                                    Class = "isles-dialog-head-text",
+                                    Children =
+                                    [
+                                        new ArcDialogTitle { Children = [new Text(T(locale, "dialog.backup.title"))] },
+                                        new ArcDialogDescription { Children = [new Text(T(locale, "dialog.backup.desc"))] },
+                                    ],
+                                },
+                                new Div
+                                {
+                                    Class = "isles-dialog-close-btn",
+                                    OnClick = _ => _showBackupDialog.Value = false,
+                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
+                                },
+                            ],
+                        },
+                        new Div { Class = "isles-dialog-body isles-form", Children = [.. bodyChildren] },
+                        new Div
+                        {
+                            Class = "isles-dialog-foot",
+                            Children =
+                            [
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Secondary,
+                                    Size = ControlSize.Small,
+                                    OnClick = _ => _showBackupDialog.Value = false,
+                                    Children = [new Text(T(locale, "common.cancel"))],
+                                },
+                                new ArcButton
+                                {
+                                    Variant = ButtonVariant.Primary,
+                                    Size = ControlSize.Small,
+                                    Disabled = busy,
+                                    OnClick = evt => { _ = ExecuteBackupActionAsync(); },
+                                    Children = [new Text(T(locale, importMode ? "dialog.backup.submitImport" : "dialog.backup.submitExport"))],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        };
+    }
+
+    /// <summary>
     /// 重置创建环境表单并打开模态对话框。
     /// </summary>
     private void OpenCreateProfileDialog()
@@ -2355,6 +2805,42 @@ public sealed class MainShellView : Component, IDisposable
             _newProxyName.Value = string.Empty;
             _proxyDialogError.Value = null;
             _showCreateProxyDialog.Value = true;
+        });
+    }
+
+    /// <summary>
+    /// 重置批量代理导入表单并打开模态对话框。
+    /// </summary>
+    private void OpenBatchProxyDialog()
+    {
+        Reactive.Batch(() =>
+        {
+            _batchProxyRaw.Value = string.Empty;
+            _batchProxyError.Value = null;
+            _batchProxyBusy.Value = false;
+            _showBatchProxyDialog.Value = true;
+        });
+    }
+
+    /// <summary>
+    /// 初始化默认备份路径并打开加密备份/恢复模态对话框。
+    /// </summary>
+    private void OpenBackupDialog()
+    {
+        var defaultPath = Path.Combine(
+            _paths.DataDirectory,
+            "backups",
+            $"isles-backup-{DateTime.Now.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture)}.islesbackup");
+
+        Reactive.Batch(() =>
+        {
+            _backupImportMode.Value = false;
+            _backupFilePath.Value = defaultPath;
+            _backupPassphrase.Value = string.Empty;
+            _backupIncludePasswords.Value = true;
+            _backupDialogError.Value = null;
+            _backupBusy.Value = false;
+            _showBackupDialog.Value = true;
         });
     }
 
@@ -2790,15 +3276,226 @@ public sealed class MainShellView : Component, IDisposable
     }
 
     /// <summary>
+    /// 批量解析并导入多行代理至本地 SQLite 代理池。
+    /// </summary>
+    /// <returns>
+    /// 批量导入并刷新完成后的异步任务。
+    /// </returns>
+    private async Task ImportBatchProxiesAsync()
+    {
+        var ct = _lifecycleCts?.Token ?? CancellationToken.None;
+        var raw = _batchProxyRaw.Peek();
+        var preview = BatchProxyParser.ParseLines(raw);
+        if (preview.ValidDrafts.Count == 0)
+        {
+            _batchProxyError.Value = T(ActiveLocale, "dialog.batchProxy.errEmpty");
+            return;
+        }
+
+        _batchProxyBusy.Value = true;
+        _batchProxyError.Value = null;
+        try
+        {
+            var outcome = await _transferService.ImportProxiesFromTextAsync(raw, ct).ConfigureAwait(false);
+            var updatedProxies = await _proxies.ListAsync(ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                var locale = ActiveLocale;
+                Reactive.Batch(() =>
+                {
+                    _batchProxyBusy.Value = false;
+                    _showBatchProxyDialog.Value = false;
+                    _batchProxyError.Value = null;
+                    _proxyItems.Value = updatedProxies;
+                    _statusTone.Value = outcome.Errors.Count == 0 ? AlertTone.Success : AlertTone.Warning;
+                    _statusMessage.Value = outcome.Errors.Count == 0
+                        ? Tf(locale, "proxies.batchImported", outcome.ImportedCount)
+                        : Tf(locale, "proxies.batchImportedPartial", outcome.ImportedCount, outcome.Errors.Count);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or PlatformNotSupportedException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _batchProxyBusy.Value = false;
+                    _batchProxyError.Value = ex.Message;
+                }
+            });
+        }
+    }
+
+    /// <summary>
+    /// 执行工作区加密导出或从 <c>.islesbackup</c> 密文包解密恢复。
+    /// </summary>
+    /// <returns>
+    /// 导出或导入完成后的异步任务。
+    /// </returns>
+    private async Task ExecuteBackupActionAsync()
+    {
+        var ct = _lifecycleCts?.Token ?? CancellationToken.None;
+        var locale = ActiveLocale;
+        var importMode = _backupImportMode.Peek();
+        var filePath = _backupFilePath.Peek().Trim();
+        var passphrase = _backupPassphrase.Peek();
+
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            _backupDialogError.Value = T(locale, "dialog.backup.errPathRequired");
+            return;
+        }
+
+        if (string.IsNullOrEmpty(passphrase) || (!importMode && passphrase.Length < BackupArchiveCrypto.MinimumPassphraseLength))
+        {
+            _backupDialogError.Value = T(locale, "dialog.backup.errPassphraseShort");
+            return;
+        }
+
+        _backupBusy.Value = true;
+        _backupDialogError.Value = null;
+        try
+        {
+            if (!importMode)
+            {
+                var includePasswords = _backupIncludePasswords.Peek();
+                var archiveJson = await _transferService.ExportEncryptedBackupAsync(passphrase, includePasswords, ct).ConfigureAwait(false);
+                var parentDir = Path.GetDirectoryName(filePath);
+                if (!string.IsNullOrWhiteSpace(parentDir))
+                {
+                    Directory.CreateDirectory(parentDir);
+                }
+
+                await File.WriteAllTextAsync(filePath, archiveJson, ct).ConfigureAwait(false);
+                var profileCount = _profileItems.Peek().Count;
+                var proxyCount = _proxyItems.Peek().Count;
+                RunOnUi(() =>
+                {
+                    if (ct.IsCancellationRequested || !IsMounted)
+                    {
+                        return;
+                    }
+
+                    Reactive.Batch(() =>
+                    {
+                        _backupBusy.Value = false;
+                        _backupPassphrase.Value = string.Empty;
+                        _showBackupDialog.Value = false;
+                        _statusTone.Value = AlertTone.Success;
+                        _statusMessage.Value = Tf(ActiveLocale, "backup.exported", profileCount, proxyCount, filePath);
+                    });
+                });
+            }
+            else
+            {
+                if (!File.Exists(filePath))
+                {
+                    RunOnUi(() =>
+                    {
+                        if (IsMounted)
+                        {
+                            _backupBusy.Value = false;
+                            _backupDialogError.Value = T(ActiveLocale, "dialog.backup.errFileNotFound");
+                        }
+                    });
+                    return;
+                }
+
+                var archiveJson = await File.ReadAllTextAsync(filePath, ct).ConfigureAwait(false);
+                var result = await _transferService.ImportEncryptedBackupAsync(archiveJson, passphrase, ct).ConfigureAwait(false);
+                var updatedProfiles = await _profiles.ListAsync(ct).ConfigureAwait(false);
+                var updatedProxies = await _proxies.ListAsync(ct).ConfigureAwait(false);
+                RunOnUi(() =>
+                {
+                    if (ct.IsCancellationRequested || !IsMounted)
+                    {
+                        return;
+                    }
+
+                    Reactive.Batch(() =>
+                    {
+                        _backupBusy.Value = false;
+                        _backupPassphrase.Value = string.Empty;
+                        _showBackupDialog.Value = false;
+                        _profileItems.Value = updatedProfiles;
+                        _proxyItems.Value = updatedProxies;
+                        _statusTone.Value = AlertTone.Success;
+                        _statusMessage.Value = Tf(ActiveLocale, "backup.imported", result.ImportedProfiles, result.ImportedProxies);
+                    });
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException)
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _backupBusy.Value = false;
+                    _backupDialogError.Value = T(ActiveLocale, "dialog.backup.errDecryptFailed");
+                }
+            });
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException or PlatformNotSupportedException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _backupBusy.Value = false;
+                    _backupDialogError.Value = ex.Message;
+                }
+            });
+        }
+    }
+
+    /// <summary>
+    /// 启动指定环境并直接打开本机离线指纹自检页（若环境已在运行则提示可直接粘贴打开的自检地址）。
+    /// </summary>
+    /// <param name="profile">
+    /// 待自检的浏览器环境元数据。
+    /// </param>
+    /// <returns>
+    /// 自检启动流程完成后的异步任务。
+    /// </returns>
+    private async Task LaunchProfileCheckupAsync(BrowserProfile profile)
+    {
+        var locale = ActiveLocale;
+        var checkupUrl = _checkupServer.GetCheckupUrl(locale, profile.Name, _darkTheme.Peek());
+        if (_launcher.IsRunning(profile.Id))
+        {
+            Notify(AlertTone.Info, Tf(locale, "profiles.checkupAlreadyRunning", profile.Name, checkupUrl));
+            return;
+        }
+
+        await LaunchProfileAsync(profile, checkupUrl).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// 启动指定隔离浏览器环境（自动拉起本地代理中继、生成合规人格并通过匿名管道启动内核）。
     /// </summary>
     /// <param name="profile">
     /// 待启动的环境元数据。
     /// </param>
+    /// <param name="initialUrl">
+    /// 可选启动后立即打开的初始页面地址（例如本地回环离线指纹自检页）。
+    /// </param>
     /// <returns>
     /// 启动流程完成后的异步任务。
     /// </returns>
-    private async Task LaunchProfileAsync(BrowserProfile profile)
+    private async Task LaunchProfileAsync(BrowserProfile profile, string? initialUrl = null)
     {
         var kernel = _kernelInfo.Peek();
         if (kernel is null)
@@ -2812,11 +3509,14 @@ public sealed class MainShellView : Component, IDisposable
         try
         {
             var settings = await _settingsStore.LoadAsync(ct).ConfigureAwait(false);
-            var result = await _launcher.LaunchAsync(profile, kernel, settings, ct).ConfigureAwait(false);
+            var result = await _launcher.LaunchAsync(profile, kernel, settings, initialUrl, ct).ConfigureAwait(false);
             var locale = ActiveLocale;
             if (result.Succeeded && result.Session is not null)
             {
-                Notify(AlertTone.Success, Tf(locale, "profiles.launched", profile.Name, result.Session.ProcessId, result.Session.Timezone));
+                var successMsg = string.IsNullOrWhiteSpace(initialUrl)
+                    ? Tf(locale, "profiles.launched", profile.Name, result.Session.ProcessId, result.Session.Timezone)
+                    : Tf(locale, "profiles.checkupLaunched", profile.Name, result.Session.ProcessId);
+                Notify(AlertTone.Success, successMsg);
             }
             else if (result.ExitCode == KernelSwitches.ConfigRejectedExitCode)
             {

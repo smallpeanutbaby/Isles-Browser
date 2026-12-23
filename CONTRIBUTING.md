@@ -2,6 +2,19 @@
 
 Thank you for your interest in contributing to Isles Browser!
 
+## Fork & Pull Request Workflow
+
+The `main` branch is protected and does not accept direct pushes. All changes must be contributed via **Fork + Pull Request**:
+
+1. **Fork** `smallpeanutbaby/Isles-Browser` to your own GitHub account.
+2. **Clone** your fork and create a descriptive feature branch (e.g. `feat/offline-checkup` or `fix/proxy-parser`):
+   ```powershell
+   git checkout -b feat/your-change
+   ```
+3. **Implement & verify** your changes locally using the pre-PR checks below.
+4. **Push** the branch to your fork and open a **Pull Request** targeting `smallpeanutbaby/Isles-Browser:main`.
+5. Wait for the required GitHub Actions check (`build-and-test`) to pass and for code owner review (`@smallpeanutbaby`) before merging.
+
 ## Prerequisites
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (pinned via `global.json`)

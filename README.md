@@ -12,7 +12,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 [![UI](https://img.shields.io/badge/UI-AwAUI%20%2B%20AwA.Arc-18181B.svg)](https://github.com/AwAUI/AwAUI)
 [![Chromium](https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4.svg)](kernel/patches/CHROMIUM_VERSION)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](#快速开始)
-[![Tests](https://img.shields.io/badge/Tests-69%20Passing-16A34A.svg)](#工程规范与测试覆盖)
+[![Tests](https://img.shields.io/badge/Tests-76%20Passing-16A34A.svg)](#工程规范与测试覆盖)
 
 **简体中文** · [English](README.en.md)
 
@@ -92,7 +92,17 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 - 启动前由 [EgressIpLookupService.cs](src/IslesBrowser.Infrastructure/Networking/EgressIpLookupService.cs) 通过本地 SOCKS5 中继自动探测出口 IP、国家码、IANA 时区与经纬度（超时 5 秒，离线自动优雅回退不阻断启动），自动对齐时区、语言、经纬度、语音列表与字体隐藏规则。
 - [ProfileKeyStore.cs](src/IslesBrowser.Infrastructure/Security/ProfileKeyStore.cs) 为每个环境生成并持久化独立 32 字节加密密钥，使 Chromium 的 `f10` 加密 Cookie 随环境独立保存、跨重启无损读取。
 
-### 6. 极简无边框桌面端 & 中英双语实时切换
+### 6. 内置离线指纹自检页、批量代理导入与口令加密备份
+- **离线指纹自检页（[LocalCheckupServer.cs](src/IslesBrowser.Infrastructure/Networking/LocalCheckupServer.cs)）**：点击环境行上的盾牌图标即可通过本机回环 `http://127.0.0.1:<随机端口>/checkup` 启动隔离环境并自动打开安全上下文（Secure Context）离线自检页（`--proxy-bypass-list=127.0.0.1;localhost` 保证代理模式下也能零外网秒开），一次性核验：
+  - **Main Frame / Dedicated Worker / Same-Origin Iframe 一致性矩阵**（UA、Platform、Languages、CPU/Memory、Timezone、Locale、WebGL Vendor/Renderer）
+  - **WebGL 与 WebGPU 适配器厂商对齐**（验证 `isles-0017`）
+  - **Canvas 2D 读回确定性**（`getImageData` 与 `toDataURL` 双轮哈希对比）
+  - **ClientRects 与 `canvas.measureText()` 字形宽度对齐**（验证 `isles-0018`）
+  - **WebRTC 本地候选与私网 IPv4 泄露扫描**、自动化痕迹（`webdriver` / `cdc_`）、Client Hints、语音与字体状态，支持一键复制 JSON 诊断报告。
+- **批量代理导入（[BatchProxyParser.cs](src/IslesBrowser.Core/Transfer/BatchProxyParser.cs)）**：在「代理池 → 批量导入」中一次粘贴多行代理（自动跳过空行与 `#` 注释，实时显示有效数与脱敏错误行），一键批量经 DPAPI 加密入库。
+- **跨机口令加密备份与恢复（[BackupArchiveCrypto.cs](src/IslesBrowser.Core/Transfer/BackupArchiveCrypto.cs)）**：在「环境管理 → 备份 / 恢复」中将全部环境与代理配置使用 **PBKDF2-SHA256（310,000 次迭代）+ AES-256-GCM** 口令加密导出为 `.islesbackup` 归档（可选是否包含代理密码），在目标设备解密导入时自动重建代理绑定外键并交由目标机 Windows DPAPI 重新加密。
+
+### 7. 极简无边框桌面端 & 中英双语实时切换
 - 基于 [AwAUI 0.3.8](https://github.com/AwAUI/AwAUI) 与 [AwA.Arc 0.3.4](https://github.com/AwAUI/AwA.Arc) 打造，`WindowDecorations.ExtendClientArea` 彻底去除厚重原生白边标题栏，支持 Windows 11 原生圆角、边缘缩放、拖拽贴靠与最大化分屏布局。
 - 支持浅色 / 深色主题实时切换，并内置 **简体中文 (`zh-CN`) / English (`en-US`)** 双语词条与「跟随系统」模式，修改后零重启即时生效并原子落盘。
 
@@ -184,7 +194,7 @@ cd Isles-Browser
 # 2. Release 全量编译（强制 0 警告、开启 StyleCop 文档与代码分析器）
 dotnet build IslesBrowser.sln --configuration Release
 
-# 3. 运行全部 69 项单元、集成与开源合规守卫测试
+# 3. 运行全部 76 项单元、集成与开源合规守卫测试
 dotnet test IslesBrowser.sln --configuration Release --no-build
 
 # 4. 校验内核补丁配置键规则一致性（预期输出: OK: consistent）
@@ -395,8 +405,9 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 
 - `TreatWarningsAsErrors = true` + `AnalysisLevel = latest-recommended` + `EnforceCodeStyleInBuild = true`
 - `StyleCop.Analyzers` 全量中文 XML 文档注释检查与单文件单类型约束（`SA1402` / `SA1649`）
-- **69 项自动化测试**（`tests/IslesBrowser.Tests/`）覆盖全部关键路径：
+- **76 项自动化测试**（`tests/IslesBrowser.Tests/`）覆盖全部关键路径：
   - **指纹人格与校验**（`FingerprintPersonaGeneratorTests`）：确定性种子、出口地理对齐、非法策略/IPv6/WebGPU 冲突拦截
+  - **离线自检服务与批量迁移**（`LocalCheckupServerTests`、`BatchProxyParserTests`、`BackupArchiveCryptoTests`、`WorkspaceTransferServiceTests`）：回环 CSP 路由、多行解析与凭据脱敏、PBKDF2+AES-GCM 防篡改加解密、跨机恢复外键重映射与新机 DPAPI 重加密
   - **本地 SOCKS5 中继**（`LocalSocks5RelayTests`）：域名 CONNECT 经带 Basic 认证上游 HTTP 代理端到端回环转发、UDP ASSOCIATE 拒绝校验
   - **出口地理探测**（`EgressIpLookupTests`）：多格式 JSON 解析与失败/IPv6 回退
   - **匿名管道命令行**（`Win32PipeProcessLauncherTests`）：句柄开关、防 DNS 泄露规则与零敏感信息验证
@@ -443,9 +454,9 @@ Widevine CDM（`widevinecdm.dll`）属于 Google 专有闭源二进制，未经�
 </details>
 
 <details>
-<summary><b>4. 迁移到另一台电脑时，加密后的代理密码和环境 Cookie 怎么办？</b></summary>
+<summary><b>4. 迁移到另一台电脑时，加密后的代理密码和环境配置怎么办？</b></summary>
 
-由于本地代理密码与每环境 32 字节 `os_crypt` 密钥均通过 Windows DPAPI（`CurrentUser` 作用域）绑定当前系统用户加密，直接复制文件到新机器或新 Windows 账户后无法解密旧密文，这是防止数据被盗读的安全设计。跨机迁移需在新机器重新录入代理密码（后续路线图第 3 步将提供受口令保护的导出/导入能力）。
+由于本地代理密码与每环境 32 字节 `os_crypt` 密钥均通过 Windows DPAPI（`CurrentUser` 作用域）绑定当前系统用户加密，直接复制数据库文件到新机器或新 Windows 账户后无法解密旧密文，这是防止数据被盗读的安全设计。跨机迁移请使用「环境管理 → 备份 / 恢复」导出基于 PBKDF2-SHA256 + AES-256-GCM 口令加密的 `.islesbackup` 归档，在目标电脑解密恢复后会自动重映射代理绑定并使用目标机 DPAPI 重新加密。
 </details>
 
 ---
@@ -454,12 +465,12 @@ Widevine CDM（`widevinecdm.dll`）属于 Google 专有闭源二进制，未经�
 
 - [x] **第 1 步**：完整工程化骨架、MIT / NOTICE / LGPL-FFmpeg 合规门禁、独立品牌与原创图标内核补丁、SQLite 与 DPAPI 持久化、无边框 AwAUI + AwA.Arc 桌面端与中英双语实时切换。
 - [x] **第 2 步**：确定性指纹人格引擎与镜像预检、每环境独立 32 字节 `os_crypt` 密钥库、本地防 DNS 泄露 SOCKS5 中继、出口 IP 自动探测、Win32 匿名管道内核启动器与实时会话管理。
-- [ ] **第 3 步**：内置离线指纹自检页（Main Frame / Worker / iframe / WebGL / WebGPU / 字体 / WebRTC / Canvas）与环境/代理批量导入导出（含口令加密备份包）。
+- [x] **第 3 步**：内置离线指纹自检页（Main Frame / Worker / iframe / WebGL / WebGPU / 字体 / WebRTC / Canvas）与环境/代理批量导入导出（含 PBKDF2-SHA256 + AES-256-GCM 口令加密备份包）。
 - [ ] **第 4 步**：可选本地 CDP 自动化接口、自定义指纹微调面板与自动化 Release 打包流程。
 
 ---
 
 ## 参与贡献与致谢
 
-- 欢迎提交 Issue、Bug 报告与 Pull Request！提交前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
+- 本仓库 `main` 分支已启用分支保护，**所有贡献均通过 Fork → 功能分支 → Pull Request → CI 校验与 Code Owner 审查后合并**。提交前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
 - 致谢 [Chromium](https://www.chromium.org/)、[AwAUI & AwA.Arc](https://github.com/AwAUI/AwAUI)、[Fury `core/patches/` (BSD-3-Clause)](https://github.com/furyteamtop/fury-antidetect-browser) 与 [Lucide Icons](https://lucide.dev/) 等优秀开源项目。
