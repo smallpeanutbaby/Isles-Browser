@@ -507,17 +507,21 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 ├── .isles-master.key / .isles-master.salt # 仅 Linux/macOS 生成：POSIX AES-256-GCM 密钥文件（0600 权限）或 ISLES_MASTER_PASSPHRASE 盐值
 ├── logs\
 │   └── isles-yyyyMMdd.log                # 零依赖本地按日滚动诊断日志（保留近 7 天，替换 CR/LF 防注入，不记录代理密码、Bearer Token 或浏览目标域名；运维日志可能记录配置的代理端点与环境 ID）
+├── artifacts\
+│   └── <run-id>\receipt.json / batch-report.json # 自动化运行器与批量运行回执产物（供桌面端「自动化任务中心」扫描展示历史与一键重跑）
 ├── locks\
 │   ├── automation-api.lock               # 本地自动化 API 守护进程实例协调锁
+│   ├── master-secret.lock                # 仅 Linux/macOS 生成：POSIX 主密钥/盐值首次初始化跨进程独占锁
 │   └── <profile-guid>.lock               # 跨进程独占环境租约锁（支持 Windows Toolhelp32、Linux /proc 与 macOS ps -ww 孤儿探测与安全恢复）
 └── profiles\
     └── <profile-guid>\
-        ├── .isles-oscrypt.dpapi          # 该环境专属 32 字节 os_crypt 密钥（Windows DPAPI CurrentUser / POSIX AES-256-GCM 保护，无覆盖原子落盘）
+        ├── .isles-oscrypt.dpapi          # 该环境专属 32 字节 os_crypt 密钥（Windows DPAPI CurrentUser / POSIX AES-256-GCM 保护，严格 0600 权限原子落盘）
+        ├── .isles-oscrypt.lock           # 环境密钥首次初始化跨进程独占锁（防止多实例/跨进程 POSIX rename 并发覆盖）
         └── user-data\                    # 该环境完全隔离的 Chromium 用户资料、缓存、扩展、无损预置书签与加密 Cookie
 ```
 
 > [!IMPORTANT]
-> **永久删除与窗口关闭语义**：删除已停止环境前会弹出二次确认框，确认后同步删除 SQLite 记录与磁盘 `profiles\<profile-guid>\` 目录（启动中或运行中的环境会被按 ID 互斥锁拦截；若目录被外部占用导致清理失败，界面会保留警告并提供独立「重试清理」入口）。关闭桌面端主窗口时会自动优雅停机全部受管浏览器窗口与本地 SOCKS5 中继。
+> **永久删除与窗口关闭语义**：删除已停止环境前会弹出二次确认框，确认后同步删除 SQLite 记录与磁盘 `profiles\<profile-guid>\` 目录（启动中或运行中的环境会被按 ID 互斥锁拦截；若目录被外部占用导致清理失败，界面会保留警告并提供独立「重试清理」入口）。关闭桌面端主窗口时，若未开启「关闭时最小化至系统托盘」则自动取消并等待在途自动化任务、优雅停机全部受管浏览器窗口与本地 SOCKS5 中继；开启最小化到托盘后点击关闭仅隐藏主窗口，从系统托盘菜单选择「退出」时再统一执行完整停机。
 
 ---
 

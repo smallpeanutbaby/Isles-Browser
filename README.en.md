@@ -216,11 +216,12 @@ All state stays locally under `%LOCALAPPDATA%\IslesBrowser\` on Windows (`~/Libr
 - `automation-api.json` (sensitive runtime discovery file containing loopback port and Bearer token while the Automation HTTP API is enabled; best-effort removed on clean shutdown if still owned by the current process, though abnormal crashes or external locks may leave it behind)
 - `.isles-master.key` / `.isles-master.salt` (Linux/macOS only: `0600` AES-256-GCM master key file or `ISLES_MASTER_PASSPHRASE` PBKDF2-SHA256 salt)
 - `logs\isles-yyyyMMdd.log` (zero-dependency daily rolling diagnostic logs, 7-day retention, CR/LF-sanitized; omits proxy passwords, Bearer tokens, and browsed target hostnames, while operational entries may record configured proxy endpoints and profile IDs)
-- `locks\automation-api.lock` & `locks\<profile-guid>.lock` (cross-process OS exclusive lease locks with Windows Toolhelp32, Linux `/proc`, and macOS `ps -ww` fail-closed orphan detection and stale-lease recovery)
-- `profiles\<profile-guid>\` (`.isles-oscrypt.dpapi` 32-byte key written with non-overwriting atomic move + isolated `user-data\` with fail-closed non-destructive preset bookmarks).
+- `artifacts\<run-id>\receipt.json` & `batch-report.json` (automation script and `isles batch run` receipt artifacts scanned by the Desktop Automation Task Center for run history and one-click re-runs)
+- `locks\automation-api.lock`, `locks\master-secret.lock` (POSIX master-key init lock), & `locks\<profile-guid>.lock` (cross-process OS exclusive lease locks with Windows Toolhelp32, Linux `/proc`, and macOS `ps -ww` fail-closed orphan detection and stale-lease recovery)
+- `profiles\<profile-guid>\` (`.isles-oscrypt.dpapi` 32-byte key + `.isles-oscrypt.lock` cross-process init lock ensuring POSIX-safe atomic non-overwriting creation with `0600` permissions + isolated `user-data\` with fail-closed non-destructive preset bookmarks).
 
 > [!IMPORTANT]
-> Deleting a stopped profile requires explicit confirmation and removes both the SQLite record and `profiles\<profile-guid>\` (with a standalone retry button if another process locks the folder); closing the main window gracefully stops all managed browser windows and relays.
+> Deleting a stopped profile requires explicit confirmation and removes both the SQLite record and `profiles\<profile-guid>\` (with a standalone retry button if another process locks the folder). Closing the main window cancels/awaits in-flight automation tasks and gracefully stops all managed browser windows and relays (when **Minimize to Tray on Close** is enabled, closing hides to the system tray until you explicitly choose **Exit** from the tray menu).
 
 ### CLI Options & Kernel Discovery
 

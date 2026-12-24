@@ -29,6 +29,7 @@ Isles Browser distinguishes between two separate distribution layers:
 | StyleCop.Analyzers | https://github.com/DotNetAnalyzers/StyleCopAnalyzers | MIT | Compile-time documentation/style analyzer (`PrivateAssets="all"`). |
 | xUnit.net v3 | https://github.com/xunit/xunit | Apache-2.0 | Test project only. |
 | Microsoft.NET.Test.Sdk | https://github.com/microsoft/vstest | MIT | Test host runner (test project only). |
+| Coverlet (`coverlet.collector` 6.0.4) | https://github.com/coverlet-coverage/coverlet | MIT | Cobertura code coverage collector (`XPlat Code Coverage`, test project only). |
 
 ## Browser Kernel Sources & Patches
 
