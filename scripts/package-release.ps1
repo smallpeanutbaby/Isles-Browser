@@ -181,6 +181,8 @@ function Assert-ReleaseStageCompliant([string]$stageDir, [string]$flavorName) {
     "automation\isles-runtime.mjs",
     "automation\runner.mjs",
     "automation\examples\check-fingerprint.mjs",
+    "docs\ROADMAP.md",
+    "docs\ROADMAP.en.md",
     "docs\openapi.yaml",
     "sdk\typescript\isles-client.mjs",
     "sdk\typescript\isles-client.d.ts",

@@ -69,6 +69,8 @@ public sealed partial class ReleasePackagingTests : IDisposable
             Assert.Contains("automation/isles-runtime.mjs", names);
             Assert.Contains("automation/runner.mjs", names);
             Assert.Contains("docs/AUTOMATION.md", names);
+            Assert.Contains("docs/ROADMAP.md", names);
+            Assert.Contains("docs/ROADMAP.en.md", names);
             Assert.Contains("docs/openapi.yaml", names);
             Assert.Contains("docs/assets/hero-dark.svg", names);
             Assert.Contains("docs/assets/hero-light.svg", names);
@@ -203,6 +205,8 @@ public sealed partial class ReleasePackagingTests : IDisposable
         File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(fakeRepo, "LICENSE"));
         File.Copy(Path.Combine(repoRoot, "NOTICE"), Path.Combine(fakeRepo, "NOTICE"));
         File.Copy(Path.Combine(repoRoot, "THIRD-PARTY-NOTICES.md"), Path.Combine(fakeRepo, "THIRD-PARTY-NOTICES.md"));
+        File.Copy(Path.Combine(repoRoot, "docs", "ROADMAP.md"), Path.Combine(fakeRepo, "docs", "ROADMAP.md"));
+        File.Copy(Path.Combine(repoRoot, "docs", "ROADMAP.en.md"), Path.Combine(fakeRepo, "docs", "ROADMAP.en.md"));
         File.Copy(Path.Combine(repoRoot, "docs", "openapi.yaml"), Path.Combine(fakeRepo, "docs", "openapi.yaml"));
         File.Copy(Path.Combine(repoRoot, "sdk", "typescript", "isles-client.mjs"), Path.Combine(fakeRepo, "sdk", "typescript", "isles-client.mjs"));
         File.Copy(Path.Combine(repoRoot, "sdk", "typescript", "isles-client.d.ts"), Path.Combine(fakeRepo, "sdk", "typescript", "isles-client.d.ts"));
@@ -219,7 +223,23 @@ public sealed partial class ReleasePackagingTests : IDisposable
         Assert.True(rcLockSafe == 0, outLockSafe);
         Assert.True(File.Exists(sentinelLock));
 
-        // 9. Fail-Closed 校验：仓库缺失必需 OpenAPI 或 SDK 文件时必须拒绝打包而非静默跳过
+        // 9. Fail-Closed 校验：仓库缺失必需路线图或 OpenAPI/SDK 文件时必须拒绝打包而非静默跳过
+        File.Delete(Path.Combine(fakeRepo, "docs", "ROADMAP.md"));
+        var (rcMissingRoadmapZh, outMissingRoadmapZh) = RunPowerShell(
+            scriptPath,
+            $"-Version 0.2.0 -Flavor aot -OutputDir \"{Path.Combine(_tempDir, "out-missing-roadmap-zh")}\" -RepoRoot \"{fakeRepo}\" -PrebuiltDesktopAotDir \"{fakeDesktop}\" -PrebuiltCliAotDir \"{fakeCli}\"");
+        Assert.NotEqual(0, rcMissingRoadmapZh);
+        Assert.Contains("ROADMAP.md", outMissingRoadmapZh, StringComparison.OrdinalIgnoreCase);
+
+        File.Copy(Path.Combine(repoRoot, "docs", "ROADMAP.md"), Path.Combine(fakeRepo, "docs", "ROADMAP.md"));
+        File.Delete(Path.Combine(fakeRepo, "docs", "ROADMAP.en.md"));
+        var (rcMissingRoadmapEn, outMissingRoadmapEn) = RunPowerShell(
+            scriptPath,
+            $"-Version 0.2.0 -Flavor aot -OutputDir \"{Path.Combine(_tempDir, "out-missing-roadmap-en")}\" -RepoRoot \"{fakeRepo}\" -PrebuiltDesktopAotDir \"{fakeDesktop}\" -PrebuiltCliAotDir \"{fakeCli}\"");
+        Assert.NotEqual(0, rcMissingRoadmapEn);
+        Assert.Contains("ROADMAP.en.md", outMissingRoadmapEn, StringComparison.OrdinalIgnoreCase);
+
+        File.Copy(Path.Combine(repoRoot, "docs", "ROADMAP.en.md"), Path.Combine(fakeRepo, "docs", "ROADMAP.en.md"));
         File.Delete(Path.Combine(fakeRepo, "docs", "openapi.yaml"));
         var (rcMissingOpenApi, outMissingOpenApi) = RunPowerShell(
             scriptPath,
