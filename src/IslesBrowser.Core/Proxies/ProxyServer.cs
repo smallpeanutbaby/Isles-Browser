@@ -33,6 +33,9 @@ namespace IslesBrowser.Core.Proxies;
 /// <param name="UpdatedAt">
 /// 最后修改时间（UTC）。
 /// </param>
+/// <param name="LastHealth">
+/// 可选最近一次代理连通性测速与出口健康检测快照。
+/// </param>
 public sealed record ProxyServer(
     Guid Id,
     string Name,
@@ -43,7 +46,8 @@ public sealed record ProxyServer(
     bool HasPassword,
     string? Notes,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt)
+    DateTimeOffset UpdatedAt,
+    ProxyHealthSnapshot? LastHealth = null)
 {
     /// <summary>
     /// 获取供界面展示的无凭据代理端点文本（如 <c>socks5://198.51.100.1:1080</c>）。

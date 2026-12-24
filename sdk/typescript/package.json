@@ -1,0 +1,18 @@
+{
+  "name": "@isles-browser/sdk",
+  "version": "0.3.0",
+  "description": "Zero-dependency ESM & TypeScript client for the Isles Browser local loopback Automation HTTP API",
+  "license": "MIT",
+  "type": "module",
+  "main": "./isles-client.mjs",
+  "types": "./isles-client.d.ts",
+  "exports": {
+    ".": {
+      "types": "./isles-client.d.ts",
+      "import": "./isles-client.mjs"
+    }
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

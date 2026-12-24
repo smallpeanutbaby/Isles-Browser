@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using AwA.Arc;
+using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
@@ -580,6 +581,9 @@ public sealed class DesktopShellSmokeTests : IDisposable
                 SessionId: Guid.NewGuid()),
         };
         var launchingSet = new HashSet<Guid>();
+        var selectedSet = new HashSet<Guid> { sampleProfile.Id };
+        var checkingProxies = new HashSet<Guid>();
+        var idleSync = new WindowSyncStatus(false, null, [], 0, 20, 120, null);
         var boundCounts = new Dictionary<Guid, int> { [proxyId] = 1 };
         var kernel = new KernelInfo(@"D:\kernel\chrome.exe", "159.0.8154.59", KernelCodecProfile.Oss, KernelSourceKind.Settings);
 
@@ -589,21 +593,21 @@ public sealed class DesktopShellSmokeTests : IDisposable
             Assert.NotNull(ShellWindowTitleBar.Build(maximized: false, () => { }, () => { }, () => { }));
             Assert.NotNull(ShellWindowTitleBar.Build(maximized: true, () => { }, () => { }, () => { }));
 
-            // 环境页：空态、已填充运行态、按代理主机搜索命中态
-            Assert.NotNull(ProfilesPageView.Build(locale, [], [], new Dictionary<Guid, ProfileSessionInfo>(), launchingSet, false, string.Empty, _ => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
-            Assert.NotNull(ProfilesPageView.Build(locale, [sampleProfile], [sampleProxy], runningMap, launchingSet, true, "198.51.100.10", _ => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
+            // 环境页：空态、已填充运行态（含多选批量操作栏）、按代理主机搜索命中态
+            Assert.NotNull(ProfilesPageView.Build(locale, [], [], new Dictionary<Guid, ProfileSessionInfo>(), launchingSet, new HashSet<Guid>(), CreateProfileDialogView.DirectProxyOptionValue, string.Empty, false, idleSync, false, string.Empty, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
+            Assert.NotNull(ProfilesPageView.Build(locale, [sampleProfile], [sampleProxy], runningMap, launchingSet, selectedSet, CreateProfileDialogView.DirectProxyOptionValue, "GroupA", false, idleSync, true, "198.51.100.10", _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
 
-            // 代理池页：空态、带绑定计数填充态、按端口搜索命中态
-            Assert.NotNull(ProxiesPageView.Build(locale, [], new Dictionary<Guid, int>(), string.Empty, _ => { }, () => { }, () => { }, () => { }, (_, _, _) => { }));
-            Assert.NotNull(ProxiesPageView.Build(locale, [sampleProxy], boundCounts, "45001", _ => { }, () => { }, () => { }, () => { }, (_, _, _) => { }));
+            // 代理池页：空态、带绑定计数与健康检测填充态、按端口搜索命中态
+            Assert.NotNull(ProxiesPageView.Build(locale, [], new Dictionary<Guid, int>(), checkingProxies, false, string.Empty, _ => { }, () => { }, () => { }, (_, _) => { }, () => { }, () => { }, (_, _, _) => { }));
+            Assert.NotNull(ProxiesPageView.Build(locale, [sampleProxy], boundCounts, checkingProxies, false, "45001", _ => { }, () => { }, () => { }, (_, _) => { }, () => { }, () => { }, (_, _, _) => { }));
 
             // 设置页：未保存/保存中、API 开启/关闭
             Assert.NotNull(SettingsPageView.Build(locale, "auto", true, kernel, string.Empty, AppSettings.DefaultIpLookupUrl, true, true, "0", "http://127.0.0.1:48000", @"D:\data\automation-api.json", @"D:\data", false, false, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, _ => { }, () => { }));
             Assert.NotNull(SettingsPageView.Build(locale, locale, false, null, string.Empty, string.Empty, false, false, "0", null, @"D:\data\automation-api.json", @"D:\data", true, true, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, _ => { }, () => { }));
 
-            // 全部 7 个弹窗
-            Assert.NotNull(CreateProfileDialogView.Build(locale, true, [], string.Empty, string.Empty, CreateProfileDialogView.DirectProxyOptionValue, string.Empty, null, false, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, () => { }));
-            Assert.NotNull(CreateProfileDialogView.Build(locale, true, [sampleProxy], "Test", "Grp", proxyId.ToString("D"), "Notes", "err", true, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, () => { }));
+            // 全部 8 个弹窗
+            Assert.NotNull(CreateProfileDialogView.Build(locale, true, [], [], string.Empty, string.Empty, CreateProfileDialogView.DirectProxyOptionValue, CreateProfileDialogView.NoTemplateOptionValue, string.Empty, null, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, () => { }));
+            Assert.NotNull(CreateProfileDialogView.Build(locale, true, [sampleProxy], [], "Test", "Grp", proxyId.ToString("D"), CreateProfileDialogView.RandomHardwareOptionValue, "Notes", "err", true, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, () => { }));
             Assert.NotNull(CreateProxyDialogView.Build(locale, true, "socks5://198.51.100.10:45001:demoUser:demoPass", string.Empty, null, false, _ => { }, _ => { }, _ => { }, () => { }));
             Assert.NotNull(CreateProxyDialogView.Build(locale, true, "bad", string.Empty, "err", true, _ => { }, _ => { }, _ => { }, () => { }));
             Assert.NotNull(BatchProxyImportDialogView.Build(locale, true, "socks5://198.51.100.10:45001:demoUser:demoPass\ninvalid-line", null, false, _ => { }, _ => { }, () => { }));
@@ -611,7 +615,8 @@ public sealed class DesktopShellSmokeTests : IDisposable
             Assert.NotNull(DeleteProfileDialogView.Build(locale, true, "Shop-US-01", _ => { }, () => { }));
             Assert.NotNull(DeleteProxyDialogView.Build(locale, true, "US-Res-01", boundProfileCount: 0, notice: null, busy: false, confirmationGeneration: 1, cancelButtonRef: null, _ => { }, () => { }));
             Assert.NotNull(DeleteProxyDialogView.Build(locale, true, "US-Res-01", boundProfileCount: 2, notice: "Bindings changed", busy: true, confirmationGeneration: 2, cancelButtonRef: null, _ => { }, () => { }));
-            Assert.NotNull(FingerprintEditorDialogView.Build(locale, sampleProfile, FingerprintFormState.FromProfile(sampleProfile), [sampleProxy], "159.0.8154.59", true, null, false, _ => { }, _ => { }, () => { }));
+            Assert.NotNull(FingerprintEditorDialogView.Build(locale, sampleProfile, FingerprintFormState.FromProfile(sampleProfile), [sampleProxy], "159.0.8154.59", true, null, false, _ => { }, _ => { }, () => { }, () => { }));
+            Assert.NotNull(WindowSyncDialogView.Build(locale, true, [sampleProfile], runningMap, idleSync, sampleProfile.Id.ToString("D"), new HashSet<Guid>(), "20", "120", null, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, () => { }));
         }
     }
 
@@ -917,12 +922,15 @@ public sealed class DesktopShellSmokeTests : IDisposable
                 locale,
                 open: true,
                 proxies: [],
+                templates: [],
                 name: string.Empty,
                 group: string.Empty,
                 selectedProxyId: CreateProfileDialogView.DirectProxyOptionValue,
+                selectedTemplateId: CreateProfileDialogView.NoTemplateOptionValue,
                 notes: string.Empty,
                 error: null,
                 busy: false,
+                _ => { },
                 _ => { },
                 _ => { },
                 _ => { },
@@ -940,12 +948,15 @@ public sealed class DesktopShellSmokeTests : IDisposable
                 locale,
                 open: true,
                 proxies: [],
+                templates: [],
                 name: string.Empty,
                 group: string.Empty,
                 selectedProxyId: CreateProfileDialogView.DirectProxyOptionValue,
+                selectedTemplateId: CreateProfileDialogView.NoTemplateOptionValue,
                 notes: string.Empty,
                 error: null,
                 busy: true,
+                _ => { },
                 _ => { },
                 _ => { },
                 _ => { },

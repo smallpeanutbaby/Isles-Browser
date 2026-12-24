@@ -75,7 +75,7 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
             try
             {
                 // 正常释放会清空并删除锁文件；若打开时文件非空，说明前序宿主未正常释放，必须严格核验后方可接管。
-                if (stream.Length > 0 && IsExistingLeaseStillProtectingActiveProcess(stream))
+                if (stream.Length > 0 && IsExistingLeaseStillProtectingActiveProcess(stream, profileId))
                 {
                     stream.Dispose();
                     return null;
@@ -108,8 +108,9 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
     /// 核验非空残留锁文件是否仍在保护存活中的受管进程或中断启动产生的存活子进程（无法判断时保守返回 <see langword="true"/>）。
     /// </summary>
     /// <param name="stream">已打开的独占锁文件流。</param>
+    /// <param name="profileId">目标环境唯一标识。</param>
     /// <returns>仍处于占用保护或无法确认安全恢复返回 <see langword="true"/>；已确认全部相关进程退出返回 <see langword="false"/>。</returns>
-    private static bool IsExistingLeaseStillProtectingActiveProcess(FileStream stream)
+    private static bool IsExistingLeaseStillProtectingActiveProcess(FileStream stream, Guid profileId)
     {
         var marker = ReadLeaseMarker(stream);
         if (!marker.IsValid)
@@ -135,7 +136,13 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
             return true;
         }
 
-        return IsHostOrDescendantStillAliveOrUnknown(marker.HostPid.Value, marker.HostStartTicks.Value);
+        if (string.Equals(marker.State, StateHolding, StringComparison.Ordinal))
+        {
+            // holding 阶段尚未进入 MarkLaunching / CreateProcess，绝不会产生受管子进程，确认前序宿主已退出即可安全接管。
+            return IsTrackedProcessStillAliveOrUnknown(marker.HostPid.Value, marker.HostStartTicks.Value);
+        }
+
+        return IsHostOrDescendantStillAliveOrUnknown(marker.HostPid.Value, marker.HostStartTicks.Value, profileId);
     }
 
     /// <summary>
@@ -305,10 +312,10 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
     }
 
     /// <summary>
-    /// 探测指定 PID 是否对应真实存在的操作系统进程并采集其内核创建时间（FILETIME）。
+    /// 探测指定 PID 是否对应真实存在的操作系统进程并采集其内核创建时间标识（Windows 为 FILETIME，Linux 为 <c>/proc/&lt;pid&gt;/stat</c> 启动滴答，macOS 为进程启动 UTC 滴答）。
     /// </summary>
     /// <param name="processId">目标进程 PID。</param>
-    /// <returns>是否真实存在及可选内核创建时间。</returns>
+    /// <returns>是否真实存在及可选内核创建时间标识。</returns>
     private static (bool IsRealProcess, long? CreationTimeTicks) TrySnapshotProcess(int processId)
     {
         if (processId <= 0)
@@ -318,15 +325,7 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
 
         if (!OperatingSystem.IsWindows())
         {
-            try
-            {
-                using var proc = Process.GetProcessById(processId);
-                return (!proc.HasExited, null);
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-            {
-                return (false, null);
-            }
+            return TrySnapshotPosixProcess(processId);
         }
 
         var handle = OpenProcess(ProcessQueryLimitedInformation, inheritHandle: false, (uint)processId);
@@ -348,12 +347,156 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
     }
 
     /// <summary>
+    /// 在 Linux / macOS 上采集指定 PID 的存活状态与可校验启动时间戳（Linux 优先解析 <c>/proc/&lt;pid&gt;/stat</c> 第 22 字段，回退 <see cref="Process.StartTime"/>）。
+    /// </summary>
+    /// <param name="processId">目标进程 PID。</param>
+    /// <returns>进程存活状态及可选正数启动时间戳。</returns>
+    private static (bool IsRealProcess, long? CreationTimeTicks) TrySnapshotPosixProcess(int processId)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            var statPath = $"/proc/{processId.ToString(CultureInfo.InvariantCulture)}/stat";
+            try
+            {
+                if (!File.Exists(statPath))
+                {
+                    return (false, null);
+                }
+
+                var raw = File.ReadAllText(statPath);
+                if (TryParseLinuxProcStat(raw, out _, out var startTicks, out var procState))
+                {
+                    // 'Z' (zombie) 或 'X' (dead) 代表进程主体已结束退出。
+                    if (procState is 'Z' or 'X')
+                    {
+                        return (false, null);
+                    }
+
+                    return (true, startTicks > 0 ? startTicks : null);
+                }
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return (false, null);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return (true, null);
+            }
+        }
+
+        try
+        {
+            using var proc = Process.GetProcessById(processId);
+            if (proc.HasExited)
+            {
+                return (false, null);
+            }
+
+            try
+            {
+                var ticks = proc.StartTime.ToUniversalTime().Ticks;
+                return (true, ticks > 0 ? ticks : null);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                return (true, null);
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return (false, null);
+        }
+    }
+
+    /// <summary>
+    /// 解析 Linux <c>/proc/&lt;pid&gt;/stat</c> 单行内容，安全跨越带空格或括号的 <c>(comm)</c> 字段，提取进程状态、父进程 PID 与启动时钟滴答。
+    /// </summary>
+    /// <param name="statContent"><c>/proc/&lt;pid&gt;/stat</c> 原始文本。</param>
+    /// <param name="parentPid">输出父进程 PID（第 4 字段）。</param>
+    /// <param name="startTicks">输出自开机起的启动时钟滴答（第 22 字段）。</param>
+    /// <param name="state">输出单字符状态码（第 3 字段）。</param>
+    /// <returns>解析成功返回 <see langword="true"/>。</returns>
+    internal static bool TryParseLinuxProcStat(string statContent, out int parentPid, out long startTicks, out char state)
+    {
+        parentPid = 0;
+        startTicks = 0;
+        state = '\0';
+        if (string.IsNullOrWhiteSpace(statContent))
+        {
+            return false;
+        }
+
+        var closeParen = statContent.LastIndexOf(')');
+        if (closeParen < 0 || closeParen + 2 >= statContent.Length)
+        {
+            return false;
+        }
+
+        var fields = statContent[(closeParen + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        // fields[0] = state (field 3), fields[1] = ppid (field 4), ..., fields[19] = starttime (field 22).
+        if (fields.Length < 20 || fields[0].Length == 0)
+        {
+            return false;
+        }
+
+        state = fields[0][0];
+        if (!int.TryParse(fields[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out parentPid) ||
+            !long.TryParse(fields[19], NumberStyles.Integer, CultureInfo.InvariantCulture, out startTicks) ||
+            startTicks <= 0)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 判断 POSIX 进程列表中是否存在与已退出宿主或其目标环境相匹配的存活子进程（跨平台可单测纯函数）。
+    /// </summary>
+    /// <param name="processes">系统活跃进程快照集合（PID、父 PID、可选命令行）。</param>
+    /// <param name="deadHostPid">已退出的前序宿主 PID。</param>
+    /// <param name="profileId">目标浏览器环境唯一标识。</param>
+    /// <param name="currentPid">当前检测宿主 PID（排除自身）。</param>
+    /// <returns>发现匹配活跃子进程返回 <see langword="true"/>，否则返回 <see langword="false"/>。</returns>
+    internal static bool HasPosixMatchingDescendant(
+        IEnumerable<(int Pid, int ParentPid, string? CommandLine)> processes,
+        int deadHostPid,
+        Guid profileId,
+        int currentPid)
+    {
+        var profileToken = profileId.ToString("D");
+        foreach (var (pid, ppid, cmdLine) in processes)
+        {
+            if (pid <= 0 || pid == currentPid)
+            {
+                continue;
+            }
+
+            if (ppid == deadHostPid)
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(cmdLine) &&
+                cmdLine.Contains(profileToken, StringComparison.OrdinalIgnoreCase) &&
+                cmdLine.Contains("--user-data-dir", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// 校验中断启动或异常退出前序宿主自身及其任意后代子进程是否仍然存活（遇权限受限或快照失败均 Fail-Closed 返回 <see langword="true"/>）。
     /// </summary>
     /// <param name="hostPid">前序宿主 PID。</param>
     /// <param name="hostStartTicks">前序宿主内核创建时间。</param>
+    /// <param name="profileId">目标环境唯一标识。</param>
     /// <returns>若宿主或任一后代仍存活或无法确认安全退出返回 <see langword="true"/>；确认全部退出返回 <see langword="false"/>。</returns>
-    private static bool IsHostOrDescendantStillAliveOrUnknown(int hostPid, long hostStartTicks)
+    private static bool IsHostOrDescendantStillAliveOrUnknown(int hostPid, long hostStartTicks, Guid profileId)
     {
         if (IsTrackedProcessStillAliveOrUnknown(hostPid, hostStartTicks))
         {
@@ -362,7 +505,7 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
 
         if (!OperatingSystem.IsWindows())
         {
-            return true;
+            return IsPosixLaunchingDescendantAliveOrUnknown(hostPid, profileId);
         }
 
         if (!TryCaptureProcessEdges(out var childrenByParent))
@@ -536,6 +679,174 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
     }
 
     /// <summary>
+    /// 在 Linux（扫描 <c>/proc/*/stat</c> + <c>cmdline</c>）或 macOS（只读 <c>ps -axo pid=,ppid=,args=</c>）上检查
+    /// 已退出宿主是否遗留属于本次启动的活跃浏览器子进程；枚举失败时保守 Fail-Closed 返回 <see langword="true"/>。
+    /// </summary>
+    /// <param name="deadHostPid">已退出的前序宿主 PID。</param>
+    /// <param name="profileId">目标环境唯一标识。</param>
+    /// <returns>发现存活子进程或无法枚举返回 <see langword="true"/>；确认无残留子进程返回 <see langword="false"/>。</returns>
+    private static bool IsPosixLaunchingDescendantAliveOrUnknown(int deadHostPid, Guid profileId)
+    {
+        var currentPid = Environment.ProcessId;
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                if (!Directory.Exists("/proc"))
+                {
+                    return true;
+                }
+
+                var snapshot = new List<(int Pid, int ParentPid, string? CommandLine)>();
+                foreach (var dir in Directory.EnumerateDirectories("/proc"))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (!int.TryParse(name, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) || pid <= 0)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var stat = File.ReadAllText(Path.Combine(dir, "stat"));
+                        if (!TryParseLinuxProcStat(stat, out var ppid, out _, out var procState) || procState is 'Z' or 'X')
+                        {
+                            continue;
+                        }
+
+                        string? cmdLine = null;
+                        try
+                        {
+                            var rawCmd = File.ReadAllBytes(Path.Combine(dir, "cmdline"));
+                            if (rawCmd.Length > 0)
+                            {
+                                cmdLine = Encoding.UTF8.GetString(rawCmd).Replace('\0', ' ');
+                            }
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                        }
+
+                        snapshot.Add((pid, ppid, cmdLine));
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                    }
+                }
+
+                return HasPosixMatchingDescendant(snapshot, deadHostPid, profileId, currentPid);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "/bin/ps",
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                psi.ArgumentList.Add("-ww");
+                psi.ArgumentList.Add("-axo");
+                psi.ArgumentList.Add("pid=,ppid=,state=,args=");
+                using var ps = Process.Start(psi);
+                if (ps is null)
+                {
+                    return true;
+                }
+
+                var output = ps.StandardOutput.ReadToEnd();
+                if (!ps.WaitForExit(2000) || ps.ExitCode != 0)
+                {
+                    try
+                    {
+                        if (!ps.HasExited)
+                        {
+                            ps.Kill(entireProcessTree: true);
+                        }
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+
+                    return true;
+                }
+
+                var snapshot = ParseMacOsPsOutput(output);
+                return HasPosixMatchingDescendant(snapshot, deadHostPid, profileId, currentPid);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return true;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// 解析 macOS <c>/bin/ps -ww -axo pid=,ppid=,state=,args=</c> 输出为跨平台进程快照列表，并自动过滤僵尸态（<c>Z</c>）进程。
+    /// </summary>
+    /// <param name="output"><c>ps</c> 命令标准输出文本。</param>
+    /// <returns>活跃进程快照列表。</returns>
+    internal static IReadOnlyList<(int Pid, int ParentPid, string? CommandLine)> ParseMacOsPsOutput(string output)
+    {
+        var snapshot = new List<(int Pid, int ParentPid, string? CommandLine)>();
+        if (string.IsNullOrWhiteSpace(output))
+        {
+            return snapshot;
+        }
+
+        foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+            {
+                continue;
+            }
+
+            var firstSpace = line.IndexOfAny([' ', '\t']);
+            if (firstSpace <= 0)
+            {
+                continue;
+            }
+
+            var afterPid = line[(firstSpace + 1)..].TrimStart();
+            var secondSpace = afterPid.IndexOfAny([' ', '\t']);
+            if (secondSpace <= 0)
+            {
+                continue;
+            }
+
+            var afterPpid = afterPid[(secondSpace + 1)..].TrimStart();
+            var thirdSpace = afterPpid.IndexOfAny([' ', '\t']);
+            var stateText = thirdSpace > 0 ? afterPpid[..thirdSpace] : afterPpid;
+            var argsText = thirdSpace > 0 ? afterPpid[(thirdSpace + 1)..].TrimStart() : null;
+
+            if (stateText.Length > 0 && (stateText[0] == 'Z' || stateText[0] == 'z'))
+            {
+                continue;
+            }
+
+            if (int.TryParse(line[..firstSpace], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) &&
+                int.TryParse(afterPid[..secondSpace], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ppid))
+            {
+                snapshot.Add((pid, ppid, argsText));
+            }
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
     /// 校验锁文件记录的目标进程是否仍处于存活态或无法确认退出（遇拒绝访问等未知状态时保守按占用处理）。
     /// </summary>
     /// <param name="processId">锁文件记录的目标 PID。</param>
@@ -545,15 +856,21 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
     {
         if (!OperatingSystem.IsWindows())
         {
-            try
-            {
-                using var proc = Process.GetProcessById(processId);
-                return !proc.HasExited;
-            }
-            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            var (isReal, actualStartTicks) = TrySnapshotPosixProcess(processId);
+            if (!isReal)
             {
                 return false;
             }
+
+            if (expectedStartTicks.HasValue &&
+                actualStartTicks.HasValue &&
+                actualStartTicks.Value != expectedStartTicks.Value)
+            {
+                // OS 已将该 PID 分配给新进程：原进程已确认退出。
+                return false;
+            }
+
+            return true;
         }
 
         var hasSynchronize = true;

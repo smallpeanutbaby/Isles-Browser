@@ -113,11 +113,13 @@ public sealed class LocalKernelLocator : IKernelLocator
             }
             else if (Directory.Exists(candidatePath))
             {
-                exePath = Path.Combine(Path.GetFullPath(candidatePath), "chrome.exe");
-                if (!File.Exists(exePath))
+                var resolved = ResolveExecutableInDirectory(Path.GetFullPath(candidatePath));
+                if (resolved is null)
                 {
                     return null;
                 }
+
+                exePath = resolved;
             }
             else
             {
@@ -145,48 +147,156 @@ public sealed class LocalKernelLocator : IKernelLocator
     }
 
     /// <summary>
-    /// 通过 <see cref="PEReader"/> 验证候选文件为完整合法的 Windows PE 可执行映像（非 DLL），
-    /// 并校验同目录存在 Chromium 必需的内核运行时文件（<c>chrome.dll</c>、<c>resources.pak</c>、<c>icudtl.dat</c>）。
+    /// 按当前操作系统规则在指定内核目录中查找候选可执行文件（Windows 为 <c>chrome.exe</c>，Linux 为 <c>chrome</c>/<c>chromium</c>，macOS 兼容 <c>.app</c> 包内可执行文件）。
+    /// </summary>
+    /// <param name="directory">内核目录绝对路径。</param>
+    /// <returns>存在的候选可执行文件绝对路径，未找到返回 <see langword="null"/>。</returns>
+    private static string? ResolveExecutableInDirectory(string directory)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var winExe = Path.Combine(directory, "chrome.exe");
+            return File.Exists(winExe) ? winExe : null;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            string[] macCandidates =
+            [
+                Path.Combine(directory, "Isles Browser.app", "Contents", "MacOS", "Isles Browser"),
+                Path.Combine(directory, "Chromium.app", "Contents", "MacOS", "Chromium"),
+                Path.Combine(directory, "chrome"),
+            ];
+            foreach (var c in macCandidates)
+            {
+                if (File.Exists(c))
+                {
+                    return c;
+                }
+            }
+
+            return null;
+        }
+
+        string[] linuxCandidates =
+        [
+            Path.Combine(directory, "chrome"),
+            Path.Combine(directory, "chromium"),
+        ];
+        foreach (var c in linuxCandidates)
+        {
+            if (File.Exists(c))
+            {
+                return c;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 按当前操作系统验证候选内核可执行映像头结构（Windows 校验 PE 非 DLL + 同级组件；Linux 校验 ELF 魔数 + <c>resources.pak</c>/<c>icudtl.dat</c>；macOS 校验 Mach-O 魔数）。
     /// </summary>
     /// <param name="exePath">
     /// 候选可执行文件绝对路径。
     /// </param>
     /// <returns>
-    /// 通过完整 PE 结构与 Chromium 内核同级文件检查返回 <see langword="true"/>，否则返回 <see langword="false"/>。
+    /// 通过平台映像头与必需同级文件检查返回 <see langword="true"/>，否则返回 <see langword="false"/>。
     /// </returns>
     private static bool IsValidKernelExecutable(string exePath)
     {
-        if (!Path.GetExtension(exePath).Equals(".exe", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
         var folder = Path.GetDirectoryName(exePath);
         if (string.IsNullOrEmpty(folder))
         {
             return false;
         }
 
-        foreach (var sibling in RequiredKernelSiblings)
+        if (OperatingSystem.IsWindows())
         {
-            var siblingPath = Path.Combine(folder, sibling);
-            if (!File.Exists(siblingPath))
+            if (!Path.GetExtension(exePath).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            foreach (var sibling in RequiredKernelSiblings)
+            {
+                if (!File.Exists(Path.Combine(folder, sibling)))
+                {
+                    return false;
+                }
+            }
+
+            try
+            {
+                using var stream = File.OpenRead(exePath);
+                using var peReader = new PEReader(stream, PEStreamOptions.Default);
+                var headers = peReader.PEHeaders;
+                return headers.PEHeader is not null &&
+                       headers.CoffHeader is not null &&
+                       !headers.IsDll &&
+                       headers.SectionHeaders.Length > 0;
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
             {
                 return false;
             }
         }
 
+        if (OperatingSystem.IsLinux())
+        {
+            if (!File.Exists(Path.Combine(folder, "resources.pak")) ||
+                !File.Exists(Path.Combine(folder, "icudtl.dat")))
+            {
+                return false;
+            }
+
+            return HasMagicBytes(exePath, [0x7F, (byte)'E', (byte)'L', (byte)'F']);
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            return HasMachOMagic(exePath);
+        }
+
+        return false;
+    }
+
+    /// <summary>校验文件首部是否匹配给定二进制魔数。</summary>
+    /// <param name="filePath">文件路径。</param>
+    /// <param name="expected">期望魔数字节。</param>
+    /// <returns>匹配返回 <see langword="true"/>。</returns>
+    private static bool HasMagicBytes(string filePath, ReadOnlySpan<byte> expected)
+    {
         try
         {
-            using var stream = File.OpenRead(exePath);
-            using var peReader = new PEReader(stream, PEStreamOptions.Default);
-            var headers = peReader.PEHeaders;
-            return headers.PEHeader is not null &&
-                   headers.CoffHeader is not null &&
-                   !headers.IsDll &&
-                   headers.SectionHeaders.Length > 0;
+            Span<byte> buf = stackalloc byte[expected.Length];
+            using var stream = File.OpenRead(filePath);
+            return stream.Read(buf) == expected.Length && buf.SequenceEqual(expected);
         }
-        catch (Exception ex) when (ex is BadImageFormatException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>校验 macOS Mach-O（单架构或 Universal Fat Binary）文件魔数。</summary>
+    /// <param name="filePath">文件路径。</param>
+    /// <returns>合法 Mach-O 返回 <see langword="true"/>。</returns>
+    private static bool HasMachOMagic(string filePath)
+    {
+        try
+        {
+            Span<byte> buf = stackalloc byte[4];
+            using var stream = File.OpenRead(filePath);
+            if (stream.Read(buf) < 4)
+            {
+                return false;
+            }
+
+            var magic = BitConverter.ToUInt32(buf);
+            return magic is 0xFEEDFACE or 0xCEFAEDFE or 0xFEEDFACF or 0xCFFAEDFE or 0xCAFEBABE or 0xBEBAFECA;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }

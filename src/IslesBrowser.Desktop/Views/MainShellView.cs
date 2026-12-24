@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Security.Cryptography;
 using AwA.Arc;
 using AwAUI.UI;
+using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
@@ -29,8 +31,23 @@ public sealed class MainShellView : Component, IDisposable
     private readonly State<NavSection> _activeSection = new(NavSection.Profiles);
     private readonly State<IReadOnlyList<BrowserProfile>> _profileItems = new([]);
     private readonly State<IReadOnlyList<ProxyServer>> _proxyItems = new([]);
+    private readonly State<IReadOnlyList<ProfileTemplate>> _templateItems = new([]);
     private readonly State<IReadOnlyDictionary<Guid, ProfileSessionInfo>> _runningSessions = new(new Dictionary<Guid, ProfileSessionInfo>());
     private readonly State<IReadOnlySet<Guid>> _launchingIds = new(new HashSet<Guid>());
+    private readonly State<IReadOnlySet<Guid>> _selectedProfileIds = new(new HashSet<Guid>());
+    private readonly State<string> _bulkProxySelection = new(CreateProfileDialogView.DirectProxyOptionValue);
+    private readonly State<string> _bulkGroupInput = new(string.Empty);
+    private readonly State<bool> _bulkBusy = new(false);
+    private readonly State<IReadOnlySet<Guid>> _checkingProxyIds = new(new HashSet<Guid>());
+    private readonly State<bool> _checkingAllProxies = new(false);
+    private readonly State<WindowSyncStatus> _windowSyncStatus = new(new WindowSyncStatus(false, null, [], 0, 20, 120, null));
+    private readonly State<bool> _showWindowSyncDialog = new(false);
+    private readonly State<string> _syncMasterId = new(string.Empty);
+    private readonly State<IReadOnlySet<Guid>> _syncFollowerIds = new(new HashSet<Guid>());
+    private readonly State<string> _syncJitterMin = new("20");
+    private readonly State<string> _syncJitterMax = new("120");
+    private readonly State<string?> _syncDialogError = new((string?)null);
+    private readonly State<bool> _syncDialogBusy = new(false);
     private readonly State<string> _profileSearch = new(string.Empty);
     private readonly State<string> _proxySearch = new(string.Empty);
 
@@ -38,6 +55,7 @@ public sealed class MainShellView : Component, IDisposable
     private readonly State<string> _newProfileName = new(string.Empty);
     private readonly State<string> _newProfileGroup = new(string.Empty);
     private readonly State<string> _newProfileProxyId = new(CreateProfileDialogView.DirectProxyOptionValue);
+    private readonly State<string> _newProfileTemplateId = new(CreateProfileDialogView.NoTemplateOptionValue);
     private readonly State<string> _newProfileNotes = new(string.Empty);
     private readonly State<string?> _profileDialogError = new((string?)null);
     private readonly State<bool> _createProfileBusy = new(false);
@@ -285,14 +303,32 @@ public sealed class MainShellView : Component, IDisposable
                 proxiesSnapshot,
                 _runningSessions.Value,
                 _launchingIds.Value,
+                _selectedProfileIds.Value,
+                _bulkProxySelection.Value,
+                _bulkGroupInput.Value,
+                _bulkBusy.Value,
+                _windowSyncStatus.Value,
                 kernel is not null,
                 _profileSearch.Value,
                 v => _profileSearch.Value = v,
                 () => { _ = RefreshListsAsync(); },
+                TileRunningWindows,
+                OpenWindowSyncDialog,
                 OpenBackupDialog,
                 OpenCreateProfileDialog,
+                ToggleSelectProfile,
+                ToggleSelectAllProfiles,
+                ClearProfileSelection,
+                v => _bulkProxySelection.Value = v,
+                v => _bulkGroupInput.Value = v,
+                () => { _ = BulkLaunchSelectedAsync(); },
+                () => { _ = BulkStopSelectedAsync(); },
+                () => { _ = BulkApplyProxySelectedAsync(); },
+                () => { _ = BulkApplyGroupSelectedAsync(); },
+                () => { _ = BulkDeleteSelectedAsync(); },
                 p => { _ = LaunchProfileAsync(p); },
                 p => { _ = LaunchProfileCheckupAsync(p); },
+                p => { _ = CloneProfileAsync(p); },
                 OpenFingerprintEditor,
                 (id, name) => { _ = StopProfileAsync(id, name); },
                 RequestDeleteProfile),
@@ -300,9 +336,13 @@ public sealed class MainShellView : Component, IDisposable
                 locale,
                 proxiesSnapshot,
                 boundProfileCounts,
+                _checkingProxyIds.Value,
+                _checkingAllProxies.Value,
                 _proxySearch.Value,
                 v => _proxySearch.Value = v,
                 () => { _ = RefreshListsAsync(); },
+                () => { _ = CheckAllProxiesHealthAsync(); },
+                (id, name) => { _ = CheckSingleProxyHealthAsync(id, name); },
                 OpenBatchProxyDialog,
                 OpenCreateProxyDialog,
                 RequestDeleteProxy),
@@ -337,9 +377,11 @@ public sealed class MainShellView : Component, IDisposable
             locale,
             _showCreateProfileDialog.Value,
             proxiesSnapshot,
+            _templateItems.Value,
             _newProfileName.Value,
             _newProfileGroup.Value,
             _newProfileProxyId.Value,
+            _newProfileTemplateId.Value,
             _newProfileNotes.Value,
             _profileDialogError.Value,
             _createProfileBusy.Value,
@@ -355,6 +397,7 @@ public sealed class MainShellView : Component, IDisposable
                         _newProfileName.Value = string.Empty;
                         _newProfileGroup.Value = string.Empty;
                         _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
+                        _newProfileTemplateId.Value = CreateProfileDialogView.NoTemplateOptionValue;
                         _newProfileNotes.Value = string.Empty;
                         _profileDialogError.Value = null;
                     });
@@ -385,6 +428,14 @@ public sealed class MainShellView : Component, IDisposable
                 Reactive.Batch(() =>
                 {
                     _newProfileProxyId.Value = v;
+                    _profileDialogError.Value = null;
+                });
+            },
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _newProfileTemplateId.Value = v;
                     _profileDialogError.Value = null;
                 });
             },
@@ -565,7 +616,56 @@ public sealed class MainShellView : Component, IDisposable
                     _fingerprintDialogError.Value = null;
                 });
             },
+            () => { _ = SaveCurrentFingerprintAsTemplateAsync(); },
             () => { _ = SaveFingerprintEditorAsync(); }));
+
+        mainChildren.Add(WindowSyncDialogView.Build(
+            locale,
+            _showWindowSyncDialog.Value,
+            profilesSnapshot,
+            _runningSessions.Value,
+            _windowSyncStatus.Value,
+            _syncMasterId.Value,
+            _syncFollowerIds.Value,
+            _syncJitterMin.Value,
+            _syncJitterMax.Value,
+            _syncDialogError.Value,
+            _syncDialogBusy.Value,
+            open =>
+            {
+                if (!open)
+                {
+                    Reactive.Batch(() =>
+                    {
+                        _showWindowSyncDialog.Value = false;
+                        _syncDialogError.Value = null;
+                    });
+                }
+                else
+                {
+                    _showWindowSyncDialog.Value = true;
+                }
+            },
+            masterId =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _syncMasterId.Value = masterId;
+                    if (Guid.TryParse(masterId, out var parsedMaster))
+                    {
+                        var nextFollowers = new HashSet<Guid>(_syncFollowerIds.Peek());
+                        nextFollowers.Remove(parsedMaster);
+                        _syncFollowerIds.Value = nextFollowers;
+                    }
+
+                    _syncDialogError.Value = null;
+                });
+            },
+            ToggleSyncFollower,
+            v => _syncJitterMin.Value = v,
+            v => _syncJitterMax.Value = v,
+            () => { _ = StartWindowSyncAsync(); },
+            () => { _ = StopWindowSyncAsync(); }));
 
         var pendingDelete = _pendingDeleteProfile.Value;
         mainChildren.Add(DeleteProfileDialogView.Build(
@@ -689,6 +789,7 @@ public sealed class MainShellView : Component, IDisposable
             _newProfileName.Value = string.Empty;
             _newProfileGroup.Value = string.Empty;
             _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
+            _newProfileTemplateId.Value = CreateProfileDialogView.NoTemplateOptionValue;
             _newProfileNotes.Value = string.Empty;
             _profileDialogError.Value = null;
             _createProfileBusy.Value = false;
@@ -778,6 +879,8 @@ public sealed class MainShellView : Component, IDisposable
         try
         {
             var snapshot = await _controller.LoadInitialSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            var templates = await _controller.ListTemplatesAsync(cancellationToken).ConfigureAwait(false);
+            var syncStatus = _controller.GetWindowSyncStatus();
             RunOnUi(() =>
             {
                 if (cancellationToken.IsCancellationRequested || !IsMounted)
@@ -797,6 +900,8 @@ public sealed class MainShellView : Component, IDisposable
                     _languagePreference.Value = AppLocalizer.NormalizePreference(snapshot.Settings.Language);
                     _profileItems.Value = snapshot.Profiles;
                     _proxyItems.Value = snapshot.Proxies;
+                    _templateItems.Value = templates;
+                    _windowSyncStatus.Value = syncStatus;
                     _kernelInfo.Value = snapshot.Kernel;
                 });
             });
@@ -1024,7 +1129,35 @@ public sealed class MainShellView : Component, IDisposable
         {
             var selectedProxy = _newProfileProxyId.Peek();
             Guid? proxyId = Guid.TryParse(selectedProxy, out var parsedId) ? parsedId : null;
-            var draft = new ProfileDraft(rawName, _newProfileGroup.Peek(), proxyId, _newProfileNotes.Peek());
+            var groupInput = _newProfileGroup.Peek();
+            var templateSelection = _newProfileTemplateId.Peek();
+            FingerprintOverrides? overrides = null;
+            IReadOnlyList<string>? startupUrls = null;
+            IReadOnlyList<ProfileBookmark>? bookmarks = null;
+
+            if (string.Equals(templateSelection, CreateProfileDialogView.RandomHardwareOptionValue, StringComparison.Ordinal))
+            {
+                overrides = HardwareProfileCorpus.ToOverrides(
+                    HardwareProfileCorpus.SampleWeightedRandom(),
+                    rerollNoiseSeeds: true);
+            }
+            else if (Guid.TryParse(templateSelection, out var tplId))
+            {
+                var matchedTemplate = _templateItems.Peek().FirstOrDefault(t => t.Id == tplId);
+                if (matchedTemplate is not null)
+                {
+                    if (string.IsNullOrWhiteSpace(groupInput) && !string.IsNullOrWhiteSpace(matchedTemplate.DefaultGroupName))
+                    {
+                        groupInput = matchedTemplate.DefaultGroupName;
+                    }
+
+                    overrides = matchedTemplate.FingerprintOverrides;
+                    startupUrls = matchedTemplate.StartupUrls;
+                    bookmarks = matchedTemplate.Bookmarks;
+                }
+            }
+
+            var draft = new ProfileDraft(rawName, groupInput, proxyId, _newProfileNotes.Peek(), overrides, startupUrls, bookmarks);
             var (created, updated) = await _controller.CreateProfileAsync(draft, ct).ConfigureAwait(false);
             RunOnUi(() =>
             {
@@ -1046,6 +1179,7 @@ public sealed class MainShellView : Component, IDisposable
                     _newProfileName.Value = string.Empty;
                     _newProfileGroup.Value = string.Empty;
                     _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
+                    _newProfileTemplateId.Value = CreateProfileDialogView.NoTemplateOptionValue;
                     _newProfileNotes.Value = string.Empty;
                     _profileDialogError.Value = null;
                     _profileItems.Value = updated;
@@ -2007,6 +2141,681 @@ public sealed class MainShellView : Component, IDisposable
         {
             DesktopLog.StopUiFailed(_logger, ex, profileId);
             Notify(AlertTone.Danger, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 一键克隆指定浏览器环境（生成独立新 ID 并重摇噪声种子）。
+    /// </summary>
+    /// <param name="profile">源环境对象。</param>
+    /// <returns>克隆完成后的异步任务。</returns>
+    private async Task CloneProfileAsync(BrowserProfile profile)
+    {
+        var ct = GetLifecycleToken();
+        try
+        {
+            var (cloned, updated) = await _controller.CloneProfileAsync(profile.Id, cancellationToken: ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _profileItems.Value = updated;
+                    _statusTone.Value = AlertTone.Success;
+                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.cloned", cloned.Name);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.CreateProfileUiFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 将当前指纹编辑器表单中的指纹覆写、启动页与预置书签另存为可复用环境模板。
+    /// </summary>
+    /// <returns>保存完成后的异步任务。</returns>
+    private async Task SaveCurrentFingerprintAsTemplateAsync()
+    {
+        var form = _fingerprintForm.Peek();
+        ProfileDraft draft;
+        try
+        {
+            draft = form.BuildDraft();
+        }
+        catch (ArgumentException ex)
+        {
+            _fingerprintDialogError.Value = ex.Message;
+            return;
+        }
+
+        var ct = GetLifecycleToken();
+        try
+        {
+            var templateName = $"{draft.Name} Template";
+            var tplDraft = new ProfileTemplateDraft(
+                templateName,
+                draft.Notes,
+                draft.GroupName,
+                draft.FingerprintOverrides,
+                draft.StartupUrls,
+                draft.Bookmarks);
+            var (created, updatedTemplates) = await _controller.CreateTemplateAsync(tplDraft, ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _templateItems.Value = updatedTemplates;
+                    _statusTone.Value = AlertTone.Success;
+                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "dialog.fp.templateSaved", created.Name);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            _fingerprintDialogError.Value = ex.Message;
+        }
+    }
+
+    /// <summary>切换单个环境行的多选勾选状态。</summary>
+    /// <param name="profileId">环境标识。</param>
+    private void ToggleSelectProfile(Guid profileId)
+    {
+        var next = new HashSet<Guid>(_selectedProfileIds.Peek());
+        if (!next.Add(profileId))
+        {
+            next.Remove(profileId);
+        }
+
+        _selectedProfileIds.Value = next;
+    }
+
+    /// <summary>全选或取消全选当前筛选结果中的所有环境行。</summary>
+    /// <param name="filteredIds">当前筛选视图的环境标识列表。</param>
+    private void ToggleSelectAllProfiles(IReadOnlyList<Guid> filteredIds)
+    {
+        var current = _selectedProfileIds.Peek();
+        var allSelected = filteredIds.Count > 0 && filteredIds.All(current.Contains);
+        var next = new HashSet<Guid>(current);
+        if (allSelected)
+        {
+            foreach (var id in filteredIds)
+            {
+                next.Remove(id);
+            }
+        }
+        else
+        {
+            foreach (var id in filteredIds)
+            {
+                next.Add(id);
+            }
+        }
+
+        _selectedProfileIds.Value = next;
+    }
+
+    /// <summary>清空当前全部多选勾选状态。</summary>
+    private void ClearProfileSelection() => _selectedProfileIds.Value = new HashSet<Guid>();
+
+    /// <summary>批量错峰启动已选中的全部未运行浏览器环境。</summary>
+    /// <returns>批量启动完成后的异步任务。</returns>
+    private async Task BulkLaunchSelectedAsync()
+    {
+        if (_bulkBusy.Peek())
+        {
+            return;
+        }
+
+        var kernel = _kernelInfo.Peek();
+        if (kernel is null)
+        {
+            Notify(AlertTone.Warning, ShellLocalization.T(ActiveLocale, "profiles.launch.noKernel"));
+            return;
+        }
+
+        var selectedSet = _selectedProfileIds.Peek();
+        var targets = _profileItems.Peek().Where(p => selectedSet.Contains(p.Id)).ToList();
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        var ct = GetLifecycleToken();
+        _bulkBusy.Value = true;
+        try
+        {
+            var (succeeded, failed, skipped) = await _controller.BulkLaunchProfilesAsync(targets, kernel, 400, ct).ConfigureAwait(false);
+            Notify(
+                failed == 0 ? AlertTone.Success : AlertTone.Warning,
+                ShellLocalization.Tf(ActiveLocale, "profiles.bulk.launched", succeeded, failed, skipped));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.BulkOperationFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _bulkBusy.Value = false;
+                }
+            });
+        }
+    }
+
+    /// <summary>批量停止已选中的全部运行中浏览器环境。</summary>
+    /// <returns>批量停止完成后的异步任务。</returns>
+    private async Task BulkStopSelectedAsync()
+    {
+        if (_bulkBusy.Peek())
+        {
+            return;
+        }
+
+        var ids = _selectedProfileIds.Peek().ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        var ct = GetLifecycleToken();
+        _bulkBusy.Value = true;
+        try
+        {
+            var (stopped, failed) = await _controller.BulkStopProfilesAsync(ids, ct).ConfigureAwait(false);
+            Notify(
+                failed == 0 ? AlertTone.Info : AlertTone.Warning,
+                ShellLocalization.Tf(ActiveLocale, "profiles.bulk.stopped", stopped, failed));
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.BulkOperationFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _bulkBusy.Value = false;
+                }
+            });
+        }
+    }
+
+    /// <summary>批量将已选中的环境原子换绑为指定上游代理（或切回直连）。</summary>
+    /// <returns>更新完成后的异步任务。</returns>
+    private async Task BulkApplyProxySelectedAsync()
+    {
+        if (_bulkBusy.Peek())
+        {
+            return;
+        }
+
+        var ids = _selectedProfileIds.Peek().ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        var selectedProxy = _bulkProxySelection.Peek();
+        Guid? proxyId = Guid.TryParse(selectedProxy, out var parsed) ? parsed : null;
+        var ct = GetLifecycleToken();
+        _bulkBusy.Value = true;
+        try
+        {
+            var (count, updated) = await _controller.BulkUpdateProxyAsync(ids, proxyId, ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _profileItems.Value = updated;
+                    _statusTone.Value = AlertTone.Success;
+                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.bulk.proxyUpdated", count);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.BulkOperationFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _bulkBusy.Value = false;
+                }
+            });
+        }
+    }
+
+    /// <summary>批量更新已选环境的分组名。</summary>
+    /// <returns>更新完成后的异步任务。</returns>
+    private async Task BulkApplyGroupSelectedAsync()
+    {
+        if (_bulkBusy.Peek())
+        {
+            return;
+        }
+
+        var ids = _selectedProfileIds.Peek().ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        var group = _bulkGroupInput.Peek();
+        var ct = GetLifecycleToken();
+        _bulkBusy.Value = true;
+        try
+        {
+            var (count, updated) = await _controller.BulkUpdateGroupAsync(ids, group, ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _profileItems.Value = updated;
+                    _statusTone.Value = AlertTone.Success;
+                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.bulk.groupUpdated", count);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.BulkOperationFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _bulkBusy.Value = false;
+                }
+            });
+        }
+    }
+
+    /// <summary>批量安全删除选中的已停止环境。</summary>
+    /// <returns>批量删除完成后的异步任务。</returns>
+    private async Task BulkDeleteSelectedAsync()
+    {
+        if (_bulkBusy.Peek())
+        {
+            return;
+        }
+
+        var ids = _selectedProfileIds.Peek().ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        var ct = GetLifecycleToken();
+        _bulkBusy.Value = true;
+        try
+        {
+            var (deleted, skipped, _, updated) = await _controller.BulkDeleteProfilesAsync(ids, ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _profileItems.Value = updated;
+                    _selectedProfileIds.Value = new HashSet<Guid>();
+                    _statusTone.Value = skipped == 0 ? AlertTone.Info : AlertTone.Warning;
+                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.bulk.deleted", deleted, skipped);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.BulkOperationFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _bulkBusy.Value = false;
+                }
+            });
+        }
+    }
+
+    /// <summary>检测单条代理连通性与出口延迟并刷新列表。</summary>
+    /// <param name="proxyId">代理唯一标识。</param>
+    /// <param name="proxyName">代理显示名称。</param>
+    /// <returns>检测完成后的异步任务。</returns>
+    private async Task CheckSingleProxyHealthAsync(Guid proxyId, string proxyName)
+    {
+        if (_checkingProxyIds.Peek().Contains(proxyId))
+        {
+            return;
+        }
+
+        var nextSet = new HashSet<Guid>(_checkingProxyIds.Peek()) { proxyId };
+        _checkingProxyIds.Value = nextSet;
+        var ct = GetLifecycleToken();
+        try
+        {
+            var (result, updated) = await _controller.CheckProxyHealthAsync(proxyId, ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _proxyItems.Value = updated;
+                    _statusTone.Value = result.Ok ? AlertTone.Success : AlertTone.Warning;
+                    _statusMessage.Value = result.Ok
+                        ? ShellLocalization.Tf(ActiveLocale, "proxies.checkedOk", proxyName, result.LatencyMs ?? 0)
+                        : ShellLocalization.Tf(ActiveLocale, "proxies.checkedFail", proxyName, result.ErrorMessage ?? "Error");
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.ProxyHealthCheckFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    var reduced = new HashSet<Guid>(_checkingProxyIds.Peek());
+                    reduced.Remove(proxyId);
+                    _checkingProxyIds.Value = reduced;
+                }
+            });
+        }
+    }
+
+    /// <summary>并发批量检测全部上游代理的连通性与出口延迟。</summary>
+    /// <returns>批量检测完成后的异步任务。</returns>
+    private async Task CheckAllProxiesHealthAsync()
+    {
+        if (_checkingAllProxies.Peek())
+        {
+            return;
+        }
+
+        _checkingAllProxies.Value = true;
+        var ct = GetLifecycleToken();
+        try
+        {
+            var (results, updated) = await _controller.CheckAllProxiesHealthAsync(4, ct).ConfigureAwait(false);
+            var okCount = results.Count(r => r.Ok);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _proxyItems.Value = updated;
+                    _statusTone.Value = okCount == results.Count ? AlertTone.Success : AlertTone.Warning;
+                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "proxies.checkedAll", okCount, results.Count);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.ProxyHealthCheckFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _checkingAllProxies.Value = false;
+                }
+            });
+        }
+    }
+
+    /// <summary>按网格模式一键排布当前运行中的受管浏览器窗口。</summary>
+    private void TileRunningWindows()
+    {
+        var result = _controller.ArrangeRunningWindows(WindowLayoutMode.Grid);
+        if (result.ArrangedCount > 0)
+        {
+            Notify(AlertTone.Success, ShellLocalization.Tf(ActiveLocale, "profiles.tiled", result.Mode.ToString(), result.ArrangedCount));
+        }
+        else
+        {
+            Notify(AlertTone.Info, ShellLocalization.T(ActiveLocale, "profiles.tileNone"));
+        }
+    }
+
+    /// <summary>打开受控 CDP 多窗口同步配置弹窗并初始化可选运行中会话。</summary>
+    private void OpenWindowSyncDialog()
+    {
+        var status = _controller.GetWindowSyncStatus();
+        var cdpIds = _runningSessions.Peek().Values
+            .Where(s => s.CdpPort.HasValue)
+            .Select(s => s.ProfileId)
+            .ToList();
+
+        var masterId = status.Active && status.MasterProfileId.HasValue
+            ? status.MasterProfileId.Value
+            : (cdpIds.Count > 0 ? cdpIds[0] : Guid.Empty);
+        var followers = status.Active
+            ? new HashSet<Guid>(status.FollowerProfileIds)
+            : new HashSet<Guid>(cdpIds.Where(id => id != masterId));
+
+        Reactive.Batch(() =>
+        {
+            _windowSyncStatus.Value = status;
+            _syncMasterId.Value = masterId == Guid.Empty ? string.Empty : masterId.ToString("D");
+            _syncFollowerIds.Value = followers;
+            _syncJitterMin.Value = status.JitterMinMs.ToString(CultureInfo.InvariantCulture);
+            _syncJitterMax.Value = status.JitterMaxMs.ToString(CultureInfo.InvariantCulture);
+            _syncDialogError.Value = null;
+            _syncDialogBusy.Value = false;
+            _showWindowSyncDialog.Value = true;
+        });
+    }
+
+    /// <summary>切换受控 CDP 同步弹窗中单个从属环境的勾选状态。</summary>
+    /// <param name="followerId">从属环境标识。</param>
+    private void ToggleSyncFollower(Guid followerId)
+    {
+        var next = new HashSet<Guid>(_syncFollowerIds.Peek());
+        if (!next.Add(followerId))
+        {
+            next.Remove(followerId);
+        }
+
+        _syncFollowerIds.Value = next;
+    }
+
+    /// <summary>启动受控 CDP 多窗口同步。</summary>
+    /// <returns>启动完成后的异步任务。</returns>
+    private async Task StartWindowSyncAsync()
+    {
+        if (_syncDialogBusy.Peek())
+        {
+            return;
+        }
+
+        if (!Guid.TryParse(_syncMasterId.Peek(), out var masterId))
+        {
+            return;
+        }
+
+        if (!int.TryParse(_syncJitterMin.Peek().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var jMin) ||
+            !int.TryParse(_syncJitterMax.Peek().Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var jMax) ||
+            jMin < 0 || jMax > 5000 || jMax < jMin)
+        {
+            _syncDialogError.Value = ShellLocalization.T(ActiveLocale, "dialog.sync.errInvalidJitter");
+            return;
+        }
+
+        var followers = _syncFollowerIds.Peek().Where(id => id != masterId).ToList();
+        var ct = GetLifecycleToken();
+        _syncDialogBusy.Value = true;
+        _syncDialogError.Value = null;
+        try
+        {
+            var status = await _controller.StartWindowSyncAsync(masterId, followers, jMin, jMax, ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _windowSyncStatus.Value = status;
+                    _syncDialogBusy.Value = false;
+                    _showWindowSyncDialog.Value = false;
+                    _statusTone.Value = AlertTone.Success;
+                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "dialog.sync.started", status.FollowerProfileIds.Count);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.WindowSyncFailed(_logger, ex);
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    Reactive.Batch(() =>
+                    {
+                        _syncDialogBusy.Value = false;
+                        _syncDialogError.Value = ex.Message;
+                    });
+                }
+            });
+        }
+    }
+
+    /// <summary>停止受控 CDP 多窗口同步。</summary>
+    /// <returns>停止完成后的异步任务。</returns>
+    private async Task StopWindowSyncAsync()
+    {
+        if (_syncDialogBusy.Peek())
+        {
+            return;
+        }
+
+        var ct = GetLifecycleToken();
+        _syncDialogBusy.Value = true;
+        try
+        {
+            var status = await _controller.StopWindowSyncAsync().ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _windowSyncStatus.Value = status;
+                    _syncDialogBusy.Value = false;
+                    _showWindowSyncDialog.Value = false;
+                    _statusTone.Value = AlertTone.Info;
+                    _statusMessage.Value = ShellLocalization.T(ActiveLocale, "dialog.sync.stopped");
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.WindowSyncFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _syncDialogBusy.Value = false;
+                }
+            });
         }
     }
 

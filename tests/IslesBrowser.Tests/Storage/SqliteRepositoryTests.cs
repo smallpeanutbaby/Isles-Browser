@@ -142,7 +142,7 @@ public sealed class SqliteRepositoryTests : IDisposable
 
         await using (var conn = await db.OpenConnectionAsync(ct))
         {
-            Assert.Equal(2, await SqliteDatabase.ReadSchemaVersionAsync(conn, ct));
+            Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await SqliteDatabase.ReadSchemaVersionAsync(conn, ct));
         }
 
         var repo = new SqliteProfileRepository(db);

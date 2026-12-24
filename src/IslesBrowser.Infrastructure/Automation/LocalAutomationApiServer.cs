@@ -17,6 +17,7 @@ using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
 using IslesBrowser.Core.Storage;
 using IslesBrowser.Core.Transfer;
+using IslesBrowser.Infrastructure.Kernel;
 using IslesBrowser.Infrastructure.Logging;
 using IslesBrowser.Infrastructure.Security;
 using Microsoft.Extensions.Logging;
@@ -50,6 +51,11 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
     private readonly IAppStoragePaths _paths;
     private readonly ProfileOperationGate _operationGate;
     private readonly IProfileLeaseManager _leaseManager;
+    private readonly IProfileTemplateRepository? _templates;
+    private readonly IProxyHealthChecker? _proxyHealthChecker;
+    private readonly IWindowLayoutService _windowLayout;
+    private readonly IWindowSynchronizer _windowSynchronizer;
+    private readonly bool _ownsSynchronizer;
     private readonly TimeSpan _requestTimeout;
     private readonly ILogger<LocalAutomationApiServer> _logger;
     private readonly Lock _gate = new();
@@ -82,6 +88,10 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
     /// <param name="logger">可选日志记录器。</param>
     /// <param name="leaseManager">可选跨进程环境独占租约管理器。</param>
     /// <param name="requestTimeout">可选单次请求服务端处理超时（默认 25 秒，严格短于客户端 40 秒超时以留出 504 写回窗口）。</param>
+    /// <param name="templates">可选环境与指纹预设模板仓储。</param>
+    /// <param name="proxyHealthChecker">可选上游代理连通性测速服务。</param>
+    /// <param name="windowLayout">可选多窗口一键平铺排布服务。</param>
+    /// <param name="windowSynchronizer">可选受控 CDP 多窗口同步器。</param>
     public LocalAutomationApiServer(
         IProfileRepository profiles,
         IProxyRepository proxies,
@@ -94,7 +104,11 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
         ProfileOperationGate? operationGate = null,
         ILogger<LocalAutomationApiServer>? logger = null,
         IProfileLeaseManager? leaseManager = null,
-        TimeSpan? requestTimeout = null)
+        TimeSpan? requestTimeout = null,
+        IProfileTemplateRepository? templates = null,
+        IProxyHealthChecker? proxyHealthChecker = null,
+        IWindowLayoutService? windowLayout = null,
+        IWindowSynchronizer? windowSynchronizer = null)
     {
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _proxies = proxies ?? throw new ArgumentNullException(nameof(proxies));
@@ -107,6 +121,20 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
         _operationGate = operationGate ?? new ProfileOperationGate();
         _leaseManager = leaseManager ?? new FileProfileLeaseManager(paths);
         _requestTimeout = requestTimeout ?? DefaultRequestTimeout;
+        _templates = templates;
+        _proxyHealthChecker = proxyHealthChecker;
+        _windowLayout = windowLayout ?? new Win32WindowLayoutService(launcher);
+        if (windowSynchronizer is not null)
+        {
+            _windowSynchronizer = windowSynchronizer;
+            _ownsSynchronizer = false;
+        }
+        else
+        {
+            _windowSynchronizer = new CdpWindowSynchronizer(launcher);
+            _ownsSynchronizer = true;
+        }
+
         _logger = logger ?? NullLogger<LocalAutomationApiServer>.Instance;
     }
 
@@ -303,7 +331,17 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
 
         if (listener is null && cts is null && publisherLock is null)
         {
+            if (_ownsSynchronizer)
+            {
+                await _windowSynchronizer.StopAsync().ConfigureAwait(false);
+            }
+
             return;
+        }
+
+        if (_ownsSynchronizer)
+        {
+            await _windowSynchronizer.StopAsync().ConfigureAwait(false);
         }
 
         try
@@ -745,6 +783,40 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                 return;
             }
 
+            // /api/v1/templates
+            if (resource == "templates")
+            {
+                await HandleTemplatesRoutesAsync(stream, method, segments, body, ct).ConfigureAwait(false);
+                return;
+            }
+
+            // /api/v1/hardware-corpus
+            if (resource == "hardware-corpus" && segments.Length == 3)
+            {
+                if (!IsMethod(method, "GET"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.HardwareCorpusResponse(
+                        FingerprintPersonaGenerator.GpuPresets,
+                        HardwareProfileCorpus.Archetypes),
+                    AutomationApiJsonContext.Default.HardwareCorpusResponse,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            // /api/v1/sync
+            if (resource == "sync")
+            {
+                await HandleSyncRoutesAsync(stream, method, segments, body, ct).ConfigureAwait(false);
+                return;
+            }
+
             await WriteJsonErrorWithGraceAsync(stream, "404 Not Found", "Unknown API endpoint.", null, shutdownToken).ConfigureAwait(false);
         }
         catch (CdpCommandException ex)
@@ -862,8 +934,14 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     return;
                 }
 
-                var draft = new ProfileDraft(req.Name, req.GroupName, req.ProxyId, req.Notes, req.FingerprintOverrides)
-                    .NormalizeAndValidate();
+                var draft = new ProfileDraft(
+                    req.Name,
+                    req.GroupName,
+                    req.ProxyId,
+                    req.Notes,
+                    req.FingerprintOverrides,
+                    req.StartupUrls,
+                    req.Bookmarks).NormalizeAndValidate();
 
                 if (draft.FingerprintOverrides is { IsEmpty: false })
                 {
@@ -876,7 +954,9 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                         draft.Notes,
                         now,
                         now,
-                        draft.FingerprintOverrides);
+                        draft.FingerprintOverrides,
+                        draft.StartupUrls,
+                        draft.Bookmarks);
                     var previewPersona = FingerprintPersonaGenerator.Generate(previewProfile, "159.0.8154.59");
                     var previewJson = FingerprintPersonaGenerator.ToKernelJson(previewPersona);
                     if (!FingerprintPersonaGenerator.ValidateKernelJson(previewJson, out var validationError))
@@ -907,15 +987,90 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
             return;
         }
 
+        // POST /api/v1/profiles/bulk-proxy or /api/v1/profiles/bulk-group
+        if (segments.Length == 4 && segments[3] == "bulk-proxy")
+        {
+            if (!IsMethod(method, "POST"))
+            {
+                await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var req = DeserializeBody(body, AutomationApiJsonContext.Default.BulkAssignProxyRequest);
+            if (req is null || req.ProfileIds.Count == 0)
+            {
+                await WriteJsonErrorAsync(stream, "400 Bad Request", "Field 'profileIds' must contain at least one profile ID.", null, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            using var bulkGuard = await _operationGate.AcquireManyAsync(req.ProfileIds, ct).ConfigureAwait(false);
+            var updatedCount = await _profiles.BulkUpdateProxyAsync(req.ProfileIds, req.ProxyId, ct).ConfigureAwait(false);
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                new AutomationApiModels.BulkUpdateResponse(updatedCount),
+                AutomationApiJsonContext.Default.BulkUpdateResponse,
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (segments.Length == 4 && segments[3] == "bulk-group")
+        {
+            if (!IsMethod(method, "POST"))
+            {
+                await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var req = DeserializeBody(body, AutomationApiJsonContext.Default.BulkAssignGroupRequest);
+            if (req is null || req.ProfileIds.Count == 0)
+            {
+                await WriteJsonErrorAsync(stream, "400 Bad Request", "Field 'profileIds' must contain at least one profile ID.", null, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            using var bulkGuard = await _operationGate.AcquireManyAsync(req.ProfileIds, ct).ConfigureAwait(false);
+            var updatedCount = await _profiles.BulkUpdateGroupAsync(req.ProfileIds, req.GroupName, ct).ConfigureAwait(false);
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                new AutomationApiModels.BulkUpdateResponse(updatedCount),
+                AutomationApiJsonContext.Default.BulkUpdateResponse,
+                ct).ConfigureAwait(false);
+            return;
+        }
+
         if (!Guid.TryParse(segments[3], out var profileId))
         {
             await WriteJsonErrorAsync(stream, "400 Bad Request", "Invalid profile ID format.", null, ct).ConfigureAwait(false);
             return;
         }
 
-        // PUT /api/v1/profiles/{id} or DELETE /api/v1/profiles/{id}
+        // GET / PUT / DELETE /api/v1/profiles/{id}
         if (segments.Length == 4)
         {
+            if (IsMethod(method, "GET"))
+            {
+                var found = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
+                if (found is null)
+                {
+                    await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var running = _launcher.GetRunningSessions();
+                var hasSession = running.TryGetValue(found.Id, out var activeSession);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.ProfileItemResponse(found, hasSession, activeSession),
+                    AutomationApiJsonContext.Default.ProfileItemResponse,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
             if (IsMethod(method, "PUT"))
             {
                 var req = DeserializeBody(body, AutomationApiJsonContext.Default.CreateProfileRequest);
@@ -926,11 +1081,16 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     return;
                 }
 
-                var draft = new ProfileDraft(req.Name, req.GroupName, req.ProxyId, req.Notes, req.FingerprintOverrides)
-                    .NormalizeAndValidate();
+                var draft = new ProfileDraft(
+                    req.Name,
+                    req.GroupName,
+                    req.ProxyId,
+                    req.Notes,
+                    req.FingerprintOverrides,
+                    req.StartupUrls,
+                    req.Bookmarks).NormalizeAndValidate();
 
-                var putLock = _operationGate.GetLock(profileId);
-                await putLock.WaitAsync(ct).ConfigureAwait(false);
+                using var putGuard = await _operationGate.AcquireAsync(profileId, ct).ConfigureAwait(false);
                 try
                 {
                     var existing = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
@@ -976,10 +1136,6 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
                     return;
                 }
-                finally
-                {
-                    putLock.Release();
-                }
             }
 
             if (!IsMethod(method, "DELETE"))
@@ -988,60 +1144,53 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                 return;
             }
 
-            var opLock = _operationGate.GetLock(profileId);
-            if (!opLock.Wait(0, CancellationToken.None))
+            using var deleteGuard = _operationGate.TryAcquire(profileId);
+            if (deleteGuard is null)
             {
                 await WriteJsonErrorAsync(stream, "409 Conflict", "Profile operation is currently in progress.", null, ct)
                     .ConfigureAwait(false);
                 return;
             }
 
-            try
+            if (_launcher.IsRunning(profileId) || _launcher.IsLaunching(profileId))
             {
-                if (_launcher.IsRunning(profileId) || _launcher.IsLaunching(profileId))
-                {
-                    await WriteJsonErrorAsync(stream, "409 Conflict", "Profile is currently running or launching. Stop it before deleting.", null, ct)
-                        .ConfigureAwait(false);
-                    return;
-                }
-
-                using var lease = _leaseManager.TryAcquire(profileId);
-                if (lease is null)
-                {
-                    await WriteJsonErrorAsync(stream, "409 Conflict", "Profile is currently active or locked by another Isles Browser process.", null, ct)
-                        .ConfigureAwait(false);
-                    return;
-                }
-
-                var deleted = await _profiles.DeleteAsync(profileId, ct).ConfigureAwait(false);
-                if (!deleted)
-                {
-                    await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
-                    return;
-                }
-
-                string? diskError = null;
-                try
-                {
-                    _profileDataStore.DeleteProfileData(profileId);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    diskError = ex.Message;
-                }
-
-                await WriteJsonResponseAsync(
-                    stream,
-                    "200 OK",
-                    new AutomationApiModels.DeleteProfileResponse(true, diskError),
-                    AutomationApiJsonContext.Default.DeleteProfileResponse,
-                    ct).ConfigureAwait(false);
+                await WriteJsonErrorAsync(stream, "409 Conflict", "Profile is currently running or launching. Stop it before deleting.", null, ct)
+                    .ConfigureAwait(false);
                 return;
             }
-            finally
+
+            using var lease = _leaseManager.TryAcquire(profileId);
+            if (lease is null)
             {
-                opLock.Release();
+                await WriteJsonErrorAsync(stream, "409 Conflict", "Profile is currently active or locked by another Isles Browser process.", null, ct)
+                    .ConfigureAwait(false);
+                return;
             }
+
+            var deleted = await _profiles.DeleteAsync(profileId, ct).ConfigureAwait(false);
+            if (!deleted)
+            {
+                await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
+                return;
+            }
+
+            string? diskError = null;
+            try
+            {
+                _profileDataStore.DeleteProfileData(profileId);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                diskError = ex.Message;
+            }
+
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                new AutomationApiModels.DeleteProfileResponse(true, diskError),
+                AutomationApiJsonContext.Default.DeleteProfileResponse,
+                ct).ConfigureAwait(false);
+            return;
         }
 
         // POST /api/v1/profiles/{id}/launch or /stop
@@ -1065,66 +1214,97 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     InitialUrl: req.InitialUrl,
                     EnableRemoteDebugging: req.EnableCdp ?? true,
                     RemoteDebuggingPort: req.CdpPort,
-                    Headless: req.Headless);
+                    Headless: req.Headless,
+                    AdditionalStartupUrls: req.StartupUrls);
                 options.Validate();
 
-                var opLock = _operationGate.GetLock(profileId);
-                await opLock.WaitAsync(ct).ConfigureAwait(false);
-                try
+                using var launchGuard = await _operationGate.AcquireAsync(profileId, ct).ConfigureAwait(false);
+                var profile = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
+                if (profile is null)
                 {
-                    var profile = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
-                    if (profile is null)
-                    {
-                        await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
-                        return;
-                    }
+                    await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
+                    return;
+                }
 
-                    var settings = await _settingsStore.LoadAsync(ct).ConfigureAwait(false);
-                    var kernel = _kernelLocator.Locate(settings.KernelPath);
-                    if (kernel is null)
-                    {
-                        await WriteJsonErrorAsync(stream, "503 Service Unavailable", "No valid Chromium kernel detected.", null, ct)
-                            .ConfigureAwait(false);
-                        return;
-                    }
+                var settings = await _settingsStore.LoadAsync(ct).ConfigureAwait(false);
+                var kernel = _kernelLocator.Locate(settings.KernelPath);
+                if (kernel is null)
+                {
+                    await WriteJsonErrorAsync(stream, "503 Service Unavailable", "No valid Chromium kernel detected.", null, ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
 
-                    // 加载设置后再复核一次记录，避免与跨进程删除交错；底层 ProfileSessionManager 拿锁后亦会再次原子复核。
-                    profile = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
-                    if (profile is null)
-                    {
-                        await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
-                        return;
-                    }
+                // 加载设置后再复核一次记录，避免与跨进程删除交错；底层 ProfileSessionManager 拿锁后亦会再次原子复核。
+                profile = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
+                if (profile is null)
+                {
+                    await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
+                    return;
+                }
 
-                    var result = await _launcher.LaunchAsync(profile, kernel, settings, options, ct).ConfigureAwait(false);
-                    if (!result.Succeeded || result.Session is null)
-                    {
-                        var status = result.ExitCode == KernelSwitches.ConfigRejectedExitCode
-                            ? "422 Unprocessable Entity"
-                            : result.ErrorMessage?.Contains("not found", StringComparison.OrdinalIgnoreCase) == true
-                                ? "404 Not Found"
-                                : "409 Conflict";
-                        await WriteJsonErrorAsync(
-                            stream,
-                            status,
-                            result.ErrorMessage ?? "Failed to launch profile.",
-                            result.ExitCode,
-                            ct).ConfigureAwait(false);
-                        return;
-                    }
-
-                    await WriteJsonResponseAsync(
+                var result = await _launcher.LaunchAsync(profile, kernel, settings, options, ct).ConfigureAwait(false);
+                if (!result.Succeeded || result.Session is null)
+                {
+                    var status = result.ExitCode == KernelSwitches.ConfigRejectedExitCode
+                        ? "422 Unprocessable Entity"
+                        : result.ErrorMessage?.Contains("not found", StringComparison.OrdinalIgnoreCase) == true
+                            ? "404 Not Found"
+                            : "409 Conflict";
+                    await WriteJsonErrorAsync(
                         stream,
-                        "200 OK",
-                        result.Session,
-                        AutomationApiJsonContext.Default.ProfileSessionInfo,
+                        status,
+                        result.ErrorMessage ?? "Failed to launch profile.",
+                        result.ExitCode,
                         ct).ConfigureAwait(false);
                     return;
                 }
-                finally
+
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    result.Session,
+                    AutomationApiJsonContext.Default.ProfileSessionInfo,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (action == "clone")
+            {
+                var cloneReq = string.IsNullOrWhiteSpace(body)
+                    ? new AutomationApiModels.CloneProfileRequest()
+                    : DeserializeBody(body, AutomationApiJsonContext.Default.CloneProfileRequest)
+                        ?? new AutomationApiModels.CloneProfileRequest();
+
+                using var cloneGuard = await _operationGate.AcquireAsync(profileId, ct).ConfigureAwait(false);
+                var source = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
+                if (source is null)
                 {
-                    opLock.Release();
+                    await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
+                    return;
                 }
+
+                var clonedOverrides = RerollCloneSeeds(source.FingerprintOverrides);
+                var clonedName = !string.IsNullOrWhiteSpace(cloneReq.Name)
+                    ? cloneReq.Name.Trim()
+                    : BuildDefaultCloneName(source.Name);
+
+                var cloneDraft = new ProfileDraft(
+                    clonedName,
+                    source.GroupName,
+                    cloneReq.IncludeProxy ? source.ProxyId : null,
+                    source.Notes,
+                    clonedOverrides,
+                    source.StartupUrls,
+                    source.Bookmarks).NormalizeAndValidate();
+                var cloned = await _profiles.CreateAsync(cloneDraft, ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "201 Created",
+                    cloned,
+                    AutomationApiJsonContext.Default.BrowserProfile,
+                    ct).ConfigureAwait(false);
+                return;
             }
 
             if (action == "stop")
@@ -1212,6 +1392,74 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
             return;
         }
 
+        if (segments.Length == 4 && segments[3] == "check-all")
+        {
+            if (!IsMethod(method, "POST"))
+            {
+                await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (_proxyHealthChecker is null)
+            {
+                await WriteJsonErrorAsync(stream, "503 Service Unavailable", "Proxy health checker service is not configured.", null, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var req = string.IsNullOrWhiteSpace(body)
+                ? new AutomationApiModels.BatchCheckProxiesRequest()
+                : DeserializeBody(body, AutomationApiJsonContext.Default.BatchCheckProxiesRequest)
+                    ?? new AutomationApiModels.BatchCheckProxiesRequest();
+
+            var settings = await _settingsStore.LoadAsync(ct).ConfigureAwait(false);
+            var lookupUrl = req.LookupUrl ?? settings.IpLookupUrl;
+            IReadOnlyList<Guid> targetIds = req.ProxyIds is { Count: > 0 }
+                ? req.ProxyIds
+                : (await _proxies.ListAsync(ct).ConfigureAwait(false)).Select(p => p.Id).ToList();
+
+            var results = await _proxyHealthChecker.CheckManyAsync(targetIds, lookupUrl, req.MaxConcurrency, ct)
+                .ConfigureAwait(false);
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                new AutomationApiModels.BatchCheckProxiesResponse(results),
+                AutomationApiJsonContext.Default.BatchCheckProxiesResponse,
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (segments.Length == 5 && segments[4] == "check" && Guid.TryParse(segments[3], out var checkProxyId))
+        {
+            if (!IsMethod(method, "POST"))
+            {
+                await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (_proxyHealthChecker is null)
+            {
+                await WriteJsonErrorAsync(stream, "503 Service Unavailable", "Proxy health checker service is not configured.", null, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var req = string.IsNullOrWhiteSpace(body)
+                ? new AutomationApiModels.CheckProxyRequest()
+                : DeserializeBody(body, AutomationApiJsonContext.Default.CheckProxyRequest)
+                    ?? new AutomationApiModels.CheckProxyRequest();
+            var settings = await _settingsStore.LoadAsync(ct).ConfigureAwait(false);
+            var lookupUrl = req.LookupUrl ?? settings.IpLookupUrl;
+            var result = await _proxyHealthChecker.CheckAsync(checkProxyId, lookupUrl, ct).ConfigureAwait(false);
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                result,
+                AutomationApiJsonContext.Default.ProxyHealthCheckResult,
+                ct).ConfigureAwait(false);
+            return;
+        }
+
         await WriteJsonErrorAsync(stream, "404 Not Found", "Unknown proxies endpoint.", null, ct).ConfigureAwait(false);
     }
 
@@ -1265,6 +1513,30 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                 "200 OK",
                 new AutomationApiModels.StopSessionResponse(allStopped),
                 AutomationApiJsonContext.Default.StopSessionResponse,
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        // POST /api/v1/sessions/arrange
+        if (segments.Length == 4 && segments[3] == "arrange")
+        {
+            if (!IsMethod(method, "POST"))
+            {
+                await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var req = string.IsNullOrWhiteSpace(body)
+                ? new AutomationApiModels.ArrangeWindowsRequest()
+                : DeserializeBody(body, AutomationApiJsonContext.Default.ArrangeWindowsRequest)
+                    ?? new AutomationApiModels.ArrangeWindowsRequest();
+            var mode = ParseWindowLayoutMode(req.Mode);
+            var arrangeResult = _windowLayout.ArrangeRunningWindows(mode, req.Columns, req.ProfileIds);
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                arrangeResult,
+                AutomationApiJsonContext.Default.WindowArrangeResult,
                 ct).ConfigureAwait(false);
             return;
         }
@@ -1451,6 +1723,115 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     ct).ConfigureAwait(false);
                 return;
 
+            case "click":
+                if (!IsMethod(method, "POST"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var clickReq = DeserializeBody(body, AutomationApiJsonContext.Default.ClickRequest);
+                if (clickReq is null || string.IsNullOrWhiteSpace(clickReq.Selector))
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Field 'selector' is required.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var (clickTargetId, clickX, clickY) = await CdpClient.ClickAsync(cdpPort, clickReq.Selector, clickReq.TargetId, ct)
+                    .ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.ClickResponse(clickTargetId, clickX, clickY),
+                    AutomationApiJsonContext.Default.ClickResponse,
+                    ct).ConfigureAwait(false);
+                return;
+
+            case "type":
+                if (!IsMethod(method, "POST"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var typeReq = DeserializeBody(body, AutomationApiJsonContext.Default.TypeTextRequest);
+                if (typeReq is null)
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Request body is required.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var typeTargetId = await CdpClient.TypeAsync(
+                    cdpPort,
+                    typeReq.Selector,
+                    typeReq.Text,
+                    typeReq.ClearFirst,
+                    typeReq.PressEnter,
+                    typeReq.TargetId,
+                    ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.ActionTargetResponse(true, typeTargetId),
+                    AutomationApiJsonContext.Default.ActionTargetResponse,
+                    ct).ConfigureAwait(false);
+                return;
+
+            case "wait":
+                if (!IsMethod(method, "POST"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var waitReq = DeserializeBody(body, AutomationApiJsonContext.Default.WaitForSelectorRequest);
+                if (waitReq is null || string.IsNullOrWhiteSpace(waitReq.Selector))
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Field 'selector' is required.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var (found, waitTargetId, elapsedMs) = await CdpClient.WaitForSelectorAsync(
+                    cdpPort,
+                    waitReq.Selector,
+                    waitReq.TimeoutMs,
+                    waitReq.Visible,
+                    waitReq.TargetId,
+                    ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.WaitForSelectorResponse(found, waitTargetId, elapsedMs),
+                    AutomationApiJsonContext.Default.WaitForSelectorResponse,
+                    ct).ConfigureAwait(false);
+                return;
+
+            case "scroll":
+                if (!IsMethod(method, "POST"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var scrollReq = string.IsNullOrWhiteSpace(body)
+                    ? new AutomationApiModels.ScrollRequest()
+                    : DeserializeBody(body, AutomationApiJsonContext.Default.ScrollRequest)
+                        ?? new AutomationApiModels.ScrollRequest();
+                var scrollTargetId = await CdpClient.ScrollAsync(
+                    cdpPort,
+                    scrollReq.DeltaX,
+                    scrollReq.DeltaY,
+                    scrollReq.Selector,
+                    scrollReq.TargetId,
+                    ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.ActionTargetResponse(true, scrollTargetId),
+                    AutomationApiJsonContext.Default.ActionTargetResponse,
+                    ct).ConfigureAwait(false);
+                return;
+
             case "cdp":
                 if (!IsMethod(method, "POST"))
                 {
@@ -1493,6 +1874,278 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                 return;
         }
     }
+
+    /// <summary>分发 <c>/api/v1/templates</c> 下的预设模板 CRUD 路由。</summary>
+    /// <param name="stream">输出流。</param>
+    /// <param name="method">HTTP 方法。</param>
+    /// <param name="segments">路径段数组。</param>
+    /// <param name="body">请求正文。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>异步任务。</returns>
+    private async Task HandleTemplatesRoutesAsync(
+        NetworkStream stream,
+        string method,
+        string[] segments,
+        string body,
+        CancellationToken ct)
+    {
+        if (_templates is null)
+        {
+            await WriteJsonErrorAsync(stream, "503 Service Unavailable", "Profile template repository is not configured.", null, ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        if (segments.Length == 3)
+        {
+            if (IsMethod(method, "GET"))
+            {
+                var list = await _templates.ListAsync(ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.TemplatesListResponse(list),
+                    AutomationApiJsonContext.Default.TemplatesListResponse,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (IsMethod(method, "POST"))
+            {
+                var req = DeserializeBody(body, AutomationApiJsonContext.Default.UpsertTemplateRequest);
+                if (req is null || string.IsNullOrWhiteSpace(req.Name))
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Template 'name' is required.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var draft = new ProfileTemplateDraft(
+                    req.Name,
+                    req.Description,
+                    req.DefaultGroupName,
+                    req.FingerprintOverrides,
+                    req.StartupUrls,
+                    req.Bookmarks).NormalizeAndValidate();
+                var created = await _templates.CreateAsync(draft, ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "201 Created",
+                    created,
+                    AutomationApiJsonContext.Default.ProfileTemplate,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (segments.Length == 4 && Guid.TryParse(segments[3], out var templateId))
+        {
+            if (IsMethod(method, "PUT"))
+            {
+                var req = DeserializeBody(body, AutomationApiJsonContext.Default.UpsertTemplateRequest);
+                if (req is null || string.IsNullOrWhiteSpace(req.Name))
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Template 'name' is required.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var draft = new ProfileTemplateDraft(
+                    req.Name,
+                    req.Description,
+                    req.DefaultGroupName,
+                    req.FingerprintOverrides,
+                    req.StartupUrls,
+                    req.Bookmarks).NormalizeAndValidate();
+                var updated = await _templates.UpdateAsync(templateId, draft, ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    updated,
+                    AutomationApiJsonContext.Default.ProfileTemplate,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (IsMethod(method, "DELETE"))
+            {
+                var deleted = await _templates.DeleteAsync(templateId, ct).ConfigureAwait(false);
+                if (!deleted)
+                {
+                    await WriteJsonErrorAsync(stream, "404 Not Found", "Template not found.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    new AutomationApiModels.DeleteTemplateResponse(true),
+                    AutomationApiJsonContext.Default.DeleteTemplateResponse,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+            return;
+        }
+
+        await WriteJsonErrorAsync(stream, "404 Not Found", "Unknown templates endpoint.", null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>分发 <c>/api/v1/sync</c> 下的受控 CDP 多窗口同步器路由。</summary>
+    /// <param name="stream">输出流。</param>
+    /// <param name="method">HTTP 方法。</param>
+    /// <param name="segments">路径段数组。</param>
+    /// <param name="body">请求正文。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>异步任务。</returns>
+    private async Task HandleSyncRoutesAsync(
+        NetworkStream stream,
+        string method,
+        string[] segments,
+        string body,
+        CancellationToken ct)
+    {
+        if (segments.Length == 3)
+        {
+            if (!IsMethod(method, "GET"))
+            {
+                await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                _windowSynchronizer.GetStatus(),
+                AutomationApiJsonContext.Default.WindowSyncStatus,
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (segments.Length == 4)
+        {
+            if (segments[3] == "start")
+            {
+                if (!IsMethod(method, "POST"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var req = DeserializeBody(body, AutomationApiJsonContext.Default.StartWindowSyncRequest);
+                if (req is null)
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Sync start payload is required.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var status = await _windowSynchronizer.StartAsync(
+                    req.MasterProfileId,
+                    req.FollowerProfileIds,
+                    req.JitterMinMs,
+                    req.JitterMaxMs,
+                    ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    status,
+                    AutomationApiJsonContext.Default.WindowSyncStatus,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (segments[3] == "stop")
+            {
+                if (!IsMethod(method, "POST"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                await _windowSynchronizer.StopAsync().ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    _windowSynchronizer.GetStatus(),
+                    AutomationApiJsonContext.Default.WindowSyncStatus,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (segments[3] == "action")
+            {
+                if (!IsMethod(method, "POST"))
+                {
+                    await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var req = DeserializeBody(body, AutomationApiJsonContext.Default.BroadcastWindowSyncRequest);
+                if (req?.Action is null)
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Field 'action' is required.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var result = await _windowSynchronizer.BroadcastAsync(req.Action, req.IncludeMaster, ct).ConfigureAwait(false);
+                await WriteJsonResponseAsync(
+                    stream,
+                    "200 OK",
+                    result,
+                    AutomationApiJsonContext.Default.WindowSyncBroadcastResult,
+                    ct).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        await WriteJsonErrorAsync(stream, "404 Not Found", "Unknown sync endpoint.", null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>为克隆环境重摇三项确定性噪声种子（仅当源覆写包含任意显式种子或自定义覆写时）。</summary>
+    /// <param name="source">源环境覆写配置。</param>
+    /// <returns>种子已独立重摇的新覆写对象（空时仍返回 <see langword="null"/>，新环境将按自身 ID 派生全新默认指纹）。</returns>
+    private static FingerprintOverrides? RerollCloneSeeds(FingerprintOverrides? source)
+    {
+        if (source is null || source.IsEmpty)
+        {
+            return null;
+        }
+
+        Span<byte> bytes = stackalloc byte[12];
+        RandomNumberGenerator.Fill(bytes);
+        return source with
+        {
+            CanvasSeed = BitConverter.ToInt32(bytes[..4]),
+            ClientRectsSeed = BitConverter.ToInt32(bytes[4..8]),
+            AudioSeed = BitConverter.ToInt32(bytes[8..12]),
+        };
+    }
+
+    /// <summary>生成遵守最大长度限制的默认克隆环境名。</summary>
+    /// <param name="sourceName">源环境名称。</param>
+    /// <returns>合法新环境名。</returns>
+    private static string BuildDefaultCloneName(string sourceName)
+    {
+        const string suffix = " (Copy)";
+        var trimmed = (sourceName ?? "Profile").Trim();
+        var maxBase = ProfileDraft.MaxNameLength - suffix.Length;
+        return trimmed.Length > maxBase ? trimmed[..maxBase] + suffix : trimmed + suffix;
+    }
+
+    /// <summary>解析窗口排布模式字符串。</summary>
+    /// <param name="rawMode">模式字符串。</param>
+    /// <returns>强类型 <see cref="WindowLayoutMode"/>。</returns>
+    private static WindowLayoutMode ParseWindowLayoutMode(string? rawMode) =>
+        rawMode?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "grid" => WindowLayoutMode.Grid,
+            "horizontal" or "h" => WindowLayoutMode.Horizontal,
+            "vertical" or "v" => WindowLayoutMode.Vertical,
+            "cascade" or "c" => WindowLayoutMode.Cascade,
+            _ => throw new ArgumentException($"Unsupported window layout mode '{rawMode}'. Use grid, horizontal, vertical, or cascade."),
+        };
 
     /// <summary>
     /// 仅读取并解析 HTTP/1.1 请求行与安全请求头（在鉴权和 Host/Origin 校验通过前绝不分配正文缓冲区）。

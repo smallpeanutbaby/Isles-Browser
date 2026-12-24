@@ -8,9 +8,10 @@
 
 <p>
   <img src="https://img.shields.io/badge/Bind-127.0.0.1%20Loopback-18181B?style=flat-square" alt="Loopback Only" />
-  <img src="https://img.shields.io/badge/HTTP%20API-19%20Endpoints-0F766E?style=flat-square" alt="19 HTTP Endpoints" />
-  <img src="https://img.shields.io/badge/CLI-19%20Commands-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="19 CLI Commands" />
-  <img src="https://img.shields.io/badge/MCP-14%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="14 MCP Tools" />
+  <img src="https://img.shields.io/badge/HTTP%20API-39%20Endpoints-0F766E?style=flat-square" alt="39 HTTP Endpoints" />
+  <img src="https://img.shields.io/badge/CLI-29%20Commands-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="29 CLI Commands" />
+  <img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="20 MCP Tools" />
+  <img src="https://img.shields.io/badge/OpenAPI-3.1%20%2B%20TS%2FPy%20SDK-2563EB?style=flat-square" alt="OpenAPI 3.1 + TS/Py SDK" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22+" />
 </p>
 
@@ -53,15 +54,16 @@ Isles Browser ships an **opt-in (disabled by default)**, strictly **loopback-onl
 4. [Authenticated Loopback HTTP API Reference](#4-authenticated-loopback-http-api-reference)
 5. [Native CLI (`isles`) Command Reference](#5-native-cli-isles-command-reference)
 6. [Cookie Export / Import & Session Portability](#6-cookie-export--import--session-portability)
-7. [JS Automation Runner (`isles run`)](#7-js-automation-runner-isles-run)
-8. [Native stdio MCP Server (`isles mcp`) & All 14 Tools](#8-native-stdio-mcp-server-isles-mcp--all-14-tools)
+7. [JS Automation & Batch Runner (`isles run` / `isles batch run`)](#7-js-automation-runner-isles-run)
+8. [Native stdio MCP Server (`isles mcp`) & All 20 Tools](#8-native-stdio-mcp-server-isles-mcp--all-20-tools)
 9. [Security Boundaries, Known Limits & FAQ](#9-security-boundaries-known-limits--faq)
 
 ---
 
 ## 1. Prerequisites & Building `isles.exe`
 
-- **OS**: Windows 10 / 11 x64
+- **OS**: Windows 10 / 11 x64 (full Desktop GUI + prebuilt Chromium 159 kernel); `IslesBrowser.Core`, `IslesBrowser.Infrastructure`, and `IslesBrowser.Cli` (including HTTP API, MCP, POSIX `--fury-fp-fd` pipes, and AES-256-GCM local secret store) also build and run on Linux and macOS
+- **OpenAPI 3.1 & Zero-Dependency SDKs**: Complete machine-readable contract in [docs/openapi.yaml](openapi.yaml), paired with the zero-dependency TypeScript/ESM client [sdk/typescript/isles-client.mjs](../sdk/typescript/isles-client.mjs) (`.d.ts` included) and stdlib Python 3.10+ client [sdk/python/isles_browser/client.py](../sdk/python/isles_browser/client.py)
 - **Ready Isles Chromium Kernel**: Configured via Desktop Settings, synced into `kernel/current/`, or specified via `ISLES_KERNEL_PATH`
 - **Node.js ≥ 22** (required for the zero-dependency global-`WebSocket` driver in `automation/isles-runtime.mjs`; if `playwright` or `playwright-core` is installed in Node's resolution path, the runner upgrades automatically)
 
@@ -178,21 +180,33 @@ Implemented without external HTTP frameworks in [LocalAutomationApiServer.cs](..
   - Max headers: `8 KB`; max body: `256 KB` default, `512 KB` for `/api/v1/proxies/import`, `4 MB` for `/api/v1/sessions/{id}/cookies` (`413 Content Too Large`).
   - Max concurrent connections: `32` (`503`); per-request server timeout: `25s` (`504 Gateway Timeout`).
 
-### All 19 HTTP Endpoints
+### All 39 HTTP Endpoints (Full OpenAPI 3.1 in [openapi.yaml](openapi.yaml))
 
 | Method | Path | Purpose | Body | Success |
 |---|---|---|---|---|
 | `GET` | `/api/v1/health` | Server, kernel, and active-session health | None | `200 OK` |
 | `GET` | `/api/v1/profiles` | List profiles with live running/CDP state | None | `200 OK` |
-| `POST` | `/api/v1/profiles` | Create an isolated profile (optional `fingerprintOverrides`) | `CreateProfileRequest` | `201 Created` |
-| `PUT` | `/api/v1/profiles/{id}` | **Full replacement** of profile fields and optional `fingerprintOverrides` (omitting `groupName`, `proxyId`, `notes`, or `fingerprintOverrides` clears them to `null`; supports optional `expectedUpdatedAt` optimistic concurrency guard returning `409 Conflict`; 75-rule pre-flight validated) | `CreateProfileRequest` | `200 OK` |
+| `POST` | `/api/v1/profiles` | Create an isolated profile (optional `fingerprintOverrides`, `startupUrls`, `bookmarks`) | `CreateProfileRequest` | `201 Created` |
+| `POST` | `/api/v1/profiles/bulk-proxy` | Atomically reassign proxy binding across multiple profiles (`null` = direct) | `BulkAssignProxyRequest` | `200 OK` |
+| `POST` | `/api/v1/profiles/bulk-group` | Atomically update group assignment across multiple profiles | `BulkAssignGroupRequest` | `200 OK` |
+| `GET` | `/api/v1/profiles/{id}` | Fetch a single profile and its live running session state | None | `200 OK` |
+| `PUT` | `/api/v1/profiles/{id}` | **Full replacement** of profile fields and optional `fingerprintOverrides`/`startupUrls`/`bookmarks` (omitted fields clear to `null`; optional `expectedUpdatedAt` returns `409 Conflict` on staleness; 75-rule pre-flight validated) | `CreateProfileRequest` | `200 OK` |
 | `DELETE` | `/api/v1/profiles/{id}` | Delete a stopped profile and its local folder | None | `200 OK` |
-| `POST` | `/api/v1/profiles/{id}/launch` | Launch (or reuse) a profile with optional CDP | `LaunchProfileRequest` (optional) | `200 OK` |
+| `POST` | `/api/v1/profiles/{id}/clone` | Clone a profile with a new GUID, re-rolled explicit noise seeds, and copied startup URLs/bookmarks | `CloneProfileRequest` (optional) | `201 Created` |
+| `POST` | `/api/v1/profiles/{id}/launch` | Launch (or reuse) a profile with optional CDP and extra startup URLs | `LaunchProfileRequest` (optional) | `200 OK` |
 | `POST` | `/api/v1/profiles/{id}/stop` | Gracefully stop a profile (optional `expectedSessionId`) | `StopProfileRequest` (optional) | `200 OK` |
-| `GET` | `/api/v1/proxies` | List saved proxies (redacted, no passwords) | None | `200 OK` |
-| `POST` | `/api/v1/proxies/import` | Batch import proxy lines (DPAPI encrypted) | `{ "lines": "..." }` | `200 OK` |
+| `GET` | `/api/v1/proxies` | List saved proxies and last health snapshot (redacted, no passwords) | None | `200 OK` |
+| `POST` | `/api/v1/proxies/import` | Batch import proxy lines (encrypted at rest) | `{ "lines": "..." }` | `200 OK` |
+| `POST` | `/api/v1/proxies/check-all` | Concurrently check reachability, latency, and egress geo-IP for all/selected proxies and persist snapshots | `BatchCheckProxiesRequest` (optional) | `200 OK` |
+| `POST` | `/api/v1/proxies/{id}/check` | Check reachability & latency of a single proxy (falls back to TCP check when lookup URL is empty) | `CheckProxyRequest` (optional) | `200 OK` |
+| `GET` | `/api/v1/templates` | List reusable profile & fingerprint templates | None | `200 OK` |
+| `POST` | `/api/v1/templates` | Create a reusable profile & fingerprint template | `UpsertTemplateRequest` | `201 Created` |
+| `PUT` | `/api/v1/templates/{id}` | Update an existing profile template | `UpsertTemplateRequest` | `200 OK` |
+| `DELETE` | `/api/v1/templates/{id}` | Delete a profile template | None | `200 OK` |
+| `GET` | `/api/v1/hardware-corpus` | Retrieve all 18 desktop GPU presets and 14 market-weighted hardware archetypes | None | `200 OK` |
 | `GET` | `/api/v1/sessions` | List active sessions & loopback CDP endpoints | None | `200 OK` |
 | `POST` | `/api/v1/sessions/stop-all` | Gracefully stop all active sessions & relays | None | `200 OK` |
+| `POST` | `/api/v1/sessions/arrange` | Tile or cascade running browser windows (`grid`, `horizontal`, `vertical`, `cascade`) | `ArrangeWindowsRequest` (optional) | `200 OK` |
 | `GET` | `/api/v1/sessions/{id}/targets` | List open CDP page/worker targets | None | `200 OK` |
 | `GET` | `/api/v1/sessions/{id}/cookies` | Export all cookies as standardized JSON envelope | None | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/cookies` | Import cookies (JSON / Playwright `storageState` / Netscape `cookies.txt`) | Raw text (up to 4 MB) | `200 OK` |
@@ -200,7 +214,15 @@ Implemented without external HTTP frameworks in [LocalAutomationApiServer.cs](..
 | `POST` | `/api/v1/sessions/{id}/observe` | Capture structured DOM/viewport observation (+ optional PNG) | `ObserveRequest` (optional) | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/eval` | Evaluate JavaScript expression and return JSON value | `EvalRequest` | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/screenshot` | Capture PNG screenshot (Base64) | `ScreenshotRequest` (optional) | `200 OK` |
+| `POST` | `/api/v1/sessions/{id}/click` | Click a visible DOM element matching a CSS selector via CDP mouse events | `ClickRequest` | `200 OK` |
+| `POST` | `/api/v1/sessions/{id}/type` | Focus optional CSS selector and type text via CDP `Input.insertText` | `TypeTextRequest` | `200 OK` |
+| `POST` | `/api/v1/sessions/{id}/wait` | Poll until a CSS selector matches (optional visibility & timeout) | `WaitForSelectorRequest` | `200 OK` |
+| `POST` | `/api/v1/sessions/{id}/scroll` | Dispatch a mouse wheel scroll event via CDP | `ScrollRequest` (optional) | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/cdp` | Raw CDP command passthrough (`browser` or `page` scope) | `CdpCommandRequest` | `200 OK` |
+| `GET` | `/api/v1/sync` | Query controlled-CDP multi-window synchronizer status | None | `200 OK` |
+| `POST` | `/api/v1/sync/start` | Start master-to-follower controlled-CDP synchronization with CSPRNG jitter | `StartWindowSyncRequest` | `200 OK` |
+| `POST` | `/api/v1/sync/stop` | Stop controlled-CDP multi-window synchronizer | None | `200 OK` |
+| `POST` | `/api/v1/sync/action` | Explicitly broadcast a navigate/click/type/scroll/eval action to the active sync group | `BroadcastWindowSyncRequest` | `200 OK` |
 
 ### Common Error Status Codes
 
@@ -257,12 +279,21 @@ Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/profiles/$($profile
 | `mcp` | `isles mcp` | No (reuses daemon if running, else in-process) |
 | `profiles list` | `isles profiles list [--json]` | No |
 | `profiles create` | `isles profiles create <name> [--group <g>] [--proxy <guid>] [--notes <n>] [--json]` | No |
+| `profiles clone` | `isles profiles clone <id\|name> [--name <newName>] [--no-proxy] [--json]` | No (fresh GUID & re-rolled explicit noise seeds) |
 | `profiles delete` | `isles profiles delete <id\|name> [--json]` | No (guards via cross-process lease lock) |
 | `proxies list` | `isles proxies list [--json]` | No |
 | `proxies import` | `isles proxies import --in <proxies.txt> [--json]` | No |
+| `proxies check` | `isles proxies check [<id\|all>] [--lookup-url <url>] [--concurrency <n>] [--json]` | No (persists latency & egress health snapshots) |
+| `templates list` | `isles templates list [--json]` | No |
+| `templates create` | `isles templates create <name> [--desc <d>] [--group <g>] [--from-profile <id\|name>] [--json]` | No |
+| `templates delete` | `isles templates delete <id\|name> [--json]` | No |
 | `launch` | `isles launch <id\|name> [--url <http(s)://...>] [--cdp\|--no-cdp] [--cdp-port <p>] [--headless] [--wait] [--json]` | **Yes** unless `--wait` is passed |
 | `stop` | `isles stop <id\|name> \| --all [--json]` | **Yes** |
 | `sessions` | `isles sessions [--json]` | No (returns empty list if no daemon) |
+| `sessions arrange` | `isles sessions arrange [--mode grid\|horizontal\|vertical\|cascade] [--cols <n>] [--json]` | **Yes** |
+| `sync status` | `isles sync status [--json]` | **Yes** |
+| `sync start` | `isles sync start <master> <follower1> [...] [--jitter-min <ms>] [--jitter-max <ms>] [--json]` | **Yes** |
+| `sync stop` | `isles sync stop [--json]` | **Yes** |
 | `targets` | `isles targets <id\|name> [--json]` | **Yes** |
 | `navigate` | `isles navigate <id\|name> <url> [--target <id>] [--json]` | **Yes** |
 | `observe` | `isles observe <id\|name> [--target <id>] [--screenshot <pngPath>] [--json]` | **Yes** |
@@ -271,6 +302,7 @@ Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/profiles/$($profile
 | `cookies export` | `isles cookies export <id\|name> [--out <cookies.json>] [--json]` | **Yes** |
 | `cookies import` | `isles cookies import <id\|name> --in <cookies.json\|cookies.txt> [--json]` | **Yes** |
 | `run` | `isles run <script.mjs> --profile <id\|name> [--artifacts <dir>] [--url <url>] [--headless] [--keep-open] [--node <path>] [--json]` | No (`--keep-open` requires daemon) |
+| `batch run` | `isles batch run <script.mjs> (--profiles <a,b> \| --group <g> \| --all) [--concurrency 3] [--url <url>] [--headless] [--artifacts <dir>] [--report-out <json>] [--markdown-out <md>] [--json]` | No (concurrent runner with JSON + Markdown summary reports) |
 
 ---
 
@@ -308,7 +340,7 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 
 ---
 
-## 8. Native stdio MCP Server (`isles mcp`) & All 14 Tools
+## 8. Native stdio MCP Server (`isles mcp`) & All 20 Tools
 
 [McpServer.cs](../src/IslesBrowser.Cli/McpServer.cs) implements a zero-dependency stdio JSON-RPC 2.0 MCP server (`protocolVersion: "2024-11-05"`, methods `initialize`, `ping`, `tools/list`, `tools/call`).
 
@@ -325,13 +357,14 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 }
 ```
 
-### Complete Tool Table (14 Tools)
+### Complete Tool Table (20 Tools)
 
 | Tool | Description | Arguments (`*` = required) |
 |---|---|---|
 | `isles_diagnose` | Inspect kernel, SQLite workspace, and daemon health | None |
 | `isles_list_profiles` | List all profiles with running session & CDP status | None |
 | `isles_create_profile` | Create a new isolated profile | `name*` (string), `groupName` (string), `proxyId` (string GUID), `notes` (string) |
+| `isles_update_profile` | Incrementally update profile metadata, proxy, startup URLs, or fine-grained fingerprint overrides (omitted fields stay unchanged; uses optimistic concurrency) | `profile*` (string), `name` (string), `groupName` (string), `proxyId` (string), `notes` (string), `startupUrls` (string), `fingerprintOverrides` (string) |
 | `isles_delete_profile` | Delete a stopped profile and clean up local folder | `profile*` (string: GUID / unique prefix / name) |
 | `isles_launch_profile` | Launch a profile with loopback CDP enabled | `profile*` (string), `initialUrl` (string), `cdpPort` (integer, `0` = auto), `headless` (boolean) |
 | `isles_stop_profile` | Gracefully stop a running profile & proxy relay | `profile*` (string) |
@@ -343,6 +376,34 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 | `isles_screenshot` | Capture PNG screenshot (returns Base64 or saves to `outputPath`) | `profile*` (string), `targetId` (string), `fullPage` (boolean), `outputPath` (string) |
 | `isles_export_cookies` | Export all cookies from a running profile as JSON | `profile*` (string) |
 | `isles_import_cookies` | Import JSON / Playwright `storageState` / Netscape cookies | `profile*` (string), `cookies*` (string) |
+| `isles_click` | Click a visible DOM element matching a CSS selector via CDP mouse events | `profile*` (string), `selector*` (string), `targetId` (string) |
+| `isles_type` | Focus optional CSS selector and type text via CDP `Input.insertText` | `profile*` (string), `text*` (string), `selector` (string), `clearFirst` (boolean), `pressEnter` (boolean), `targetId` (string) |
+| `isles_wait_for` | Poll until a CSS selector appears (optionally visible) or times out | `profile*` (string), `selector*` (string), `timeoutMs` (integer, default `10000`), `visible` (boolean, default `true`), `targetId` (string) |
+| `isles_scroll` | Dispatch a mouse wheel scroll event via CDP | `profile*` (string), `deltaX` (number, default `0`), `deltaY` (number, default `480`), `selector` (string), `targetId` (string) |
+| `isles_arrange_windows` | Tile or cascade all running managed browser windows | `mode` (`grid`/`horizontal`/`vertical`/`cascade`, default `grid`), `columns` (integer, `1..8`) |
+
+### Zero-Dependency TypeScript & Python SDKs
+
+- **TypeScript / Node.js ≥ 22** ([sdk/typescript/isles-client.mjs](../sdk/typescript/isles-client.mjs) + [isles-client.d.ts](../sdk/typescript/isles-client.d.ts)):
+
+```javascript
+import { IslesClient } from './sdk/typescript/isles-client.mjs';
+
+const client = IslesClient.discover();
+const { gpuPresets, archetypes } = await client.getHardwareCorpus();
+const profile = await client.createProfile({ name: 'SDK-TS-01', startupUrls: ['https://example.com'] });
+await client.arrangeWindows({ mode: 'grid', columns: 2 });
+```
+
+- **Python ≥ 3.10** (stdlib-only, zero third-party deps, [sdk/python/isles_browser/client.py](../sdk/python/isles_browser/client.py)):
+
+```python
+from isles_browser import IslesClient
+
+client = IslesClient.discover()  # bypasses system proxies explicitly for loopback safety
+print(client.get_health())
+print(client.check_all_proxies(max_concurrency=4))
+```
 
 ---
 

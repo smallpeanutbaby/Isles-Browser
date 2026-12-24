@@ -17,6 +17,16 @@ public static class KernelSwitches
     public const string OsCryptHandle = "--fury-oscrypt-file-handle";
 
     /// <summary>
+    /// POSIX（Linux / macOS）下传入指纹配置匿名管道文件描述符的开关名（由 Fury 补丁 0001 定义）。
+    /// </summary>
+    public const string FingerprintFd = "--fury-fp-fd";
+
+    /// <summary>
+    /// POSIX（Linux / macOS）下传入 32 字节 os_crypt 密钥匿名管道文件描述符的开关名（由 Fury 补丁 0110 定义）。
+    /// </summary>
+    public const string OsCryptFd = "--fury-oscrypt-fd";
+
+    /// <summary>
     /// 仅限本地开发调试使用的无指纹配置放行开关（由 <c>isles-0010</c> 定义）。
     /// </summary>
     public const string AllowUnconfiguredDevOnly = "--isles-allow-unconfigured";

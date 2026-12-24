@@ -2,7 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <RootNamespace>IslesBrowser.Desktop</RootNamespace>
-    <ApplicationIcon>Assets\isles-browser.ico</ApplicationIcon>
+    <ApplicationIcon>Assets/isles-browser.ico</ApplicationIcon>
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
     <!-- 仅桌面端支持通过 -p:NativeAot=true 转发启用 NativeAOT，避免透传到类库与测试工程 -->
     <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>

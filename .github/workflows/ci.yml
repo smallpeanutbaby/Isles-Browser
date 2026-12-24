@@ -107,7 +107,7 @@ jobs:
           }
           ./kernel/scripts/check-config-keys.ps1
 
-      - name: Verify Node.js (>= 22) automation runtime syntax
+      - name: Verify Node.js (>= 22) automation runtime and SDK syntax
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -117,8 +117,12 @@ jobs:
             Write-Error "Zero-dependency automation/isles-runtime.mjs requires Node.js >= 22 (built-in global WebSocket); found $nodeVer"
             exit 1
           }
-          foreach ($f in @('automation/isles-runtime.mjs', 'automation/runner.mjs', 'automation/examples/check-fingerprint.mjs')) {
+          foreach ($f in @('automation/isles-runtime.mjs', 'automation/runner.mjs', 'automation/examples/check-fingerprint.mjs', 'sdk/typescript/isles-client.mjs')) {
             node --check $f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (Get-Command python -ErrorAction SilentlyContinue) {
+            python -m py_compile sdk/python/isles_browser/__init__.py sdk/python/isles_browser/client.py
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
@@ -127,5 +131,58 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: test-results-windows
+          path: artifacts/test-results/**/*.trx
+          retention-days: 14
+
+  cross-platform-core-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CI: "true"
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Restore dependencies (locked mode)
+        run: dotnet restore IslesBrowser.sln --locked-mode
+
+      - name: Build full solution (Core, Infrastructure, CLI, Desktop, Tests)
+        run: dotnet build IslesBrowser.sln --configuration Release --no-restore
+
+      - name: Run cross-platform Core, Infrastructure, CLI, API & SDK tests
+        run: >-
+          dotnet test IslesBrowser.sln --configuration Release --no-build --verbosity normal
+          --filter "FullyQualifiedName!~DesktopShellSmokeTests&FullyQualifiedName!~DpapiSecretProtectorTests&FullyQualifiedName!~KernelScriptsTests&FullyQualifiedName!~ReleasePackagingTests&FullyQualifiedName!~LocalKernelLocatorTests&FullyQualifiedName!~RealKernelCdpEndToEndTests"
+          --logger "trx;LogFileName=test-results-${{ matrix.os }}.trx"
+          --results-directory artifacts/test-results
+
+      - name: Smoke-test headless CLI and SDKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --project src/IslesBrowser.Cli/IslesBrowser.Cli.csproj -c Release --no-build -- --help | grep -q "Isles Browser CLI"
+          node --check automation/isles-runtime.mjs
+          node --check automation/runner.mjs
+          node --check sdk/typescript/isles-client.mjs
+          python3 -m py_compile sdk/python/isles_browser/__init__.py sdk/python/isles_browser/client.py
+
+      - name: Upload cross-platform test results (TRX)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-${{ matrix.os }}
           path: artifacts/test-results/**/*.trx
           retention-days: 14

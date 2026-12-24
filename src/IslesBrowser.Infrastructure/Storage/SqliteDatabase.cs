@@ -9,9 +9,10 @@ namespace IslesBrowser.Infrastructure.Storage;
 public sealed class SqliteDatabase : IWorkspaceInitializer
 {
     /// <summary>
-    /// 当前支持的最新本地数据库结构版本号（v2 新增 <c>profiles.fingerprint_overrides</c> 细粒度指纹覆写列）。
+    /// 当前支持的最新本地数据库结构版本号（v2 新增 <c>profiles.fingerprint_overrides</c>，
+    /// v3 新增启动页与书签列、代理健康快照列及 <c>profile_templates</c> 预设模板表）。
     /// </summary>
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     private const int BusyTimeoutMilliseconds = 5000;
 
@@ -91,6 +92,11 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
         if (version < 2)
         {
             await ApplyMigrationV2Async(conn, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (version < 3)
+        {
+            await ApplyMigrationV3Async(conn, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -209,5 +215,119 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
         }
 
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 在单个事务中执行 v3 结构迁移：为 <c>profiles</c> 幂等添加 <c>startup_urls</c>/<c>bookmarks</c> 列，
+    /// 为 <c>proxies</c> 幂等添加健康检查快照列，创建 <c>profile_templates</c> 表并写入 <c>user_version = 3</c>。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>迁移完成后的异步任务。</returns>
+    private static async Task ApplyMigrationV3Async(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            var profileCols = await ReadColumnNamesAsync(conn, tx, "profiles", cancellationToken).ConfigureAwait(false);
+            if (!profileCols.Contains("startup_urls"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE profiles ADD COLUMN startup_urls TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!profileCols.Contains("bookmarks"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE profiles ADD COLUMN bookmarks TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            var proxyCols = await ReadColumnNamesAsync(conn, tx, "proxies", cancellationToken).ConfigureAwait(false);
+            (string ColName, string SqlType)[] proxyHealthCols =
+            [
+                ("last_check_ok", "INTEGER NULL"),
+                ("last_check_latency_ms", "INTEGER NULL"),
+                ("last_check_ip", "TEXT NULL"),
+                ("last_check_country", "TEXT NULL"),
+                ("last_check_timezone", "TEXT NULL"),
+                ("last_checked_at", "TEXT NULL"),
+                ("last_check_error", "TEXT NULL"),
+            ];
+            foreach (var (colName, sqlType) in proxyHealthCols)
+            {
+                if (!proxyCols.Contains(colName))
+                {
+                    await ExecuteNonQueryAsync(conn, tx, $"ALTER TABLE proxies ADD COLUMN {colName} {sqlType};", cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            await ExecuteNonQueryAsync(
+                conn,
+                tx,
+                """
+                CREATE TABLE IF NOT EXISTS profile_templates (
+                    id                    TEXT PRIMARY KEY,
+                    name                  TEXT NOT NULL,
+                    description           TEXT NULL,
+                    default_group_name    TEXT NULL,
+                    fingerprint_overrides TEXT NULL,
+                    startup_urls          TEXT NULL,
+                    bookmarks             TEXT NULL,
+                    created_at            TEXT NOT NULL,
+                    updated_at            TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_profile_templates_created_at ON profile_templates(created_at DESC);
+                PRAGMA user_version = 3;
+                """,
+                cancellationToken).ConfigureAwait(false);
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>读取指定 SQLite 表的现有列名集合（忽略大小写）。</summary>
+    /// <param name="conn">SQLite 连接。</param>
+    /// <param name="tx">活动事务。</param>
+    /// <param name="tableName">表名。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>列名集合。</returns>
+    private static async Task<HashSet<string>> ReadColumnNamesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string tableName,
+        CancellationToken cancellationToken)
+    {
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"PRAGMA table_info({tableName});";
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            cols.Add(reader.GetString(1));
+        }
+
+        return cols;
+    }
+
+    /// <summary>在给定事务内执行单条 DDL/PRAGMA 语句。</summary>
+    /// <param name="conn">SQLite 连接。</param>
+    /// <param name="tx">活动事务。</param>
+    /// <param name="sql">SQL 语句。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>异步任务。</returns>
+    private static async Task ExecuteNonQueryAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string sql,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = sql;
+        await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 }

@@ -44,4 +44,35 @@ public interface IKernelProcessLauncher
         string? initialUrl = null,
         int? remoteDebuggingPort = null,
         bool headless = false);
+
+    /// <summary>
+    /// 支持一次性打开多个默认启动页 URL 的管道启动重载；未重写该方法的实现自动兼容回退至首个 URL。
+    /// </summary>
+    /// <param name="executablePath">已验证的内核可执行文件路径。</param>
+    /// <param name="userDataDirectory">环境隔离资料目录。</param>
+    /// <param name="fingerprintJson">已通过预检的指纹人格 JSON 文本。</param>
+    /// <param name="osCryptKey">32 字节环境 Cookie 加密密钥。</param>
+    /// <param name="localSocks5Port">可选本机 SOCKS5 中继端口。</param>
+    /// <param name="startupUrls">有序且均已校验的绝对 <c>http(s)://</c> 启动页列表。</param>
+    /// <param name="remoteDebuggingPort">可选本地回环 CDP 调试端口。</param>
+    /// <param name="headless">是否以无头模式启动。</param>
+    /// <returns>已启动的受管进程抽象句柄。</returns>
+    IKernelProcess StartWithPipes(
+        string executablePath,
+        string userDataDirectory,
+        string fingerprintJson,
+        byte[] osCryptKey,
+        int? localSocks5Port,
+        IReadOnlyList<string>? startupUrls,
+        int? remoteDebuggingPort = null,
+        bool headless = false) =>
+        StartWithPipes(
+            executablePath,
+            userDataDirectory,
+            fingerprintJson,
+            osCryptKey,
+            localSocks5Port,
+            startupUrls is { Count: > 0 } ? startupUrls[0] : null,
+            remoteDebuggingPort,
+            headless);
 }

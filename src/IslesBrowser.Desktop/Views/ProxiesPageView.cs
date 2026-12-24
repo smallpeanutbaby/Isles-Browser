@@ -25,6 +25,12 @@ internal static class ProxiesPageView
     /// <param name="boundProfileCounts">
     /// 按代理标识索引的已绑定浏览器环境数量字典。
     /// </param>
+    /// <param name="checkingIds">
+    /// 当前正在执行测速的代理标识集合。
+    /// </param>
+    /// <param name="checkingAll">
+    /// 是否正在执行全量批量测速。
+    /// </param>
     /// <param name="searchQuery">
     /// 当前搜索关键字。
     /// </param>
@@ -33,6 +39,12 @@ internal static class ProxiesPageView
     /// </param>
     /// <param name="onRefresh">
     /// 刷新回调。
+    /// </param>
+    /// <param name="onCheckAll">
+    /// 一键批量检测全部代理回调。
+    /// </param>
+    /// <param name="onCheckSingle">
+    /// 单条代理测速回调。
     /// </param>
     /// <param name="onOpenBatchImport">
     /// 打开批量导入代理弹窗回调。
@@ -50,9 +62,13 @@ internal static class ProxiesPageView
         string locale,
         IReadOnlyList<ProxyServer> proxies,
         IReadOnlyDictionary<Guid, int> boundProfileCounts,
+        IReadOnlySet<Guid> checkingIds,
+        bool checkingAll,
         string searchQuery,
         Action<string> onSearchChanged,
         Action onRefresh,
+        Action onCheckAll,
+        Action<Guid, string> onCheckSingle,
         Action onOpenBatchImport,
         Action onOpenCreate,
         Action<Guid, string, int> onDelete)
@@ -69,7 +85,7 @@ internal static class ProxiesPageView
 
         Node contentNode = filtered.Count == 0
             ? BuildEmptyState(locale, proxies.Count == 0, onOpenCreate)
-            : BuildTable(locale, filtered, boundProfileCounts, onDelete);
+            : BuildTable(locale, filtered, boundProfileCounts, checkingIds, onCheckSingle, onDelete);
 
         return new Div
         {
@@ -152,6 +168,27 @@ internal static class ProxiesPageView
                                     Placeholder = ShellLocalization.T(locale, "proxies.searchPlaceholder"),
                                     Value = searchQuery,
                                     ValueChanged = onSearchChanged,
+                                },
+                            ],
+                        },
+                        new ArcButton
+                        {
+                            Variant = ButtonVariant.Secondary,
+                            Size = ControlSize.Small,
+                            Disabled = checkingAll || proxies.Count == 0,
+                            OnClick = _ => onCheckAll(),
+                            Children =
+                            [
+                                new Div
+                                {
+                                    Class = "isles-btn-content",
+                                    Children =
+                                    [
+                                        new Icon(ArcIcons.ShieldCheck) { Size = "14px" },
+                                        new Text(checkingAll
+                                            ? ShellLocalization.T(locale, "proxies.checking")
+                                            : ShellLocalization.T(locale, "proxies.checkAllBtn")),
+                                    ],
                                 },
                             ],
                         },
@@ -245,6 +282,12 @@ internal static class ProxiesPageView
     /// <param name="boundProfileCounts">
     /// 按代理标识索引的已绑定浏览器环境数量字典。
     /// </param>
+    /// <param name="checkingIds">
+    /// 当前正在测速的代理标识集合。
+    /// </param>
+    /// <param name="onCheckSingle">
+    /// 单条代理测速回调。
+    /// </param>
     /// <param name="onDelete">
     /// 删除代理回调。
     /// </param>
@@ -255,6 +298,8 @@ internal static class ProxiesPageView
         string locale,
         IReadOnlyList<ProxyServer> filtered,
         IReadOnlyDictionary<Guid, int> boundProfileCounts,
+        IReadOnlySet<Guid> checkingIds,
+        Action<Guid, string> onCheckSingle,
         Action<Guid, string, int> onDelete)
     {
         var rows = new List<Node>(filtered.Count);
@@ -262,6 +307,7 @@ internal static class ProxiesPageView
         {
             var item = proxy;
             var boundCount = boundProfileCounts.GetValueOrDefault(item.Id);
+            var isChecking = checkingIds.Contains(item.Id);
             var createdDisplay = item.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
             var titleLineChildren = new List<Node>
@@ -272,6 +318,32 @@ internal static class ProxiesPageView
             if (boundCount > 0)
             {
                 titleLineChildren.Add(new Text(ShellLocalization.Tf(locale, "proxies.boundProfiles", boundCount)) { Class = "isles-inline-tag" });
+            }
+
+            if (item.LastHealth is { } health)
+            {
+                if (health.Ok)
+                {
+                    var ms = health.LatencyMs.HasValue
+                        ? $"{health.LatencyMs.Value.ToString(CultureInfo.InvariantCulture)} ms"
+                        : "OK";
+                    var geo = string.Join(
+                        " · ",
+                        new[] { ms, health.CountryCode, health.EgressIp }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                    titleLineChildren.Add(new Text(geo) { Class = "isles-health-ok" });
+                }
+                else
+                {
+                    var errText = string.IsNullOrWhiteSpace(health.ErrorMessage)
+                        ? ShellLocalization.T(locale, "proxies.health.failed")
+                        : health.ErrorMessage;
+                    if (errText.Length > 36)
+                    {
+                        errText = errText[..36] + "…";
+                    }
+
+                    titleLineChildren.Add(new Text(errText) { Class = "isles-health-fail" });
+                }
             }
 
             rows.Add(new Div
@@ -307,6 +379,14 @@ internal static class ProxiesPageView
                         Class = "isles-col-actions",
                         Children =
                         [
+                            new ArcButton
+                            {
+                                Variant = ButtonVariant.Secondary,
+                                Size = ControlSize.Small,
+                                Disabled = isChecking,
+                                OnClick = _ => onCheckSingle(item.Id, item.Name),
+                                Children = [new Text(isChecking ? ShellLocalization.T(locale, "proxies.checking") : ShellLocalization.T(locale, "proxies.action.check"))],
+                            },
                             new ArcTooltip
                             {
                                 Content = ShellLocalization.T(locale, "proxies.action.delete"),

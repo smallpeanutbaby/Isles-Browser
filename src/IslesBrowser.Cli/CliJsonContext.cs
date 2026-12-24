@@ -10,6 +10,8 @@ namespace IslesBrowser.Cli;
 [JsonSerializable(typeof(CliOutputModels.ServeReadyResult))]
 [JsonSerializable(typeof(CliOutputModels.ScreenshotFileResult))]
 [JsonSerializable(typeof(CliOutputModels.CookieExportFileResult))]
+[JsonSerializable(typeof(CliOutputModels.BatchRunProfileResult))]
+[JsonSerializable(typeof(CliOutputModels.BatchRunSummary))]
 internal sealed partial class CliJsonContext : JsonSerializerContext
 {
 }

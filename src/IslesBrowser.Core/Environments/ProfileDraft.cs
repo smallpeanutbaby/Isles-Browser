@@ -20,12 +20,20 @@ namespace IslesBrowser.Core.Environments;
 /// <param name="FingerprintOverrides">
 /// 可选细粒度指纹覆写配置（为 <see langword="null"/> 或全空时回退至默认确定性指纹）。
 /// </param>
+/// <param name="StartupUrls">
+/// 可选默认启动页 <c>http(s)://</c> URL 列表（最多 16 条）。
+/// </param>
+/// <param name="Bookmarks">
+/// 可选预置书签列表（最多 200 条）。
+/// </param>
 public sealed record ProfileDraft(
     string Name,
     string? GroupName = null,
     Guid? ProxyId = null,
     string? Notes = null,
-    FingerprintOverrides? FingerprintOverrides = null)
+    FingerprintOverrides? FingerprintOverrides = null,
+    IReadOnlyList<string>? StartupUrls = null,
+    IReadOnlyList<ProfileBookmark>? Bookmarks = null)
 {
     /// <summary>
     /// 环境名称允许的最大字符数。
@@ -74,6 +82,8 @@ public sealed record ProfileDraft(
         }
 
         var overrides = FingerprintOverrides?.NormalizeAndValidate();
-        return new ProfileDraft(name, group, ProxyId, notes, overrides);
+        var startupUrls = ProfileStartupValidator.NormalizeStartupUrls(StartupUrls);
+        var bookmarks = ProfileStartupValidator.NormalizeBookmarks(Bookmarks);
+        return new ProfileDraft(name, group, ProxyId, notes, overrides, startupUrls, bookmarks);
     }
 }

@@ -74,4 +74,46 @@ public static class CliOutputModels
         [property: JsonPropertyName("profileId")] Guid ProfileId,
         [property: JsonPropertyName("cookieCount")] int CookieCount,
         [property: JsonPropertyName("outputPath")] string OutputPath);
+
+    /// <summary>
+    /// 表示 <c>isles batch run</c> 中单个隔离环境的脚本执行结果。
+    /// </summary>
+    /// <param name="ProfileId">环境标识。</param>
+    /// <param name="ProfileName">环境显示名称。</param>
+    /// <param name="ExitCode">子脚本进程退出码。</param>
+    /// <param name="Succeeded">是否以 0 退出码成功完成。</param>
+    /// <param name="DurationMs">本次执行耗时（毫秒）。</param>
+    /// <param name="ArtifactsDirectory">该环境独立产物输出目录。</param>
+    /// <param name="Error">可选错误摘要。</param>
+    public sealed record BatchRunProfileResult(
+        [property: JsonPropertyName("profileId")] Guid ProfileId,
+        [property: JsonPropertyName("profileName")] string ProfileName,
+        [property: JsonPropertyName("exitCode")] int ExitCode,
+        [property: JsonPropertyName("succeeded")] bool Succeeded,
+        [property: JsonPropertyName("durationMs")] long DurationMs,
+        [property: JsonPropertyName("artifactsDirectory")] string ArtifactsDirectory,
+        [property: JsonPropertyName("error")] string? Error = null);
+
+    /// <summary>
+    /// 表示 <c>isles batch run</c> 批量自动化执行的汇总报告。
+    /// </summary>
+    /// <param name="ScriptPath">执行的自动化脚本绝对路径。</param>
+    /// <param name="TotalProfiles">参与批量执行的环境总数。</param>
+    /// <param name="SucceededCount">成功环境数。</param>
+    /// <param name="FailedCount">失败环境数。</param>
+    /// <param name="Concurrency">最大并发度。</param>
+    /// <param name="DurationMs">整体总耗时（毫秒）。</param>
+    /// <param name="ReportPath">可选 JSON 汇总报告输出路径。</param>
+    /// <param name="MarkdownPath">可选 Markdown 汇总表格输出路径。</param>
+    /// <param name="Results">各环境明细结果列表。</param>
+    public sealed record BatchRunSummary(
+        [property: JsonPropertyName("scriptPath")] string ScriptPath,
+        [property: JsonPropertyName("totalProfiles")] int TotalProfiles,
+        [property: JsonPropertyName("succeededCount")] int SucceededCount,
+        [property: JsonPropertyName("failedCount")] int FailedCount,
+        [property: JsonPropertyName("concurrency")] int Concurrency,
+        [property: JsonPropertyName("durationMs")] long DurationMs,
+        [property: JsonPropertyName("reportPath")] string? ReportPath,
+        [property: JsonPropertyName("markdownPath")] string? MarkdownPath,
+        [property: JsonPropertyName("results")] IReadOnlyList<BatchRunProfileResult> Results);
 }

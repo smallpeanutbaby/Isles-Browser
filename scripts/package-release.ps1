@@ -113,6 +113,7 @@ function Copy-RepoReleaseDocs([string]$rootPath, [string]$stageDir) {
   foreach ($relDoc in @(
     "AUTOMATION.md",
     "AUTOMATION.en.md",
+    "openapi.yaml",
     "assets\hero-dark.svg",
     "assets\hero-light.svg",
     "screenshots\profiles-dark.png",

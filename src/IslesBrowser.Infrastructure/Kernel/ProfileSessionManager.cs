@@ -340,6 +340,19 @@ public sealed class ProfileSessionManager : IProfileLauncher
                     var userDataDir = _keyStore.GetUserDataDirectory(profile.Id);
                     Directory.CreateDirectory(userDataDir);
 
+                    // 非破坏性同步该环境的预置书签到 Default/Bookmarks（受管 Isles Presets 文件夹，保留用户手动书签）；
+                    // 若既有 Bookmarks 文件损坏或被独占锁定则 Fail-Closed 跳过写入并保留原字节。
+                    try
+                    {
+                        ChromiumBookmarksSeeder.Seed(userDataDir, profile.Bookmarks);
+                    }
+                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                    {
+                        InfrastructureLog.BookmarksSeedSkipped(_logger, ex, profile.Id);
+                    }
+
+                    var effectiveStartupUrls = ResolveEffectiveStartupUrls(initialUrl, options?.AdditionalStartupUrls, profile.StartupUrls);
+
                     effectiveCt.ThrowIfCancellationRequested();
                     if (IsShuttingDownOrDisposed())
                     {
@@ -354,15 +367,25 @@ public sealed class ProfileSessionManager : IProfileLauncher
                     // 4. 创建子进程前先落盘启动未完成标记，拉起内核后立即强一致登记子进程 PID（任何登记 I/O 失败均不得静默报成功）。
                     profileLease.MarkLaunching();
 
-                    process = _processLauncher.StartWithPipes(
-                        kernel.ExecutablePath,
-                        userDataDir,
-                        fingerprintJson,
-                        osCryptKey,
-                        relay?.Port,
-                        initialUrl,
-                        requestedCdpPort,
-                        headless);
+                    process = effectiveStartupUrls is { Count: > 1 }
+                        ? _processLauncher.StartWithPipes(
+                            kernel.ExecutablePath,
+                            userDataDir,
+                            fingerprintJson,
+                            osCryptKey,
+                            relay?.Port,
+                            effectiveStartupUrls,
+                            requestedCdpPort,
+                            headless)
+                        : _processLauncher.StartWithPipes(
+                            kernel.ExecutablePath,
+                            userDataDir,
+                            fingerprintJson,
+                            osCryptKey,
+                            relay?.Port,
+                            effectiveStartupUrls is { Count: 1 } ? effectiveStartupUrls[0] : null,
+                            requestedCdpPort,
+                            headless);
 
                     profileLease.AttachProcess(process.ProcessId);
 
@@ -1136,6 +1159,39 @@ public sealed class ProfileSessionManager : IProfileLauncher
         {
             InfrastructureLog.KillProcessFailed(_logger, ex, profileId);
         }
+    }
+
+    /// <summary>
+    /// 合并单次调用显式传入的初始地址与环境持久化默认启动页列表，全部按严格 <c>http(s)://</c> 白名单归一化去重。
+    /// 若调用方显式指定了 <paramref name="explicitInitialUrl"/> 或 <paramref name="explicitAdditionalUrls"/>（例如离线指纹自检页或 CLI <c>--url</c>），
+    /// 则优先打开显式指定的 URL；否则回退使用环境自身的 <paramref name="profileStartupUrls"/>。
+    /// </summary>
+    /// <param name="explicitInitialUrl">可选单次启动显式 URL。</param>
+    /// <param name="explicitAdditionalUrls">可选单次启动附加 URL 列表。</param>
+    /// <param name="profileStartupUrls">环境配置的默认启动页列表。</param>
+    /// <returns>归一化后的有效启动页列表，为空时返回 <see langword="null"/>。</returns>
+    private static IReadOnlyList<string>? ResolveEffectiveStartupUrls(
+        string? explicitInitialUrl,
+        IReadOnlyList<string>? explicitAdditionalUrls,
+        IReadOnlyList<string>? profileStartupUrls)
+    {
+        var combined = new List<string>();
+        if (!string.IsNullOrWhiteSpace(explicitInitialUrl))
+        {
+            combined.Add(explicitInitialUrl);
+        }
+
+        if (explicitAdditionalUrls is { Count: > 0 })
+        {
+            combined.AddRange(explicitAdditionalUrls);
+        }
+
+        if (combined.Count > 0)
+        {
+            return ProfileStartupValidator.NormalizeStartupUrls(combined);
+        }
+
+        return ProfileStartupValidator.NormalizeStartupUrls(profileStartupUrls);
     }
 
     /// <summary>

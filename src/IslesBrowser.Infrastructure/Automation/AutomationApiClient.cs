@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 
 namespace IslesBrowser.Infrastructure.Automation;
@@ -362,6 +363,285 @@ public sealed class AutomationApiClient : IDisposable
             new AutomationApiModels.ScreenshotRequest { TargetId = targetId, FullPage = fullPage },
             AutomationApiJsonContext.Default.ScreenshotRequest,
             AutomationApiJsonContext.Default.ScreenshotResponse,
+            cancellationToken);
+
+    /// <summary>克隆指定隔离环境（自动生成新 ID 与重摇噪声种子）。</summary>
+    /// <param name="profileId">源环境标识。</param>
+    /// <param name="name">可选新环境名。</param>
+    /// <param name="includeProxy">是否沿用源环境代理。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>新建克隆环境记录。</returns>
+    public Task<BrowserProfile> CloneProfileAsync(
+        Guid profileId,
+        string? name = null,
+        bool includeProxy = true,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            $"/api/v1/profiles/{profileId:D}/clone",
+            new AutomationApiModels.CloneProfileRequest { Name = name, IncludeProxy = includeProxy },
+            AutomationApiJsonContext.Default.CloneProfileRequest,
+            AutomationApiJsonContext.Default.BrowserProfile,
+            cancellationToken);
+
+    /// <summary>检测单条代理连通性与出口延迟。</summary>
+    /// <param name="proxyId">代理标识。</param>
+    /// <param name="lookupUrl">可选出口探测地址。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>健康检查结果。</returns>
+    public Task<ProxyHealthCheckResult> CheckProxyAsync(
+        Guid proxyId,
+        string? lookupUrl = null,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            $"/api/v1/proxies/{proxyId:D}/check",
+            new AutomationApiModels.CheckProxyRequest { LookupUrl = lookupUrl },
+            AutomationApiJsonContext.Default.CheckProxyRequest,
+            AutomationApiJsonContext.Default.ProxyHealthCheckResult,
+            cancellationToken);
+
+    /// <summary>批量检测上游代理连通性与出口延迟。</summary>
+    /// <param name="proxyIds">可选限定代理列表（为空时检测全部）。</param>
+    /// <param name="lookupUrl">可选出口探测地址。</param>
+    /// <param name="maxConcurrency">最大并发数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>批量健康检查响应。</returns>
+    public Task<AutomationApiModels.BatchCheckProxiesResponse> CheckProxiesAsync(
+        IReadOnlyList<Guid>? proxyIds = null,
+        string? lookupUrl = null,
+        int maxConcurrency = 4,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            "/api/v1/proxies/check-all",
+            new AutomationApiModels.BatchCheckProxiesRequest
+            {
+                ProxyIds = proxyIds,
+                LookupUrl = lookupUrl,
+                MaxConcurrency = maxConcurrency,
+            },
+            AutomationApiJsonContext.Default.BatchCheckProxiesRequest,
+            AutomationApiJsonContext.Default.BatchCheckProxiesResponse,
+            cancellationToken);
+
+    /// <summary>一键排布运行中的受管浏览器窗口。</summary>
+    /// <param name="mode">排布模式（<c>grid</c>/<c>horizontal</c>/<c>vertical</c>/<c>cascade</c>）。</param>
+    /// <param name="columns">可选网格列数。</param>
+    /// <param name="profileIds">可选限定环境列表。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>排布执行结果。</returns>
+    public Task<WindowArrangeResult> ArrangeWindowsAsync(
+        string mode = "grid",
+        int? columns = null,
+        IReadOnlyList<Guid>? profileIds = null,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            "/api/v1/sessions/arrange",
+            new AutomationApiModels.ArrangeWindowsRequest { Mode = mode, Columns = columns, ProfileIds = profileIds },
+            AutomationApiJsonContext.Default.ArrangeWindowsRequest,
+            AutomationApiJsonContext.Default.WindowArrangeResult,
+            cancellationToken);
+
+    /// <summary>点击运行中环境页面匹配 CSS 选择器的元素。</summary>
+    /// <param name="profileId">环境标识。</param>
+    /// <param name="selector">CSS 选择器。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>点击响应对象。</returns>
+    public Task<AutomationApiModels.ClickResponse> ClickAsync(
+        Guid profileId,
+        string selector,
+        string? targetId = null,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            $"/api/v1/sessions/{profileId:D}/click",
+            new AutomationApiModels.ClickRequest { Selector = selector, TargetId = targetId },
+            AutomationApiJsonContext.Default.ClickRequest,
+            AutomationApiJsonContext.Default.ClickResponse,
+            cancellationToken);
+
+    /// <summary>向运行中环境页面指定元素或当前焦点输入文本。</summary>
+    /// <param name="profileId">环境标识。</param>
+    /// <param name="selector">可选 CSS 选择器。</param>
+    /// <param name="text">输入文本。</param>
+    /// <param name="clearFirst">是否先清空原值。</param>
+    /// <param name="pressEnter">是否按回车键。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>动作响应对象。</returns>
+    public Task<AutomationApiModels.ActionTargetResponse> TypeAsync(
+        Guid profileId,
+        string? selector,
+        string text,
+        bool clearFirst = false,
+        bool pressEnter = false,
+        string? targetId = null,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            $"/api/v1/sessions/{profileId:D}/type",
+            new AutomationApiModels.TypeTextRequest
+            {
+                Selector = selector,
+                Text = text,
+                ClearFirst = clearFirst,
+                PressEnter = pressEnter,
+                TargetId = targetId,
+            },
+            AutomationApiJsonContext.Default.TypeTextRequest,
+            AutomationApiJsonContext.Default.ActionTargetResponse,
+            cancellationToken);
+
+    /// <summary>轮询等待运行中环境页面出现匹配 CSS 选择器的元素。</summary>
+    /// <param name="profileId">环境标识。</param>
+    /// <param name="selector">CSS 选择器。</param>
+    /// <param name="timeoutMs">超时毫秒数。</param>
+    /// <param name="visible">是否要求可见。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>等待结果响应。</returns>
+    public Task<AutomationApiModels.WaitForSelectorResponse> WaitForSelectorAsync(
+        Guid profileId,
+        string selector,
+        int timeoutMs = 10000,
+        bool visible = true,
+        string? targetId = null,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            $"/api/v1/sessions/{profileId:D}/wait",
+            new AutomationApiModels.WaitForSelectorRequest
+            {
+                Selector = selector,
+                TimeoutMs = timeoutMs,
+                Visible = visible,
+                TargetId = targetId,
+            },
+            AutomationApiJsonContext.Default.WaitForSelectorRequest,
+            AutomationApiJsonContext.Default.WaitForSelectorResponse,
+            cancellationToken);
+
+    /// <summary>在运行中环境页面派发滚轮滚动事件。</summary>
+    /// <param name="profileId">环境标识。</param>
+    /// <param name="deltaX">水平滚动增量。</param>
+    /// <param name="deltaY">垂直滚动增量。</param>
+    /// <param name="selector">可选目标元素 CSS 选择器。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>动作响应对象。</returns>
+    public Task<AutomationApiModels.ActionTargetResponse> ScrollAsync(
+        Guid profileId,
+        double deltaX,
+        double deltaY,
+        string? selector = null,
+        string? targetId = null,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            $"/api/v1/sessions/{profileId:D}/scroll",
+            new AutomationApiModels.ScrollRequest
+            {
+                DeltaX = deltaX,
+                DeltaY = deltaY,
+                Selector = selector,
+                TargetId = targetId,
+            },
+            AutomationApiJsonContext.Default.ScrollRequest,
+            AutomationApiJsonContext.Default.ActionTargetResponse,
+            cancellationToken);
+
+    /// <summary>查询全部环境与指纹预设模板。</summary>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>模板列表响应。</returns>
+    public Task<AutomationApiModels.TemplatesListResponse> ListTemplatesAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(HttpMethod.Get, "/api/v1/templates", null, AutomationApiJsonContext.Default.TemplatesListResponse, cancellationToken);
+
+    /// <summary>创建环境与指纹预设模板。</summary>
+    /// <param name="request">创建请求体。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>新建模板记录。</returns>
+    public Task<ProfileTemplate> CreateTemplateAsync(
+        AutomationApiModels.UpsertTemplateRequest request,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            "/api/v1/templates",
+            request,
+            AutomationApiJsonContext.Default.UpsertTemplateRequest,
+            AutomationApiJsonContext.Default.ProfileTemplate,
+            cancellationToken);
+
+    /// <summary>删除指定环境与指纹预设模板。</summary>
+    /// <param name="templateId">模板标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>删除响应结果。</returns>
+    public Task<AutomationApiModels.DeleteTemplateResponse> DeleteTemplateAsync(
+        Guid templateId,
+        CancellationToken cancellationToken = default) =>
+        SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/templates/{templateId:D}",
+            null,
+            AutomationApiJsonContext.Default.DeleteTemplateResponse,
+            cancellationToken);
+
+    /// <summary>查询多窗口受控 CDP 同步器状态。</summary>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>同步状态。</returns>
+    public Task<WindowSyncStatus> GetWindowSyncStatusAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(HttpMethod.Get, "/api/v1/sync", null, AutomationApiJsonContext.Default.WindowSyncStatus, cancellationToken);
+
+    /// <summary>启动多窗口受控 CDP 同步器。</summary>
+    /// <param name="masterProfileId">主控环境标识。</param>
+    /// <param name="followerProfileIds">从属环境标识列表。</param>
+    /// <param name="jitterMinMs">拟人抖动下限毫秒数。</param>
+    /// <param name="jitterMaxMs">拟人抖动上限毫秒数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>同步状态。</returns>
+    public Task<WindowSyncStatus> StartWindowSyncAsync(
+        Guid masterProfileId,
+        IReadOnlyList<Guid> followerProfileIds,
+        int jitterMinMs = 20,
+        int jitterMaxMs = 120,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            "/api/v1/sync/start",
+            new AutomationApiModels.StartWindowSyncRequest
+            {
+                MasterProfileId = masterProfileId,
+                FollowerProfileIds = followerProfileIds,
+                JitterMinMs = jitterMinMs,
+                JitterMaxMs = jitterMaxMs,
+            },
+            AutomationApiJsonContext.Default.StartWindowSyncRequest,
+            AutomationApiJsonContext.Default.WindowSyncStatus,
+            cancellationToken);
+
+    /// <summary>停止多窗口受控 CDP 同步器。</summary>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>停机后的同步状态。</returns>
+    public Task<WindowSyncStatus> StopWindowSyncAsync(CancellationToken cancellationToken = default) =>
+        SendAsync(HttpMethod.Post, "/api/v1/sync/stop", null, AutomationApiJsonContext.Default.WindowSyncStatus, cancellationToken);
+
+    /// <summary>向同步窗口组广播一条显式操作。</summary>
+    /// <param name="action">同步动作。</param>
+    /// <param name="includeMaster">是否同时在主控窗口执行。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>广播结果统计。</returns>
+    public Task<WindowSyncBroadcastResult> BroadcastWindowSyncAsync(
+        WindowSyncAction action,
+        bool includeMaster = true,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            "/api/v1/sync/action",
+            new AutomationApiModels.BroadcastWindowSyncRequest { Action = action, IncludeMaster = includeMaster },
+            AutomationApiJsonContext.Default.BroadcastWindowSyncRequest,
+            AutomationApiJsonContext.Default.WindowSyncBroadcastResult,
             cancellationToken);
 
     /// <summary>

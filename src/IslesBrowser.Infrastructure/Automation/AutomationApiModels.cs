@@ -88,10 +88,133 @@ public static class AutomationApiModels
         [JsonPropertyName("fingerprintOverrides")]
         public FingerprintOverrides? FingerprintOverrides { get; init; }
 
+        /// <summary>可选每次启动自动打开的绝对 <c>http(s)://</c> URL 列表。</summary>
+        [JsonPropertyName("startupUrls")]
+        public IReadOnlyList<string>? StartupUrls { get; init; }
+
+        /// <summary>可选预置书签列表。</summary>
+        [JsonPropertyName("bookmarks")]
+        public IReadOnlyList<ProfileBookmark>? Bookmarks { get; init; }
+
         /// <summary>可选乐观并发版本令牌（仅 <c>PUT /api/v1/profiles/{id}</c> 生效，不匹配时返回 <c>409 Conflict</c>）。</summary>
         [JsonPropertyName("expectedUpdatedAt")]
         public DateTimeOffset? ExpectedUpdatedAt { get; init; }
     }
+
+    /// <summary>表示克隆环境请求体。</summary>
+    public sealed record CloneProfileRequest
+    {
+        /// <summary>可选新环境显示名称（留空时自动追加 <c>(Copy)</c> 后缀）。</summary>
+        [JsonPropertyName("name")]
+        public string? Name { get; init; }
+
+        /// <summary>是否沿用源环境绑定的上游代理（默认 <see langword="true"/>）。</summary>
+        [JsonPropertyName("includeProxy")]
+        public bool IncludeProxy { get; init; } = true;
+    }
+
+    /// <summary>表示批量换绑上游代理请求体。</summary>
+    public sealed record BulkAssignProxyRequest
+    {
+        /// <summary>待更新的环境标识集合。</summary>
+        [JsonPropertyName("profileIds")]
+        public IReadOnlyList<Guid> ProfileIds { get; init; } = [];
+
+        /// <summary>目标上游代理标识（<see langword="null"/> 表示批量切回直连）。</summary>
+        [JsonPropertyName("proxyId")]
+        public Guid? ProxyId { get; init; }
+    }
+
+    /// <summary>表示批量修改环境分组请求体。</summary>
+    public sealed record BulkAssignGroupRequest
+    {
+        /// <summary>待更新的环境标识集合。</summary>
+        [JsonPropertyName("profileIds")]
+        public IReadOnlyList<Guid> ProfileIds { get; init; } = [];
+
+        /// <summary>目标分组名（<see langword="null"/> 或空白表示清除分组）。</summary>
+        [JsonPropertyName("groupName")]
+        public string? GroupName { get; init; }
+    }
+
+    /// <summary>表示批量更新操作影响行数响应体。</summary>
+    /// <param name="UpdatedCount">实际更新的环境行数。</param>
+    public sealed record BulkUpdateResponse(
+        [property: JsonPropertyName("updatedCount")] int UpdatedCount);
+
+    /// <summary>表示环境与指纹预设模板创建/更新请求体。</summary>
+    public sealed record UpsertTemplateRequest
+    {
+        /// <summary>模板名称（必填）。</summary>
+        [JsonPropertyName("name")]
+        public string Name { get; init; } = string.Empty;
+
+        /// <summary>可选模板说明。</summary>
+        [JsonPropertyName("description")]
+        public string? Description { get; init; }
+
+        /// <summary>可选默认分组名。</summary>
+        [JsonPropertyName("defaultGroupName")]
+        public string? DefaultGroupName { get; init; }
+
+        /// <summary>可选细粒度指纹覆写配置。</summary>
+        [JsonPropertyName("fingerprintOverrides")]
+        public FingerprintOverrides? FingerprintOverrides { get; init; }
+
+        /// <summary>可选默认启动页 URL 列表。</summary>
+        [JsonPropertyName("startupUrls")]
+        public IReadOnlyList<string>? StartupUrls { get; init; }
+
+        /// <summary>可选预置书签列表。</summary>
+        [JsonPropertyName("bookmarks")]
+        public IReadOnlyList<ProfileBookmark>? Bookmarks { get; init; }
+    }
+
+    /// <summary>表示环境模板列表响应体。</summary>
+    /// <param name="Templates">全部模板只读列表。</param>
+    public sealed record TemplatesListResponse(
+        [property: JsonPropertyName("templates")] IReadOnlyList<ProfileTemplate> Templates);
+
+    /// <summary>表示删除模板响应体。</summary>
+    /// <param name="Deleted">是否成功删除。</param>
+    public sealed record DeleteTemplateResponse(
+        [property: JsonPropertyName("deleted")] bool Deleted);
+
+    /// <summary>表示真实硬件指纹语料库查询响应体。</summary>
+    /// <param name="GpuPresets">全部 18 款桌面 GPU 预设。</param>
+    /// <param name="Archetypes">全部 14 套市场加权真实硬件档案。</param>
+    public sealed record HardwareCorpusResponse(
+        [property: JsonPropertyName("gpuPresets")] IReadOnlyList<GpuPreset> GpuPresets,
+        [property: JsonPropertyName("archetypes")] IReadOnlyList<HardwareDeviceArchetype> Archetypes);
+
+    /// <summary>表示单条代理健康检测请求体。</summary>
+    public sealed record CheckProxyRequest
+    {
+        /// <summary>可选出口探测地址（未传时遵循当前应用设置）。</summary>
+        [JsonPropertyName("lookupUrl")]
+        public string? LookupUrl { get; init; }
+    }
+
+    /// <summary>表示批量代理健康检测请求体。</summary>
+    public sealed record BatchCheckProxiesRequest
+    {
+        /// <summary>可选限定检测的代理 ID 列表（留空则检测全部代理）。</summary>
+        [JsonPropertyName("proxyIds")]
+        public IReadOnlyList<Guid>? ProxyIds { get; init; }
+
+        /// <summary>可选出口探测地址。</summary>
+        [JsonPropertyName("lookupUrl")]
+        public string? LookupUrl { get; init; }
+
+        /// <summary>最大并发度（1..16，默认 4）。</summary>
+        [JsonPropertyName("maxConcurrency")]
+        public int MaxConcurrency { get; init; } = 4;
+    }
+
+    /// <summary>表示批量代理健康检测响应体。</summary>
+    /// <param name="Results">各代理健康检测结果列表。</param>
+    public sealed record BatchCheckProxiesResponse(
+        [property: JsonPropertyName("results")] IReadOnlyList<ProxyHealthCheckResult> Results);
 
     /// <summary>
     /// 表示删除环境响应体。
@@ -148,6 +271,159 @@ public static class AutomationApiModels
         /// <summary>是否以无头模式启动。</summary>
         [JsonPropertyName("headless")]
         public bool Headless { get; init; }
+
+        /// <summary>可选本次启动额外打开的绝对 <c>http(s)://</c> 启动页列表。</summary>
+        [JsonPropertyName("startupUrls")]
+        public IReadOnlyList<string>? StartupUrls { get; init; }
+    }
+
+    /// <summary>表示一键窗口排布请求体。</summary>
+    public sealed record ArrangeWindowsRequest
+    {
+        /// <summary>排布模式（<c>grid</c>、<c>horizontal</c>、<c>vertical</c> 或 <c>cascade</c>）。</summary>
+        [JsonPropertyName("mode")]
+        public string? Mode { get; init; }
+
+        /// <summary>可选指定网格列数（1..8）。</summary>
+        [JsonPropertyName("columns")]
+        public int? Columns { get; init; }
+
+        /// <summary>可选限定参与排布的环境 ID 列表。</summary>
+        [JsonPropertyName("profileIds")]
+        public IReadOnlyList<Guid>? ProfileIds { get; init; }
+    }
+
+    /// <summary>表示按选择器点击元素请求体。</summary>
+    public sealed record ClickRequest
+    {
+        /// <summary>目标元素 CSS 选择器。</summary>
+        [JsonPropertyName("selector")]
+        public string Selector { get; init; } = string.Empty;
+
+        /// <summary>可选 CDP 目标 ID。</summary>
+        [JsonPropertyName("targetId")]
+        public string? TargetId { get; init; }
+    }
+
+    /// <summary>表示点击元素响应体。</summary>
+    /// <param name="TargetId">目标标识。</param>
+    /// <param name="X">点击视口 X 坐标。</param>
+    /// <param name="Y">点击视口 Y 坐标。</param>
+    public sealed record ClickResponse(
+        [property: JsonPropertyName("targetId")] string TargetId,
+        [property: JsonPropertyName("x")] double X,
+        [property: JsonPropertyName("y")] double Y);
+
+    /// <summary>表示向页面输入框键入文本请求体。</summary>
+    public sealed record TypeTextRequest
+    {
+        /// <summary>可选目标输入框 CSS 选择器（为空时输入当前焦点）。</summary>
+        [JsonPropertyName("selector")]
+        public string? Selector { get; init; }
+
+        /// <summary>待输入的文本。</summary>
+        [JsonPropertyName("text")]
+        public string Text { get; init; } = string.Empty;
+
+        /// <summary>是否先清空原值。</summary>
+        [JsonPropertyName("clearFirst")]
+        public bool ClearFirst { get; init; }
+
+        /// <summary>输入结束后是否按回车键。</summary>
+        [JsonPropertyName("pressEnter")]
+        public bool PressEnter { get; init; }
+
+        /// <summary>可选 CDP 目标 ID。</summary>
+        [JsonPropertyName("targetId")]
+        public string? TargetId { get; init; }
+    }
+
+    /// <summary>表示等待元素选择器请求体。</summary>
+    public sealed record WaitForSelectorRequest
+    {
+        /// <summary>CSS 选择器。</summary>
+        [JsonPropertyName("selector")]
+        public string Selector { get; init; } = string.Empty;
+
+        /// <summary>超时毫秒数（100..60000，默认 10000）。</summary>
+        [JsonPropertyName("timeoutMs")]
+        public int TimeoutMs { get; init; } = 10000;
+
+        /// <summary>是否要求元素可见（默认 <see langword="true"/>）。</summary>
+        [JsonPropertyName("visible")]
+        public bool Visible { get; init; } = true;
+
+        /// <summary>可选 CDP 目标 ID。</summary>
+        [JsonPropertyName("targetId")]
+        public string? TargetId { get; init; }
+    }
+
+    /// <summary>表示等待元素选择器响应体。</summary>
+    /// <param name="Found">是否命中目标元素。</param>
+    /// <param name="TargetId">目标标识。</param>
+    /// <param name="ElapsedMs">耗时毫秒数。</param>
+    public sealed record WaitForSelectorResponse(
+        [property: JsonPropertyName("found")] bool Found,
+        [property: JsonPropertyName("targetId")] string TargetId,
+        [property: JsonPropertyName("elapsedMs")] int ElapsedMs);
+
+    /// <summary>表示滚轮滚动页面请求体。</summary>
+    public sealed record ScrollRequest
+    {
+        /// <summary>水平滚动像素增量。</summary>
+        [JsonPropertyName("deltaX")]
+        public double DeltaX { get; init; }
+
+        /// <summary>垂直滚动像素增量。</summary>
+        [JsonPropertyName("deltaY")]
+        public double DeltaY { get; init; }
+
+        /// <summary>可选目标元素 CSS 选择器。</summary>
+        [JsonPropertyName("selector")]
+        public string? Selector { get; init; }
+
+        /// <summary>可选 CDP 目标 ID。</summary>
+        [JsonPropertyName("targetId")]
+        public string? TargetId { get; init; }
+    }
+
+    /// <summary>表示单目标页面动作完成响应体。</summary>
+    /// <param name="Ok">动作是否完成。</param>
+    /// <param name="TargetId">目标标识。</param>
+    public sealed record ActionTargetResponse(
+        [property: JsonPropertyName("ok")] bool Ok,
+        [property: JsonPropertyName("targetId")] string TargetId);
+
+    /// <summary>表示启动多窗口受控 CDP 同步器请求体。</summary>
+    public sealed record StartWindowSyncRequest
+    {
+        /// <summary>主控运行中环境标识。</summary>
+        [JsonPropertyName("masterProfileId")]
+        public Guid MasterProfileId { get; init; }
+
+        /// <summary>从属环境标识列表。</summary>
+        [JsonPropertyName("followerProfileIds")]
+        public IReadOnlyList<Guid> FollowerProfileIds { get; init; } = [];
+
+        /// <summary>拟人随机延迟下限（毫秒，默认 20）。</summary>
+        [JsonPropertyName("jitterMinMs")]
+        public int JitterMinMs { get; init; } = 20;
+
+        /// <summary>拟人随机延迟上限（毫秒，默认 120）。</summary>
+        [JsonPropertyName("jitterMaxMs")]
+        public int JitterMaxMs { get; init; } = 120;
+    }
+
+    /// <summary>表示显式广播多窗口同步动作请求体。</summary>
+    public sealed record BroadcastWindowSyncRequest
+    {
+        /// <summary>同步动作对象。</summary>
+        [JsonPropertyName("action")]
+        public WindowSyncAction? Action { get; init; }
+
+        /// <summary>是否同时在主控窗口执行（默认 <see langword="true"/>）。</summary>
+        [JsonPropertyName("includeMaster")]
+        public bool IncludeMaster { get; init; } = true;
     }
 
     /// <summary>

@@ -91,8 +91,9 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
     {
         List<ProxyTransferRecord> proxyRecords;
         List<ProfileTransferRecord> profileRecords;
+        List<ProfileTemplateTransferRecord> templateRecords;
 
-        // 在同一 SQLite 事务快照中读取全部代理（含可选解密密码）与环境，防止导出期间并发修改导致引用不一致。
+        // 在同一 SQLite 事务快照中读取全部代理（含可选解密密码）、环境与模板，防止导出期间并发修改导致引用不一致。
         await using (var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false))
         await using (var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -106,6 +107,10 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
                 conn,
                 tx,
                 cancellationToken).ConfigureAwait(false);
+            templateRecords = await SqliteProfileTemplateRepository.ListAllForExportAsync(
+                conn,
+                tx,
+                cancellationToken).ConfigureAwait(false);
             await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -113,7 +118,8 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
             WorkspaceExportPackage.CurrentSchemaVersion,
             DateTimeOffset.UtcNow,
             proxyRecords,
-            profileRecords);
+            profileRecords,
+            templateRecords.Count == 0 ? null : templateRecords);
 
         InfrastructureLog.BackupExported(_logger, profileRecords.Count, proxyRecords.Count);
         return BackupArchiveCrypto.Encrypt(package, passphrase);
@@ -169,11 +175,27 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
                 profile.GroupName,
                 null,
                 profile.Notes,
-                profile.FingerprintOverrides).NormalizeAndValidate();
+                profile.FingerprintOverrides,
+                profile.StartupUrls,
+                profile.Bookmarks).NormalizeAndValidate();
             validatedProfiles.Add((profile.ProxyId, draft));
         }
 
-        // 2. 在单一 SQLite 事务内原子写入全部代理与环境，任一环节失败或取消整体回滚。
+        var validatedTemplates = new List<ProfileTemplateDraft>();
+        foreach (var tpl in package.Templates ?? [])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var tplDraft = new ProfileTemplateDraft(
+                tpl.Name,
+                tpl.Description,
+                tpl.DefaultGroupName,
+                tpl.FingerprintOverrides,
+                tpl.StartupUrls,
+                tpl.Bookmarks).NormalizeAndValidate();
+            validatedTemplates.Add(tplDraft);
+        }
+
+        // 2. 在单一 SQLite 事务内原子写入全部代理、环境与模板，任一环节失败或取消整体回滚。
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
@@ -191,6 +213,12 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
             Guid? remappedProxyId = oldProxyId is Guid oldId ? proxyIdMap[oldId] : null;
             var boundDraft = draft with { ProxyId = remappedProxyId };
             await SqliteProfileRepository.CreateCoreAsync(conn, tx, boundDraft, cancellationToken).ConfigureAwait(false);
+        }
+
+        foreach (var tplDraft in validatedTemplates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await SqliteProfileTemplateRepository.CreateCoreAsync(conn, tx, tplDraft, cancellationToken).ConfigureAwait(false);
         }
 
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);

@@ -15,11 +15,15 @@ namespace IslesBrowser.Core.Transfer;
 /// <param name="Profiles">
 /// 导出的浏览器环境记录列表。
 /// </param>
+/// <param name="Templates">
+/// 可选导出的环境与指纹模板记录列表（向后兼容旧版不含该字段的归档）。
+/// </param>
 public sealed record WorkspaceExportPackage(
     int SchemaVersion,
     DateTimeOffset ExportedAt,
     IReadOnlyList<ProxyTransferRecord> Proxies,
-    IReadOnlyList<ProfileTransferRecord> Profiles)
+    IReadOnlyList<ProfileTransferRecord> Profiles,
+    IReadOnlyList<ProfileTemplateTransferRecord>? Templates = null)
 {
     /// <summary>
     /// 当前备份载荷格式版本号。

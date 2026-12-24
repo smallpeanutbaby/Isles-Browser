@@ -513,6 +513,394 @@ public static class CdpClient
     }
 
     /// <summary>
+    /// 在目标页面按 CSS 选择器定位元素（自动滚动至视口并计算中心坐标）并经真实 CDP 鼠标事件执行点击。
+    /// </summary>
+    /// <param name="cdpPort">本地回环 CDP 端口。</param>
+    /// <param name="selector">CSS 选择器。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>命中的目标标识与实际点击的视口坐标元组。</returns>
+    public static async Task<(string TargetId, double X, double Y)> ClickAsync(
+        int cdpPort,
+        string selector,
+        string? targetId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(selector);
+        var target = await ResolvePageTargetAsync(cdpPort, targetId, cancellationToken).ConfigureAwait(false);
+        var (x, y) = await ResolveElementCenterAsync(cdpPort, target.Id, selector, cancellationToken).ConfigureAwait(false);
+        await DispatchMouseClickAsync(target.WebSocketDebuggerUrl!, x, y, cancellationToken).ConfigureAwait(false);
+        return (target.Id, x, y);
+    }
+
+    /// <summary>
+    /// 直接在目标页面视口的绝对坐标 <c>(x, y)</c> 派发真实 CDP 鼠标移动、按下与释放事件。
+    /// </summary>
+    /// <param name="cdpPort">本地回环 CDP 端口。</param>
+    /// <param name="x">视口 X 坐标（CSS 像素）。</param>
+    /// <param name="y">视口 Y 坐标（CSS 像素）。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>命中的目标标识。</returns>
+    public static async Task<string> ClickPointAsync(
+        int cdpPort,
+        double x,
+        double y,
+        string? targetId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!double.IsFinite(x) || !double.IsFinite(y) || x < 0 || y < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(x), "Click coordinates must be finite non-negative numbers.");
+        }
+
+        var target = await ResolvePageTargetAsync(cdpPort, targetId, cancellationToken).ConfigureAwait(false);
+        await DispatchMouseClickAsync(target.WebSocketDebuggerUrl!, x, y, cancellationToken).ConfigureAwait(false);
+        return target.Id;
+    }
+
+    /// <summary>
+    /// 在目标页面向指定 CSS 选择器（或当前已聚焦元素）输入文本，可选先清空既有内容及输入后发送回车键。
+    /// </summary>
+    /// <param name="cdpPort">本地回环 CDP 端口。</param>
+    /// <param name="selector">可选 CSS 选择器（为空时直接向当前焦点输入）。</param>
+    /// <param name="text">待输入文本内容。</param>
+    /// <param name="clearFirst">是否在输入前清空输入框原有内容。</param>
+    /// <param name="pressEnter">是否在输入结束后派发 Enter 键。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>命中的目标标识。</returns>
+    public static async Task<string> TypeAsync(
+        int cdpPort,
+        string? selector,
+        string text,
+        bool clearFirst = false,
+        bool pressEnter = false,
+        string? targetId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var target = await ResolvePageTargetAsync(cdpPort, targetId, cancellationToken).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(selector))
+        {
+            var (x, y) = await ResolveElementCenterAsync(cdpPort, target.Id, selector, cancellationToken).ConfigureAwait(false);
+            await DispatchMouseClickAsync(target.WebSocketDebuggerUrl!, x, y, cancellationToken).ConfigureAwait(false);
+
+            var focusJs = BuildFocusAndOptionalClearScript(selector, clearFirst);
+            _ = await EvaluateAsync(cdpPort, focusJs, target.Id, awaitPromise: false, cancellationToken).ConfigureAwait(false);
+        }
+        else if (clearFirst)
+        {
+            const string clearActiveJs = """
+                (() => {
+                  const el = document.activeElement;
+                  if (!el) return false;
+                  if ('value' in el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+                  else if (el.isContentEditable) { el.textContent = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+                  return true;
+                })()
+                """;
+            _ = await EvaluateAsync(cdpPort, clearActiveJs, target.Id, awaitPromise: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (text.Length > 0)
+        {
+            var textParams = BuildSingleStringParam("text", text);
+            using var textDoc = JsonDocument.Parse(textParams);
+            _ = await SendCommandAsync(target.WebSocketDebuggerUrl!, "Input.insertText", textDoc.RootElement, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (pressEnter)
+        {
+            await DispatchEnterKeyAsync(target.WebSocketDebuggerUrl!, cancellationToken).ConfigureAwait(false);
+        }
+
+        return target.Id;
+    }
+
+    /// <summary>
+    /// 轮询等待目标页面中匹配 CSS 选择器的元素出现（可选要求非零尺寸且可见）。
+    /// </summary>
+    /// <param name="cdpPort">本地回环 CDP 端口。</param>
+    /// <param name="selector">CSS 选择器。</param>
+    /// <param name="timeoutMs">超时毫秒数（范围 <c>100..60000</c>，默认 10000）。</param>
+    /// <param name="requireVisible">是否要求元素当前可见（宽/高大于 0 且非 <c>display:none</c>/<c>visibility:hidden</c>）。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>命中状态、目标标识与实际等待毫秒数元组。</returns>
+    public static async Task<(bool Found, string TargetId, int ElapsedMs)> WaitForSelectorAsync(
+        int cdpPort,
+        string selector,
+        int timeoutMs = 10000,
+        bool requireVisible = true,
+        string? targetId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(selector);
+        var clampedTimeout = Math.Clamp(timeoutMs, 100, 60000);
+        var target = await ResolvePageTargetAsync(cdpPort, targetId, cancellationToken).ConfigureAwait(false);
+        var checkScript = BuildSelectorExistsScript(selector, requireVisible);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var (_, val) = await EvaluateAsync(cdpPort, checkScript, target.Id, awaitPromise: false, cancellationToken)
+                .ConfigureAwait(false);
+            if (val.ValueKind == JsonValueKind.True)
+            {
+                return (true, target.Id, (int)sw.ElapsedMilliseconds);
+            }
+
+            if (sw.ElapsedMilliseconds >= clampedTimeout)
+            {
+                return (false, target.Id, (int)sw.ElapsedMilliseconds);
+            }
+
+            var remaining = Math.Max(20, (int)Math.Min(150, clampedTimeout - sw.ElapsedMilliseconds));
+            await Task.Delay(remaining, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// 通过真实 CDP <c>Input.dispatchMouseEvent(mouseWheel)</c> 在目标页面或指定元素中心派发滚轮滚动事件。
+    /// </summary>
+    /// <param name="cdpPort">本地回环 CDP 端口。</param>
+    /// <param name="deltaX">水平滚动像素增量。</param>
+    /// <param name="deltaY">垂直滚动像素增量（正数向下滚动，负数向上滚动）。</param>
+    /// <param name="selector">可选滚动目标元素 CSS 选择器（为空时在视口中心滚动）。</param>
+    /// <param name="targetId">可选目标 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>命中的目标标识。</returns>
+    public static async Task<string> ScrollAsync(
+        int cdpPort,
+        double deltaX,
+        double deltaY,
+        string? selector = null,
+        string? targetId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!double.IsFinite(deltaX) || !double.IsFinite(deltaY))
+        {
+            throw new ArgumentException("Scroll deltas must be finite numbers.");
+        }
+
+        var target = await ResolvePageTargetAsync(cdpPort, targetId, cancellationToken).ConfigureAwait(false);
+        double x = 200;
+        double y = 200;
+        if (!string.IsNullOrWhiteSpace(selector))
+        {
+            (x, y) = await ResolveElementCenterAsync(cdpPort, target.Id, selector, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var (_, vp) = await EvaluateAsync(
+                cdpPort,
+                "({ x: Math.max(10, Math.round((window.innerWidth || 800) / 2)), y: Math.max(10, Math.round((window.innerHeight || 600) / 2)) })",
+                target.Id,
+                awaitPromise: false,
+                cancellationToken).ConfigureAwait(false);
+            if (vp.ValueKind == JsonValueKind.Object)
+            {
+                if (vp.TryGetProperty("x", out var xEl) && xEl.TryGetDouble(out var vx) && double.IsFinite(vx))
+                {
+                    x = vx;
+                }
+
+                if (vp.TryGetProperty("y", out var yEl) && yEl.TryGetDouble(out var vy) && double.IsFinite(vy))
+                {
+                    y = vy;
+                }
+            }
+        }
+
+        var wheelParams = BuildMouseWheelParams(x, y, deltaX, deltaY);
+        using var doc = JsonDocument.Parse(wheelParams);
+        _ = await SendCommandAsync(target.WebSocketDebuggerUrl!, "Input.dispatchMouseEvent", doc.RootElement, cancellationToken)
+            .ConfigureAwait(false);
+        return target.Id;
+    }
+
+    /// <summary>在页面中查找选择器对应的可见元素并将其滚动进视口后返回中心点坐标。</summary>
+    /// <param name="cdpPort">本地回环 CDP 端口。</param>
+    /// <param name="targetId">已解析目标 ID。</param>
+    /// <param name="selector">CSS 选择器。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>中心点坐标元组。</returns>
+    private static async Task<(double X, double Y)> ResolveElementCenterAsync(
+        int cdpPort,
+        string targetId,
+        string selector,
+        CancellationToken ct)
+    {
+        var selectorJson = JsonSerializer.Serialize(selector, Core.Environments.ProfileExtrasJsonContext.Default.String);
+        var script = $$"""
+            (() => {
+              const el = document.querySelector({{selectorJson}});
+              if (!el) return { found: false };
+              if (typeof el.scrollIntoView === 'function') {
+                el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+              }
+              const r = el.getBoundingClientRect();
+              return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
+            })()
+            """;
+        var (_, res) = await EvaluateAsync(cdpPort, script, targetId, awaitPromise: false, ct).ConfigureAwait(false);
+        if (res.ValueKind != JsonValueKind.Object || !GetBool(res, "found"))
+        {
+            throw new CdpCommandException("DOM.querySelector", $"No element matched selector '{selector}'.");
+        }
+
+        var x = res.TryGetProperty("x", out var xEl) && xEl.TryGetDouble(out var px) && double.IsFinite(px) ? Math.Max(0, px) : 0;
+        var y = res.TryGetProperty("y", out var yEl) && yEl.TryGetDouble(out var py) && double.IsFinite(py) ? Math.Max(0, py) : 0;
+        return (x, y);
+    }
+
+    /// <summary>依次派发 <c>mouseMoved</c>、<c>mousePressed</c> 与 <c>mouseReleased</c> 完成左键单击。</summary>
+    /// <param name="wsUrl">页面级 CDP WebSocket 地址。</param>
+    /// <param name="x">X 坐标。</param>
+    /// <param name="y">Y 坐标。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>异步任务。</returns>
+    private static async Task DispatchMouseClickAsync(string wsUrl, double x, double y, CancellationToken ct)
+    {
+        foreach (var (evtType, clickCount) in new (string, int)[] { ("mouseMoved", 0), ("mousePressed", 1), ("mouseReleased", 1) })
+        {
+            var payload = BuildMouseEventParams(evtType, x, y, clickCount);
+            using var doc = JsonDocument.Parse(payload);
+            _ = await SendCommandAsync(wsUrl, "Input.dispatchMouseEvent", doc.RootElement, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>派发 Enter 键按下与释放事件。</summary>
+    /// <param name="wsUrl">页面级 CDP WebSocket 地址。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>异步任务。</returns>
+    private static async Task DispatchEnterKeyAsync(string wsUrl, CancellationToken ct)
+    {
+        foreach (var evtType in new[] { "rawKeyDown", "keyUp" })
+        {
+            var payload = BuildEnterKeyParams(evtType);
+            using var doc = JsonDocument.Parse(payload);
+            _ = await SendCommandAsync(wsUrl, "Input.dispatchKeyEvent", doc.RootElement, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>构造聚焦并可选清空指定元素值的无外部依赖脚本。</summary>
+    /// <param name="selector">CSS 选择器。</param>
+    /// <param name="clearFirst">是否清空原有内容。</param>
+    /// <returns>JavaScript 表达式。</returns>
+    private static string BuildFocusAndOptionalClearScript(string selector, bool clearFirst)
+    {
+        var selectorJson = JsonSerializer.Serialize(selector, Core.Environments.ProfileExtrasJsonContext.Default.String);
+        var clearFlag = clearFirst ? "true" : "false";
+        return $$"""
+            (() => {
+              const el = document.querySelector({{selectorJson}});
+              if (!el) return false;
+              if (typeof el.focus === 'function') el.focus();
+              if ({{clearFlag}}) {
+                if ('value' in el) { el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+                else if (el.isContentEditable) { el.textContent = ''; el.dispatchEvent(new Event('input', { bubbles: true })); }
+              }
+              return true;
+            })()
+            """;
+    }
+
+    /// <summary>构造判断选择器匹配元素是否存在（及可选可见）的表达式。</summary>
+    /// <param name="selector">CSS 选择器。</param>
+    /// <param name="requireVisible">是否要求可见。</param>
+    /// <returns>JavaScript 表达式。</returns>
+    private static string BuildSelectorExistsScript(string selector, bool requireVisible)
+    {
+        var selectorJson = JsonSerializer.Serialize(selector, Core.Environments.ProfileExtrasJsonContext.Default.String);
+        var visFlag = requireVisible ? "true" : "false";
+        return $$"""
+            (() => {
+              const el = document.querySelector({{selectorJson}});
+              if (!el) return false;
+              if (!{{visFlag}}) return true;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            })()
+            """;
+    }
+
+    /// <summary>构造鼠标事件 JSON 参数。</summary>
+    /// <param name="type">事件类型。</param>
+    /// <param name="x">X 坐标。</param>
+    /// <param name="y">Y 坐标。</param>
+    /// <param name="clickCount">点击次数。</param>
+    /// <returns>UTF-8 JSON 字节数组。</returns>
+    private static byte[] BuildMouseEventParams(string type, double x, double y, int clickCount)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", type);
+            writer.WriteNumber("x", x);
+            writer.WriteNumber("y", y);
+            if (clickCount > 0)
+            {
+                writer.WriteString("button", "left");
+                writer.WriteNumber("clickCount", clickCount);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    /// <summary>构造滚轮滚动事件 JSON 参数。</summary>
+    /// <param name="x">X 坐标。</param>
+    /// <param name="y">Y 坐标。</param>
+    /// <param name="deltaX">水平滚动增量。</param>
+    /// <param name="deltaY">垂直滚动增量。</param>
+    /// <returns>UTF-8 JSON 字节数组。</returns>
+    private static byte[] BuildMouseWheelParams(double x, double y, double deltaX, double deltaY)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "mouseWheel");
+            writer.WriteNumber("x", x);
+            writer.WriteNumber("y", y);
+            writer.WriteNumber("deltaX", deltaX);
+            writer.WriteNumber("deltaY", deltaY);
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    /// <summary>构造回车键事件 JSON 参数。</summary>
+    /// <param name="type">事件类型（<c>rawKeyDown</c> 或 <c>keyUp</c>）。</param>
+    /// <returns>UTF-8 JSON 字节数组。</returns>
+    private static byte[] BuildEnterKeyParams(string type)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", type);
+            writer.WriteString("key", "Enter");
+            writer.WriteString("code", "Enter");
+            writer.WriteNumber("windowsVirtualKeyCode", 13);
+            writer.WriteNumber("nativeVirtualKeyCode", 13);
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    /// <summary>
     /// 对目标页面执行结构化观测（提取 URL、标题、视口、正文摘要、可交互 DOM 元素与可选截图）。
     /// </summary>
     /// <param name="cdpPort">

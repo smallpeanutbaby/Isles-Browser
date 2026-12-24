@@ -1,0 +1,1164 @@
+openapi: 3.1.0
+info:
+  title: Isles Browser Local Automation API
+  version: 0.3.0
+  description: >
+    Loopback-only (`127.0.0.1`) Bearer-authenticated HTTP control plane for Isles Browser.
+    Provides profile/proxy/template CRUD, proxy health checks, real-world hardware corpus lookup,
+    isolated browser lifecycle management, local CDP page interaction primitives, Cookie transfer,
+    window tiling, and controlled-CDP multi-window synchronization.
+  license:
+    name: MIT
+servers:
+  - url: http://127.0.0.1:{port}
+    description: Local loopback Isles Browser automation daemon or desktop host (port from automation-api.json)
+    variables:
+      port:
+        default: "19422"
+security:
+  - bearerAuth: []
+tags:
+  - name: Health
+  - name: Profiles
+  - name: Proxies
+  - name: Templates
+  - name: HardwareCorpus
+  - name: Sessions
+  - name: WindowSync
+paths:
+  /api/v1/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Query daemon health, detected kernel, and active session count
+      responses:
+        "200":
+          description: Service health summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /api/v1/profiles:
+    get:
+      tags: [Profiles]
+      operationId: listProfiles
+      summary: List all browser profiles along with their running session state
+      responses:
+        "200":
+          description: Profile list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfilesListResponse"
+    post:
+      tags: [Profiles]
+      operationId: createProfile
+      summary: Create a new isolated browser profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProfileRequest"
+      responses:
+        "201":
+          description: Created profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrowserProfile"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/profiles/bulk-proxy:
+    post:
+      tags: [Profiles]
+      operationId: bulkAssignProxy
+      summary: Atomically update proxy binding for multiple profiles
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkAssignProxyRequest"
+      responses:
+        "200":
+          description: Affected row count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkUpdateResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/profiles/bulk-group:
+    post:
+      tags: [Profiles]
+      operationId: bulkAssignGroup
+      summary: Atomically update group assignment for multiple profiles
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkAssignGroupRequest"
+      responses:
+        "200":
+          description: Affected row count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkUpdateResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/profiles/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    get:
+      tags: [Profiles]
+      operationId: getProfile
+      summary: Fetch a single browser profile and its live session state
+      responses:
+        "200":
+          description: Profile detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileItemResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    put:
+      tags: [Profiles]
+      operationId: updateProfile
+      summary: Full replacement update of a browser profile (supports optimistic concurrency via expectedUpdatedAt)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProfileRequest"
+      responses:
+        "200":
+          description: Updated profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrowserProfile"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Profiles]
+      operationId: deleteProfile
+      summary: Delete a stopped profile and remove its isolated user-data directory
+      responses:
+        "200":
+          description: Delete result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteProfileResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/profiles/{id}/clone:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Profiles]
+      operationId: cloneProfile
+      summary: Clone an existing profile with a new GUID and re-rolled noise seeds
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CloneProfileRequest"
+      responses:
+        "201":
+          description: Cloned profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrowserProfile"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/profiles/{id}/launch:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Profiles]
+      operationId: launchProfile
+      summary: Launch an isolated browser profile (or return the active session if already running)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LaunchProfileRequest"
+      responses:
+        "200":
+          description: Running session snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileSessionInfo"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "422":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/profiles/{id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Profiles]
+      operationId: stopProfile
+      summary: Gracefully stop a running browser profile (optionally conditional on expectedSessionId)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StopProfileRequest"
+      responses:
+        "200":
+          description: Stop outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StopSessionResponse"
+  /api/v1/proxies:
+    get:
+      tags: [Proxies]
+      operationId: listProxies
+      summary: List all configured upstream proxies (redacted, never includes passwords)
+      responses:
+        "200":
+          description: Proxy list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxiesListResponse"
+  /api/v1/proxies/import:
+    post:
+      tags: [Proxies]
+      operationId: importProxies
+      summary: Batch import newline-separated proxy connection strings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchImportProxiesRequest"
+      responses:
+        "200":
+          description: Batch import counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchImportProxiesResponse"
+  /api/v1/proxies/check-all:
+    post:
+      tags: [Proxies]
+      operationId: checkAllProxies
+      summary: Concurrently check proxy reachability, latency, and egress geo-IP for all or selected proxies
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchCheckProxiesRequest"
+      responses:
+        "200":
+          description: Batch proxy check results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchCheckProxiesResponse"
+  /api/v1/proxies/{id}/check:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [Proxies]
+      operationId: checkProxy
+      summary: Check reachability, latency, and egress geo-IP for a single proxy
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckProxyRequest"
+      responses:
+        "200":
+          description: Proxy health check result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyHealthCheckResult"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/templates:
+    get:
+      tags: [Templates]
+      operationId: listTemplates
+      summary: List all reusable profile and fingerprint templates
+      responses:
+        "200":
+          description: Template list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TemplatesListResponse"
+    post:
+      tags: [Templates]
+      operationId: createTemplate
+      summary: Create a reusable profile and fingerprint template
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertTemplateRequest"
+      responses:
+        "201":
+          description: Created template
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileTemplate"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/templates/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      tags: [Templates]
+      operationId: updateTemplate
+      summary: Update an existing profile template
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertTemplateRequest"
+      responses:
+        "200":
+          description: Updated template
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProfileTemplate"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+    delete:
+      tags: [Templates]
+      operationId: deleteTemplate
+      summary: Delete a profile template
+      responses:
+        "200":
+          description: Delete result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteTemplateResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/hardware-corpus:
+    get:
+      tags: [HardwareCorpus]
+      operationId: getHardwareCorpus
+      summary: List all 18 desktop GPU presets and 14 market-weighted hardware archetypes
+      responses:
+        "200":
+          description: Hardware corpus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HardwareCorpusResponse"
+  /api/v1/sessions:
+    get:
+      tags: [Sessions]
+      operationId: listSessions
+      summary: List all currently running managed browser sessions
+      responses:
+        "200":
+          description: Running sessions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionsListResponse"
+  /api/v1/sessions/stop-all:
+    post:
+      tags: [Sessions]
+      operationId: stopAllSessions
+      summary: Gracefully stop all running managed browser sessions
+      responses:
+        "200":
+          description: Stop-all outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StopSessionResponse"
+  /api/v1/sessions/arrange:
+    post:
+      tags: [Sessions]
+      operationId: arrangeWindows
+      summary: Tile or cascade running browser windows across the primary desktop work area
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ArrangeWindowsRequest"
+      responses:
+        "200":
+          description: Arrangement summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowArrangeResult"
+  /api/v1/sessions/{id}/targets:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    get:
+      tags: [Sessions]
+      operationId: listTargets
+      summary: List CDP page and worker targets for a running session
+      responses:
+        "200":
+          description: Target list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TargetsListResponse"
+  /api/v1/sessions/{id}/cookies:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    get:
+      tags: [Sessions]
+      operationId: exportCookies
+      summary: Export all cookies from a running CDP-enabled profile
+      responses:
+        "200":
+          description: Standardized cookie export envelope
+          content:
+            application/json:
+              schema:
+                type: object
+    post:
+      tags: [Sessions]
+      operationId: importCookies
+      summary: Import cookies (JSON array, Playwright storageState, or Netscape cookies.txt)
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+          application/json:
+            schema:
+              type: object
+      responses:
+        "200":
+          description: Redacted import summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CookieImportResponse"
+  /api/v1/sessions/{id}/navigate:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: navigate
+      summary: Navigate a page target to an http(s):// or about:blank URL
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NavigateRequest"
+      responses:
+        "200":
+          description: Navigation result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NavigateResponse"
+  /api/v1/sessions/{id}/observe:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: observePage
+      summary: Capture structured page metadata, visible interactive elements, and optional screenshot
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ObserveRequest"
+      responses:
+        "200":
+          description: Page observation
+          content:
+            application/json:
+              schema:
+                type: object
+  /api/v1/sessions/{id}/eval:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: evaluateJs
+      summary: Evaluate a JavaScript expression inside a running page target
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EvalRequest"
+      responses:
+        "200":
+          description: Evaluation result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvalResponse"
+  /api/v1/sessions/{id}/screenshot:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: captureScreenshot
+      summary: Capture a Base64 PNG screenshot of a running page target
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScreenshotRequest"
+      responses:
+        "200":
+          description: PNG screenshot response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScreenshotResponse"
+  /api/v1/sessions/{id}/click:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: clickSelector
+      summary: Click a visible DOM element matching a CSS selector via CDP mouse events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClickRequest"
+      responses:
+        "200":
+          description: Click coordinates
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClickResponse"
+  /api/v1/sessions/{id}/type:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: typeText
+      summary: Focus an optional selector and type text via CDP Input.insertText
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TypeTextRequest"
+      responses:
+        "200":
+          description: Action completion response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionTargetResponse"
+  /api/v1/sessions/{id}/wait:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: waitForSelector
+      summary: Poll until a CSS selector appears (and is optionally visible)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WaitForSelectorRequest"
+      responses:
+        "200":
+          description: Wait result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WaitForSelectorResponse"
+  /api/v1/sessions/{id}/scroll:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: scrollPage
+      summary: Dispatch a mouse wheel scroll event via CDP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScrollRequest"
+      responses:
+        "200":
+          description: Action completion response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionTargetResponse"
+  /api/v1/sessions/{id}/cdp:
+    parameters:
+      - $ref: "#/components/parameters/ProfileId"
+    post:
+      tags: [Sessions]
+      operationId: sendRawCdp
+      summary: Send a raw Chrome DevTools Protocol command to browser or page scope
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CdpCommandRequest"
+      responses:
+        "200":
+          description: Raw CDP result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CdpCommandResponse"
+  /api/v1/sync:
+    get:
+      tags: [WindowSync]
+      operationId: getSyncStatus
+      summary: Get current controlled-CDP multi-window synchronizer status
+      responses:
+        "200":
+          description: Sync status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSyncStatus"
+  /api/v1/sync/start:
+    post:
+      tags: [WindowSync]
+      operationId: startSync
+      summary: Start live master-to-follower controlled-CDP synchronization with CSPRNG jitter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartWindowSyncRequest"
+      responses:
+        "200":
+          description: Active sync status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSyncStatus"
+  /api/v1/sync/stop:
+    post:
+      tags: [WindowSync]
+      operationId: stopSync
+      summary: Stop controlled-CDP multi-window synchronization
+      responses:
+        "200":
+          description: Idle sync status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSyncStatus"
+  /api/v1/sync/action:
+    post:
+      tags: [WindowSync]
+      operationId: broadcastSyncAction
+      summary: Broadcast an explicit navigation, click, type, scroll, or eval action to the active sync group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BroadcastWindowSyncRequest"
+      responses:
+        "200":
+          description: Broadcast execution summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WindowSyncBroadcastResult"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Per-run random 256-bit hex Bearer token stored in automation-api.json
+  parameters:
+    ProfileId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    ErrorResponse:
+      description: Structured error response
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: string
+              exitCode:
+                type: integer
+                nullable: true
+  schemas:
+    HealthResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        version: { type: string }
+        processId: { type: integer }
+        mode: { type: string }
+        dataDirectory: { type: string }
+        kernelReady: { type: boolean }
+        kernelVersion: { type: string, nullable: true }
+        kernelPath: { type: string, nullable: true }
+        activeSessions: { type: integer }
+    ProfileBookmark:
+      type: object
+      required: [title, url]
+      properties:
+        title: { type: string }
+        url: { type: string, format: uri }
+        folder: { type: string, nullable: true }
+    BrowserProfile:
+      type: object
+      properties:
+        Id: { type: string, format: uuid }
+        Name: { type: string }
+        GroupName: { type: string, nullable: true }
+        ProxyId: { type: string, format: uuid, nullable: true }
+        Notes: { type: string, nullable: true }
+        CreatedAt: { type: string, format: date-time }
+        UpdatedAt: { type: string, format: date-time }
+        FingerprintOverrides: { type: object, nullable: true }
+        StartupUrls:
+          type: array
+          nullable: true
+          items: { type: string, format: uri }
+        Bookmarks:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/ProfileBookmark" }
+    ProfileSessionInfo:
+      type: object
+      properties:
+        ProfileId: { type: string, format: uuid }
+        ProcessId: { type: integer }
+        KernelVersion: { type: string }
+        LocalRelayPort: { type: integer, nullable: true }
+        PublicIp: { type: string }
+        Timezone: { type: string }
+        Locale: { type: string }
+        StartedAt: { type: string, format: date-time }
+        CdpPort: { type: integer, nullable: true }
+        CdpHttpUrl: { type: string, nullable: true }
+        CdpWebSocketUrl: { type: string, nullable: true }
+        SessionId: { type: string, format: uuid }
+        ReusedExisting: { type: boolean }
+    ProfileItemResponse:
+      type: object
+      properties:
+        profile: { $ref: "#/components/schemas/BrowserProfile" }
+        running: { type: boolean }
+        session: { $ref: "#/components/schemas/ProfileSessionInfo" }
+    ProfilesListResponse:
+      type: object
+      properties:
+        profiles:
+          type: array
+          items: { $ref: "#/components/schemas/ProfileItemResponse" }
+    CreateProfileRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        groupName: { type: string, nullable: true }
+        proxyId: { type: string, format: uuid, nullable: true }
+        notes: { type: string, nullable: true }
+        fingerprintOverrides: { type: object, nullable: true }
+        startupUrls:
+          type: array
+          nullable: true
+          items: { type: string, format: uri }
+        bookmarks:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/ProfileBookmark" }
+        expectedUpdatedAt: { type: string, format: date-time, nullable: true }
+    CloneProfileRequest:
+      type: object
+      properties:
+        name: { type: string, nullable: true }
+        includeProxy: { type: boolean, default: true }
+    BulkAssignProxyRequest:
+      type: object
+      required: [profileIds]
+      properties:
+        profileIds:
+          type: array
+          items: { type: string, format: uuid }
+        proxyId: { type: string, format: uuid, nullable: true }
+    BulkAssignGroupRequest:
+      type: object
+      required: [profileIds]
+      properties:
+        profileIds:
+          type: array
+          items: { type: string, format: uuid }
+        groupName: { type: string, nullable: true }
+    BulkUpdateResponse:
+      type: object
+      properties:
+        updatedCount: { type: integer }
+    DeleteProfileResponse:
+      type: object
+      properties:
+        deleted: { type: boolean }
+        diskCleanupError: { type: string, nullable: true }
+    LaunchProfileRequest:
+      type: object
+      properties:
+        initialUrl: { type: string, nullable: true }
+        enableCdp: { type: boolean, nullable: true }
+        cdpPort: { type: integer, nullable: true }
+        headless: { type: boolean, default: false }
+        startupUrls:
+          type: array
+          nullable: true
+          items: { type: string, format: uri }
+    StopProfileRequest:
+      type: object
+      properties:
+        expectedSessionId: { type: string, format: uuid, nullable: true }
+    StopSessionResponse:
+      type: object
+      properties:
+        stopped: { type: boolean }
+        status: { type: string, nullable: true }
+        error: { type: string, nullable: true }
+    ProxyHealthCheckResult:
+      type: object
+      properties:
+        ProxyId: { type: string, format: uuid }
+        Ok: { type: boolean }
+        LatencyMs: { type: integer, nullable: true }
+        EgressIp: { type: string, nullable: true }
+        CountryCode: { type: string, nullable: true }
+        Timezone: { type: string, nullable: true }
+        CheckedAtUtc: { type: string, format: date-time }
+        ErrorMessage: { type: string, nullable: true }
+    ProxiesListResponse:
+      type: object
+      properties:
+        proxies:
+          type: array
+          items: { type: object }
+    BatchImportProxiesRequest:
+      type: object
+      required: [lines]
+      properties:
+        lines: { type: string }
+    BatchImportProxiesResponse:
+      type: object
+      properties:
+        importedCount: { type: integer }
+        skippedCount: { type: integer }
+    CheckProxyRequest:
+      type: object
+      properties:
+        lookupUrl: { type: string, nullable: true }
+    BatchCheckProxiesRequest:
+      type: object
+      properties:
+        proxyIds:
+          type: array
+          nullable: true
+          items: { type: string, format: uuid }
+        lookupUrl: { type: string, nullable: true }
+        maxConcurrency: { type: integer, default: 4, minimum: 1, maximum: 16 }
+    BatchCheckProxiesResponse:
+      type: object
+      properties:
+        results:
+          type: array
+          items: { $ref: "#/components/schemas/ProxyHealthCheckResult" }
+    ProfileTemplate:
+      type: object
+      properties:
+        Id: { type: string, format: uuid }
+        Name: { type: string }
+        Description: { type: string, nullable: true }
+        DefaultGroupName: { type: string, nullable: true }
+        FingerprintOverrides: { type: object, nullable: true }
+        StartupUrls:
+          type: array
+          nullable: true
+          items: { type: string, format: uri }
+        Bookmarks:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/ProfileBookmark" }
+        CreatedAt: { type: string, format: date-time }
+        UpdatedAt: { type: string, format: date-time }
+    UpsertTemplateRequest:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        description: { type: string, nullable: true }
+        defaultGroupName: { type: string, nullable: true }
+        fingerprintOverrides: { type: object, nullable: true }
+        startupUrls:
+          type: array
+          nullable: true
+          items: { type: string, format: uri }
+        bookmarks:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/ProfileBookmark" }
+    TemplatesListResponse:
+      type: object
+      properties:
+        templates:
+          type: array
+          items: { $ref: "#/components/schemas/ProfileTemplate" }
+    DeleteTemplateResponse:
+      type: object
+      properties:
+        deleted: { type: boolean }
+    HardwareCorpusResponse:
+      type: object
+      properties:
+        gpuPresets:
+          type: array
+          items: { type: object }
+        archetypes:
+          type: array
+          items: { type: object }
+    SessionsListResponse:
+      type: object
+      properties:
+        sessions:
+          type: array
+          items: { $ref: "#/components/schemas/ProfileSessionInfo" }
+    ArrangeWindowsRequest:
+      type: object
+      properties:
+        mode: { type: string, enum: [grid, horizontal, vertical, cascade], default: grid }
+        columns: { type: integer, nullable: true, minimum: 1, maximum: 8 }
+        profileIds:
+          type: array
+          nullable: true
+          items: { type: string, format: uuid }
+    WindowArrangeResult:
+      type: object
+      properties:
+        ArrangedCount: { type: integer }
+        SkippedCount: { type: integer }
+        Mode: { type: integer }
+        WorkAreaWidth: { type: integer }
+        WorkAreaHeight: { type: integer }
+    TargetsListResponse:
+      type: object
+      properties:
+        targets:
+          type: array
+          items: { type: object }
+    CookieImportResponse:
+      type: object
+      properties:
+        importedCount: { type: integer }
+        skippedCount: { type: integer }
+        errors:
+          type: array
+          items: { type: object }
+    NavigateRequest:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string }
+        targetId: { type: string, nullable: true }
+    NavigateResponse:
+      type: object
+      properties:
+        targetId: { type: string }
+        frameId: { type: string }
+        errorText: { type: string, nullable: true }
+    ObserveRequest:
+      type: object
+      properties:
+        targetId: { type: string, nullable: true }
+        includeScreenshot: { type: boolean, default: false }
+    EvalRequest:
+      type: object
+      required: [expression]
+      properties:
+        expression: { type: string }
+        targetId: { type: string, nullable: true }
+        awaitPromise: { type: boolean, default: true }
+    EvalResponse:
+      type: object
+      properties:
+        targetId: { type: string }
+        value: {}
+    ScreenshotRequest:
+      type: object
+      properties:
+        targetId: { type: string, nullable: true }
+        fullPage: { type: boolean, default: false }
+    ScreenshotResponse:
+      type: object
+      properties:
+        targetId: { type: string }
+        format: { type: string, enum: [png] }
+        dataBase64: { type: string }
+    ClickRequest:
+      type: object
+      required: [selector]
+      properties:
+        selector: { type: string }
+        targetId: { type: string, nullable: true }
+    ClickResponse:
+      type: object
+      properties:
+        targetId: { type: string }
+        x: { type: number }
+        y: { type: number }
+    TypeTextRequest:
+      type: object
+      required: [text]
+      properties:
+        selector: { type: string, nullable: true }
+        text: { type: string }
+        clearFirst: { type: boolean, default: false }
+        pressEnter: { type: boolean, default: false }
+        targetId: { type: string, nullable: true }
+    WaitForSelectorRequest:
+      type: object
+      required: [selector]
+      properties:
+        selector: { type: string }
+        timeoutMs: { type: integer, default: 10000, minimum: 100, maximum: 60000 }
+        visible: { type: boolean, default: true }
+        targetId: { type: string, nullable: true }
+    WaitForSelectorResponse:
+      type: object
+      properties:
+        found: { type: boolean }
+        targetId: { type: string }
+        elapsedMs: { type: integer }
+    ScrollRequest:
+      type: object
+      properties:
+        deltaX: { type: number, default: 0 }
+        deltaY: { type: number, default: 480 }
+        selector: { type: string, nullable: true }
+        targetId: { type: string, nullable: true }
+    ActionTargetResponse:
+      type: object
+      properties:
+        ok: { type: boolean }
+        targetId: { type: string }
+    CdpCommandRequest:
+      type: object
+      required: [method]
+      properties:
+        method: { type: string }
+        params: { type: object, nullable: true }
+        targetId: { type: string, nullable: true }
+        scope: { type: string, enum: [browser, page], nullable: true }
+    CdpCommandResponse:
+      type: object
+      properties:
+        method: { type: string }
+        result: {}
+    WindowSyncStatus:
+      type: object
+      properties:
+        active: { type: boolean }
+        masterProfileId: { type: string, format: uuid, nullable: true }
+        followerProfileIds:
+          type: array
+          items: { type: string, format: uuid }
+        syncedActionsCount: { type: integer }
+        jitterMinMs: { type: integer }
+        jitterMaxMs: { type: integer }
+        startedAtUtc: { type: string, format: date-time, nullable: true }
+    StartWindowSyncRequest:
+      type: object
+      required: [masterProfileId, followerProfileIds]
+      properties:
+        masterProfileId: { type: string, format: uuid }
+        followerProfileIds:
+          type: array
+          items: { type: string, format: uuid }
+        jitterMinMs: { type: integer, default: 20 }
+        jitterMaxMs: { type: integer, default: 120 }
+    BroadcastWindowSyncRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: object }
+        includeMaster: { type: boolean, default: true }
+    WindowSyncBroadcastResult:
+      type: object
+      properties:
+        masterSucceeded: { type: boolean }
+        succeededFollowers:
+          type: array
+          items: { type: string, format: uuid }
+        failedFollowers:
+          type: object
+          additionalProperties: { type: string }
+        skippedFollowers:
+          type: array
+          items: { type: string, format: uuid }

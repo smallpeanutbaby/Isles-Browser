@@ -664,17 +664,10 @@ public sealed class CliAndMcpTests : IDisposable
 
         try
         {
-            // 1. 启动独立 OS 宿主子进程（直接运行 xUnit v3 进程内宿主 exe，零 vstest 中转）：拉起会话、绑定真实子进程 PID 并模拟 Dispose 强杀失败后正常退出码 0。
-            var hostExe = Path.Combine(AppContext.BaseDirectory, "IslesBrowser.Tests.exe");
-            Assert.True(File.Exists(hostExe), $"Expected test host executable at {hostExe}");
-            var hostPsi = new ProcessStartInfo
-            {
-                FileName = hostExe,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            hostPsi.ArgumentList.Add("-method");
-            hostPsi.ArgumentList.Add($"{typeof(CliAndMcpTests).FullName}.{nameof(CrossOsHostExit_ChildHostWorker)}");
+            // 1. 启动独立 OS 宿主子进程（直接运行 xUnit v3 进程内宿主，跨平台兼容 Windows/Linux/macOS）：拉起会话、绑定真实子进程 PID 并模拟 Dispose 强杀失败后正常退出码 0。
+            var hostPsi = CreateCrossPlatformAppStartInfo(
+                "IslesBrowser.Tests",
+                ["-method", $"{typeof(CliAndMcpTests).FullName}.{nameof(CrossOsHostExit_ChildHostWorker)}"]);
             hostPsi.Environment["ISLES_HOST_EXIT_DATA_DIR"] = _tempDir;
             hostPsi.Environment["ISLES_HOST_EXIT_PROFILE_ID"] = created.Id.ToString("D");
             hostPsi.Environment["ISLES_HOST_EXIT_CHILD_PID"] = survivingChild.Id.ToString(CultureInfo.InvariantCulture);
@@ -689,12 +682,8 @@ public sealed class CliAndMcpTests : IDisposable
             // 宿主 OS 进程已彻底退出，测试子进程仍存活。
             Assert.False(survivingChild.HasExited);
 
-            // 2. 启动独立 isles.exe OS 进程尝试删除：由于子进程仍在运行，必须拒绝删除。
-            var cliExe = Path.Combine(AppContext.BaseDirectory, "isles.exe");
-            Assert.True(File.Exists(cliExe), $"Expected CLI executable at {cliExe}");
-
-            var (blockedExit, blockedOut, blockedErr) = await RunExternalProcessAsync(
-                cliExe,
+            // 2. 启动独立 CLI OS 进程尝试删除：由于子进程仍在运行，必须拒绝删除。
+            var (blockedExit, blockedOut, blockedErr) = await RunExternalCliProcessAsync(
                 ["--data-dir", _tempDir, "--json", "profiles", "delete", created.Id.ToString("D")],
                 ct);
             Assert.True(blockedExit == 1, $"Expected delete blocked (exit 1), got exit={blockedExit} out={blockedOut} err={blockedErr}");
@@ -707,9 +696,8 @@ public sealed class CliAndMcpTests : IDisposable
             await survivingChild.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.True(survivingChild.HasExited);
 
-            // 4. 再次调用独立 isles.exe 删除：确认子进程已退出后必须成功删库、删目录并清理锁文件。
-            var (okExit, okOut, okErr) = await RunExternalProcessAsync(
-                cliExe,
+            // 4. 再次调用独立 CLI 删除：确认子进程已退出后必须成功删库、删目录并清理锁文件。
+            var (okExit, okOut, okErr) = await RunExternalCliProcessAsync(
                 ["--data-dir", _tempDir, "--json", "profiles", "delete", created.Id.ToString("D")],
                 ct);
             Assert.True(okExit == 0, $"Expected delete success after child exited (exit 0), got exit={okExit} out={okOut} err={okErr}");
@@ -770,16 +758,9 @@ public sealed class CliAndMcpTests : IDisposable
 
         try
         {
-            var hostExe = Path.Combine(AppContext.BaseDirectory, "IslesBrowser.Tests.exe");
-            Assert.True(File.Exists(hostExe), $"Expected test host executable at {hostExe}");
-            var hostPsi = new ProcessStartInfo
-            {
-                FileName = hostExe,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            hostPsi.ArgumentList.Add("-method");
-            hostPsi.ArgumentList.Add($"{typeof(CliAndMcpTests).FullName}.{nameof(CrossOsHostExit_ChildHostWorker)}");
+            var hostPsi = CreateCrossPlatformAppStartInfo(
+                "IslesBrowser.Tests",
+                ["-method", $"{typeof(CliAndMcpTests).FullName}.{nameof(CrossOsHostExit_ChildHostWorker)}"]);
             hostPsi.Environment["ISLES_HOST_EXIT_DATA_DIR"] = _tempDir;
             hostPsi.Environment["ISLES_HOST_EXIT_PROFILE_ID"] = created.Id.ToString("D");
             hostPsi.Environment["ISLES_HOST_EXIT_MODE"] = "early-exit";
@@ -803,9 +784,7 @@ public sealed class CliAndMcpTests : IDisposable
             Assert.Contains("state=launching", lockText, StringComparison.Ordinal);
             Assert.DoesNotContain("childPid=", lockText, StringComparison.Ordinal);
 
-            var cliExe = Path.Combine(AppContext.BaseDirectory, "isles.exe");
-            var (blockedExit, blockedOut, blockedErr) = await RunExternalProcessAsync(
-                cliExe,
+            var (blockedExit, blockedOut, blockedErr) = await RunExternalCliProcessAsync(
                 ["--data-dir", _tempDir, "--json", "profiles", "delete", created.Id.ToString("D")],
                 ct);
             Assert.True(blockedExit == 1, $"Expected BoundaryEarly delete blocked (exit 1), got exit={blockedExit} out={blockedOut} err={blockedErr}");
@@ -818,8 +797,7 @@ public sealed class CliAndMcpTests : IDisposable
             await survivingChild.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.True(survivingChild.HasExited);
 
-            var (okExit, okOut, okErr) = await RunExternalProcessAsync(
-                cliExe,
+            var (okExit, okOut, okErr) = await RunExternalCliProcessAsync(
                 ["--data-dir", _tempDir, "--json", "profiles", "delete", created.Id.ToString("D")],
                 ct);
             Assert.True(okExit == 0, $"Expected BoundaryEarly delete recovery (exit 0), got exit={okExit} out={okOut} err={okErr}");
@@ -861,16 +839,9 @@ public sealed class CliAndMcpTests : IDisposable
 
         try
         {
-            var hostExe = Path.Combine(AppContext.BaseDirectory, "IslesBrowser.Tests.exe");
-            Assert.True(File.Exists(hostExe), $"Expected test host executable at {hostExe}");
-            var hostPsi = new ProcessStartInfo
-            {
-                FileName = hostExe,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            hostPsi.ArgumentList.Add("-method");
-            hostPsi.ArgumentList.Add($"{typeof(CliAndMcpTests).FullName}.{nameof(CrossOsHostExit_ChildHostWorker)}");
+            var hostPsi = CreateCrossPlatformAppStartInfo(
+                "IslesBrowser.Tests",
+                ["-method", $"{typeof(CliAndMcpTests).FullName}.{nameof(CrossOsHostExit_ChildHostWorker)}"]);
             hostPsi.Environment["ISLES_HOST_EXIT_DATA_DIR"] = _tempDir;
             hostPsi.Environment["ISLES_HOST_EXIT_PROFILE_ID"] = created.Id.ToString("D");
             hostPsi.Environment["ISLES_HOST_EXIT_MODE"] = "attach-io-fail";
@@ -892,9 +863,7 @@ public sealed class CliAndMcpTests : IDisposable
             var lockText = await File.ReadAllTextAsync(lockPath, ct);
             Assert.DoesNotContain("childPid=", lockText, StringComparison.Ordinal);
 
-            var cliExe = Path.Combine(AppContext.BaseDirectory, "isles.exe");
-            var (blockedExit, blockedOut, blockedErr) = await RunExternalProcessAsync(
-                cliExe,
+            var (blockedExit, blockedOut, blockedErr) = await RunExternalCliProcessAsync(
                 ["--data-dir", _tempDir, "--json", "profiles", "delete", created.Id.ToString("D")],
                 ct);
             Assert.True(blockedExit == 1, $"Expected BoundaryIO delete blocked (exit 1), got exit={blockedExit} out={blockedOut} err={blockedErr}");
@@ -907,8 +876,7 @@ public sealed class CliAndMcpTests : IDisposable
             await survivingChild.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.True(survivingChild.HasExited);
 
-            var (okExit, okOut, okErr) = await RunExternalProcessAsync(
-                cliExe,
+            var (okExit, okOut, okErr) = await RunExternalCliProcessAsync(
                 ["--data-dir", _tempDir, "--json", "profiles", "delete", created.Id.ToString("D")],
                 ct);
             Assert.True(okExit == 0, $"Expected BoundaryIO delete recovery (exit 0), got exit={okExit} out={okOut} err={okErr}");
@@ -1242,31 +1210,58 @@ public sealed class CliAndMcpTests : IDisposable
     }
 
     /// <summary>
-    /// 启动外部可执行文件并捕获退出码、标准输出与标准错误。
+    /// 按当前操作系统解析测试输出目录中的本地 apphost（Windows 为 <c>.exe</c>，Linux/macOS 为无扩展名可执行文件或 <c>dotnet &lt;name&gt;.dll</c>）。
     /// </summary>
-    /// <param name="fileName">可执行文件路径。</param>
-    /// <param name="args">命令行参数。</param>
-    /// <param name="ct">取消令牌。</param>
-    /// <returns>退出码与输出元组。</returns>
-    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunExternalProcessAsync(
-        string fileName,
-        IReadOnlyList<string> args,
-        CancellationToken ct)
+    /// <param name="baseName">可执行程序基名。</param>
+    /// <param name="args">待传递参数。</param>
+    /// <returns>配置完成的进程启动信息。</returns>
+    private static ProcessStartInfo CreateCrossPlatformAppStartInfo(string baseName, IReadOnlyList<string> args)
     {
+        var appHostPath = Path.Combine(
+            AppContext.BaseDirectory,
+            OperatingSystem.IsWindows() ? $"{baseName}.exe" : baseName);
+
         var psi = new ProcessStartInfo
         {
-            FileName = fileName,
             UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             CreateNoWindow = true,
         };
+
+        if (File.Exists(appHostPath))
+        {
+            psi.FileName = appHostPath;
+        }
+        else
+        {
+            var dllPath = Path.Combine(AppContext.BaseDirectory, $"{baseName}.dll");
+            Assert.True(File.Exists(dllPath), $"Expected app host '{appHostPath}' or assembly '{dllPath}'.");
+            psi.FileName = "dotnet";
+            psi.ArgumentList.Add(dllPath);
+        }
+
         foreach (var arg in args)
         {
             psi.ArgumentList.Add(arg);
         }
 
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{fileName}'.");
+        return psi;
+    }
+
+    /// <summary>
+    /// 跨平台启动独立 <c>isles</c> CLI 进程并捕获退出码、标准输出与标准错误。
+    /// </summary>
+    /// <param name="args">命令行参数。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>退出码与输出元组。</returns>
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunExternalCliProcessAsync(
+        IReadOnlyList<string> args,
+        CancellationToken ct)
+    {
+        var psi = CreateCrossPlatformAppStartInfo("isles", args);
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start '{psi.FileName}'.");
         var outTask = proc.StandardOutput.ReadToEndAsync(ct);
         var errTask = proc.StandardError.ReadToEndAsync(ct);
         await proc.WaitForExitAsync(ct).ConfigureAwait(false);
@@ -1371,7 +1366,7 @@ public sealed class CliAndMcpTests : IDisposable
             int? remoteDebuggingPort = null,
             bool headless = false)
         {
-            var child = SpawnSignaledNodeChild(signalPath);
+            var child = SpawnSignaledNodeChild(signalPath, userDataDirectory);
             File.WriteAllText(pidFile, child.Id.ToString(CultureInfo.InvariantCulture));
             Environment.Exit(exitCode);
             return new StubbornAttachedPidProcess(child.Id);
@@ -1394,7 +1389,7 @@ public sealed class CliAndMcpTests : IDisposable
             int? remoteDebuggingPort = null,
             bool headless = false)
         {
-            var child = SpawnSignaledNodeChild(signalPath);
+            var child = SpawnSignaledNodeChild(signalPath, userDataDirectory);
             File.WriteAllText(pidFile, child.Id.ToString(CultureInfo.InvariantCulture));
             return new StubbornAttachedPidProcess(child.Id);
         }
@@ -1433,11 +1428,12 @@ public sealed class CliAndMcpTests : IDisposable
     }
 
     /// <summary>
-    /// 启动一个检测到信号文件即自动退出的真实短时 Node.js 子进程（附带 25 秒上限防泄漏）。
+    /// 启动一个检测到信号文件即自动退出的真实短时 Node.js 子进程（附带 25 秒上限防泄漏与模拟 <c>--user-data-dir</c> 命令行参数）。
     /// </summary>
     /// <param name="signalPath">退出信号文件路径。</param>
+    /// <param name="userDataDirectory">可选隔离资料目录路径（用于 POSIX 进程树孤儿探测匹配）。</param>
     /// <returns>已启动的子进程对象。</returns>
-    private static Process SpawnSignaledNodeChild(string signalPath)
+    private static Process SpawnSignaledNodeChild(string signalPath, string? userDataDirectory = null)
     {
         var childPsi = new ProcessStartInfo
         {
@@ -1454,6 +1450,11 @@ public sealed class CliAndMcpTests : IDisposable
             "const max = setTimeout(() => process.exit(0), 25000);" +
             "const poll = setInterval(() => { if (fs.existsSync(sig)) { clearInterval(poll); clearTimeout(max); process.exit(0); } }, 30);");
         childPsi.ArgumentList.Add(signalPath);
+        if (!string.IsNullOrWhiteSpace(userDataDirectory))
+        {
+            childPsi.ArgumentList.Add($"--user-data-dir={userDataDirectory}");
+        }
+
         return Process.Start(childPsi) ?? throw new InvalidOperationException("Failed to start signaled child process.");
     }
 

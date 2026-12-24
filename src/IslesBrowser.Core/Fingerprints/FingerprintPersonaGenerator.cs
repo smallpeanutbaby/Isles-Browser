@@ -164,22 +164,7 @@ public static class FingerprintPersonaGenerator
     private static readonly GpuPreset[] AllGpuPresets =
     [
         .. DefaultDeterministicGpus,
-        new(
-            "rtx-4070",
-            "NVIDIA GeForce RTX 4070",
-            "Google Inc. (NVIDIA)",
-            "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-            "nvidia",
-            "ada-lovelace",
-            "NVIDIA GeForce RTX 4070"),
-        new(
-            "rx-7600",
-            "AMD Radeon RX 7600",
-            "Google Inc. (AMD)",
-            "ANGLE (AMD, AMD Radeon RX 7600 (0x00007480) Direct3D11 vs_5_0 ps_5_0, D3D11)",
-            "amd",
-            "rdna-3",
-            "AMD Radeon RX 7600"),
+        .. HardwareProfileCorpus.AdditionalGpuPresets,
     ];
 
     private static readonly string[] RegionCodeList = ["US", "GB", "DE", "JP", "SG", "HK", "TW", "CN"];

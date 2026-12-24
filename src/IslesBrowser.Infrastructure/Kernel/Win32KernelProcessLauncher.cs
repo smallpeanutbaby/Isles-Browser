@@ -27,4 +27,27 @@ public sealed class Win32KernelProcessLauncher : IKernelProcessLauncher
             headless);
         return new SystemKernelProcess(process);
     }
+
+    /// <inheritdoc />
+    public IKernelProcess StartWithPipes(
+        string executablePath,
+        string userDataDirectory,
+        string fingerprintJson,
+        byte[] osCryptKey,
+        int? localSocks5Port,
+        IReadOnlyList<string>? startupUrls,
+        int? remoteDebuggingPort = null,
+        bool headless = false)
+    {
+        var process = Win32PipeProcessLauncher.StartWithPipes(
+            executablePath,
+            userDataDirectory,
+            fingerprintJson,
+            osCryptKey,
+            localSocks5Port,
+            startupUrls,
+            remoteDebuggingPort,
+            headless);
+        return new SystemKernelProcess(process);
+    }
 }

@@ -106,4 +106,16 @@ public interface IProxyRepository
         Guid proxyId,
         IReadOnlyCollection<Guid> expectedBoundProfileIds,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 持久化更新指定上游代理的最近一次健康检查快照。
+    /// </summary>
+    /// <param name="proxyId">代理唯一标识。</param>
+    /// <param name="snapshot">最新健康检测快照。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>代理存在并更新成功返回 <see langword="true"/>。</returns>
+    Task<bool> UpdateHealthAsync(
+        Guid proxyId,
+        ProxyHealthSnapshot snapshot,
+        CancellationToken cancellationToken = default);
 }

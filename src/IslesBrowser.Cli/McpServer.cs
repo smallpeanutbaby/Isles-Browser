@@ -5,6 +5,7 @@ using System.Text.Json;
 using IslesBrowser.Core;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
@@ -293,6 +294,127 @@ public sealed class McpServer
                     return JsonSerializer.Serialize(localCreated, AutomationApiJsonContext.Default.BrowserProfile);
                 }
 
+            case "isles_update_profile":
+                {
+                    var profileId = await ResolveProfileIdAsync(GetRequiredStringArg(args, "profile"), apiClient, ct).ConfigureAwait(false);
+                    var existing = apiClient is not null
+                        ? (await apiClient.ListProfilesAsync(ct).ConfigureAwait(false)).Profiles
+                            .Select(p => p.Profile)
+                            .FirstOrDefault(p => p.Id == profileId)
+                        : await _services.GetRequiredService<IProfileRepository>().GetByIdAsync(profileId, ct).ConfigureAwait(false);
+                    if (existing is null)
+                    {
+                        throw new InvalidOperationException("Profile not found.");
+                    }
+
+                    var newName = HasProperty(args, "name") ? GetRequiredStringArg(args, "name") : existing.Name;
+                    var newGroup = HasProperty(args, "groupName") ? GetOptionalStringArg(args, "groupName") : existing.GroupName;
+                    var newNotes = HasProperty(args, "notes") ? GetOptionalStringArg(args, "notes") : existing.Notes;
+
+                    var newProxyId = existing.ProxyId;
+                    if (HasProperty(args, "proxyId"))
+                    {
+                        var rawProxy = GetOptionalStringArg(args, "proxyId");
+                        if (string.IsNullOrWhiteSpace(rawProxy))
+                        {
+                            newProxyId = null;
+                        }
+                        else if (Guid.TryParse(rawProxy.Trim(), out var parsedProxy))
+                        {
+                            newProxyId = parsedProxy;
+                        }
+                        else
+                        {
+                            throw new ArgumentException($"Invalid proxyId GUID: '{rawProxy}'.");
+                        }
+                    }
+
+                    var newOverrides = existing.FingerprintOverrides;
+                    if (args.HasValue && args.Value.TryGetProperty("fingerprintOverrides", out var fpEl))
+                    {
+                        if (fpEl.ValueKind == JsonValueKind.Null)
+                        {
+                            newOverrides = null;
+                        }
+                        else if (fpEl.ValueKind == JsonValueKind.String)
+                        {
+                            var rawFp = fpEl.GetString();
+                            newOverrides = string.IsNullOrWhiteSpace(rawFp) ? null : FingerprintOverrides.Deserialize(rawFp);
+                        }
+                        else if (fpEl.ValueKind == JsonValueKind.Object)
+                        {
+                            newOverrides = FingerprintOverrides.Deserialize(fpEl.GetRawText());
+                        }
+                        else
+                        {
+                            throw new ArgumentException("Argument 'fingerprintOverrides' must be a JSON object, JSON string, or null.");
+                        }
+                    }
+
+                    var newStartupUrls = existing.StartupUrls;
+                    if (args.HasValue && args.Value.TryGetProperty("startupUrls", out var suEl))
+                    {
+                        if (suEl.ValueKind == JsonValueKind.Null)
+                        {
+                            newStartupUrls = null;
+                        }
+                        else if (suEl.ValueKind == JsonValueKind.String)
+                        {
+                            newStartupUrls = ProfileStartupValidator.ParseStartupUrlsText(suEl.GetString());
+                        }
+                        else if (suEl.ValueKind == JsonValueKind.Array)
+                        {
+                            var list = new List<string>();
+                            foreach (var item in suEl.EnumerateArray())
+                            {
+                                if (item.ValueKind != JsonValueKind.String)
+                                {
+                                    throw new ArgumentException("Each entry in 'startupUrls' must be a string.");
+                                }
+
+                                list.Add(item.GetString()!);
+                            }
+
+                            newStartupUrls = ProfileStartupValidator.NormalizeStartupUrls(list);
+                        }
+                        else
+                        {
+                            throw new ArgumentException("Argument 'startupUrls' must be a string array, newline string, or null.");
+                        }
+                    }
+
+                    if (apiClient is not null)
+                    {
+                        var updated = await apiClient.UpdateProfileAsync(
+                            profileId,
+                            new AutomationApiModels.CreateProfileRequest
+                            {
+                                Name = newName,
+                                GroupName = newGroup,
+                                ProxyId = newProxyId,
+                                Notes = newNotes,
+                                FingerprintOverrides = newOverrides,
+                                StartupUrls = newStartupUrls,
+                                Bookmarks = existing.Bookmarks,
+                                ExpectedUpdatedAt = existing.UpdatedAt,
+                            },
+                            ct).ConfigureAwait(false);
+                        return JsonSerializer.Serialize(updated, AutomationApiJsonContext.Default.BrowserProfile);
+                    }
+
+                    using var updateGuard = await _services.GetRequiredService<ProfileOperationGate>()
+                        .AcquireAsync(profileId, ct)
+                        .ConfigureAwait(false);
+                    var localUpdated = await _services.GetRequiredService<IProfileRepository>()
+                        .UpdateAsync(
+                            profileId,
+                            new ProfileDraft(newName, newGroup, newProxyId, newNotes, newOverrides, newStartupUrls, existing.Bookmarks),
+                            existing.UpdatedAt,
+                            ct)
+                        .ConfigureAwait(false);
+                    return JsonSerializer.Serialize(localUpdated, AutomationApiJsonContext.Default.BrowserProfile);
+                }
+
             case "isles_delete_profile":
                 {
                     var profileId = await ResolveProfileIdAsync(GetRequiredStringArg(args, "profile"), apiClient, ct).ConfigureAwait(false);
@@ -302,47 +424,37 @@ public sealed class McpServer
                         return JsonSerializer.Serialize(deleted, AutomationApiJsonContext.Default.DeleteProfileResponse);
                     }
 
-                    var opGate = _services.GetRequiredService<ProfileOperationGate>().GetLock(profileId);
-                    if (!opGate.Wait(0, CancellationToken.None))
+                    using var opGuard = _services.GetRequiredService<ProfileOperationGate>().TryAcquire(profileId)
+                        ?? throw new InvalidOperationException("Profile operation is currently in progress. Stop or wait before deleting.");
+
+                    var launcher = _services.GetRequiredService<IProfileLauncher>();
+                    if (launcher.IsRunning(profileId) || launcher.IsLaunching(profileId))
                     {
-                        throw new InvalidOperationException("Profile operation is currently in progress. Stop or wait before deleting.");
+                        throw new InvalidOperationException("Profile is currently running or launching. Stop it before deleting.");
                     }
 
+                    using var lease = _services.GetRequiredService<IProfileLeaseManager>().TryAcquire(profileId)
+                        ?? throw new InvalidOperationException("Profile is currently active or locked by another Isles Browser process. Stop it before deleting.");
+
+                    var removed = await _services.GetRequiredService<IProfileRepository>().DeleteAsync(profileId, ct).ConfigureAwait(false);
+                    if (!removed)
+                    {
+                        throw new InvalidOperationException("Profile not found.");
+                    }
+
+                    string? diskErr = null;
                     try
                     {
-                        var launcher = _services.GetRequiredService<IProfileLauncher>();
-                        if (launcher.IsRunning(profileId) || launcher.IsLaunching(profileId))
-                        {
-                            throw new InvalidOperationException("Profile is currently running or launching. Stop it before deleting.");
-                        }
-
-                        using var lease = _services.GetRequiredService<IProfileLeaseManager>().TryAcquire(profileId)
-                            ?? throw new InvalidOperationException("Profile is currently active or locked by another Isles Browser process. Stop it before deleting.");
-
-                        var removed = await _services.GetRequiredService<IProfileRepository>().DeleteAsync(profileId, ct).ConfigureAwait(false);
-                        if (!removed)
-                        {
-                            throw new InvalidOperationException("Profile not found.");
-                        }
-
-                        string? diskErr = null;
-                        try
-                        {
-                            _services.GetRequiredService<IProfileDataStore>().DeleteProfileData(profileId);
-                        }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                        {
-                            diskErr = ex.Message;
-                        }
-
-                        return JsonSerializer.Serialize(
-                            new AutomationApiModels.DeleteProfileResponse(true, diskErr),
-                            AutomationApiJsonContext.Default.DeleteProfileResponse);
+                        _services.GetRequiredService<IProfileDataStore>().DeleteProfileData(profileId);
                     }
-                    finally
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        opGate.Release();
+                        diskErr = ex.Message;
                     }
+
+                    return JsonSerializer.Serialize(
+                        new AutomationApiModels.DeleteProfileResponse(true, diskErr),
+                        AutomationApiJsonContext.Default.DeleteProfileResponse);
                 }
 
             case "isles_launch_profile":
@@ -373,33 +485,27 @@ public sealed class McpServer
                         return JsonSerializer.Serialize(session, AutomationApiJsonContext.Default.ProfileSessionInfo);
                     }
 
-                    var opGate = _services.GetRequiredService<ProfileOperationGate>().GetLock(profileId);
-                    await opGate.WaitAsync(ct).ConfigureAwait(false);
-                    try
-                    {
-                        var profile = await _services.GetRequiredService<IProfileRepository>().GetByIdAsync(profileId, ct).ConfigureAwait(false)
-                            ?? throw new InvalidOperationException("Profile not found.");
-                        var settings = await _services.GetRequiredService<ISettingsStore>().LoadAsync(ct).ConfigureAwait(false);
-                        var kernel = _services.GetRequiredService<IKernelLocator>().Locate(settings.KernelPath)
-                            ?? throw new InvalidOperationException("No valid Chromium kernel detected.");
+                    using var opGuard = await _services.GetRequiredService<ProfileOperationGate>()
+                        .AcquireAsync(profileId, ct)
+                        .ConfigureAwait(false);
+                    var profile = await _services.GetRequiredService<IProfileRepository>().GetByIdAsync(profileId, ct).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("Profile not found.");
+                    var settings = await _services.GetRequiredService<ISettingsStore>().LoadAsync(ct).ConfigureAwait(false);
+                    var kernel = _services.GetRequiredService<IKernelLocator>().Locate(settings.KernelPath)
+                        ?? throw new InvalidOperationException("No valid Chromium kernel detected.");
 
-                        var result = await _services.GetRequiredService<IProfileLauncher>().LaunchAsync(
-                            profile,
-                            kernel,
-                            settings,
-                            new ProfileLaunchOptions(initialUrl, EnableRemoteDebugging: true, RemoteDebuggingPort: cdpPort, Headless: headless),
-                            ct).ConfigureAwait(false);
-                        if (!result.Succeeded || result.Session is null)
-                        {
-                            throw new InvalidOperationException(result.ErrorMessage ?? "Failed to launch profile.");
-                        }
-
-                        return JsonSerializer.Serialize(result.Session, AutomationApiJsonContext.Default.ProfileSessionInfo);
-                    }
-                    finally
+                    var result = await _services.GetRequiredService<IProfileLauncher>().LaunchAsync(
+                        profile,
+                        kernel,
+                        settings,
+                        new ProfileLaunchOptions(initialUrl, EnableRemoteDebugging: true, RemoteDebuggingPort: cdpPort, Headless: headless),
+                        ct).ConfigureAwait(false);
+                    if (!result.Succeeded || result.Session is null)
                     {
-                        opGate.Release();
+                        throw new InvalidOperationException(result.ErrorMessage ?? "Failed to launch profile.");
                     }
+
+                    return JsonSerializer.Serialize(result.Session, AutomationApiJsonContext.Default.ProfileSessionInfo);
                 }
 
             case "isles_stop_profile":
@@ -599,6 +705,114 @@ public sealed class McpServer
                         AutomationApiJsonContext.Default.CookieImportResponse);
                 }
 
+            case "isles_click":
+                {
+                    var profileId = await ResolveProfileIdAsync(GetRequiredStringArg(args, "profile"), apiClient, ct).ConfigureAwait(false);
+                    var selector = GetRequiredStringArg(args, "selector");
+                    var targetId = GetOptionalStringArg(args, "targetId");
+
+                    if (apiClient is not null)
+                    {
+                        var resp = await apiClient.ClickAsync(profileId, selector, targetId, ct).ConfigureAwait(false);
+                        return JsonSerializer.Serialize(resp, AutomationApiJsonContext.Default.ClickResponse);
+                    }
+
+                    var session = RequireLocalCdpSession(profileId);
+                    var (tid, x, y) = await CdpClient.ClickAsync(session.CdpPort!.Value, selector, targetId, ct).ConfigureAwait(false);
+                    return JsonSerializer.Serialize(
+                        new AutomationApiModels.ClickResponse(tid, x, y),
+                        AutomationApiJsonContext.Default.ClickResponse);
+                }
+
+            case "isles_type":
+                {
+                    var profileId = await ResolveProfileIdAsync(GetRequiredStringArg(args, "profile"), apiClient, ct).ConfigureAwait(false);
+                    var selector = GetOptionalStringArg(args, "selector");
+                    var text = GetRequiredStringArg(args, "text");
+                    var clearFirst = GetOptionalBoolArg(args, "clearFirst", defaultValue: false);
+                    var pressEnter = GetOptionalBoolArg(args, "pressEnter", defaultValue: false);
+                    var targetId = GetOptionalStringArg(args, "targetId");
+
+                    if (apiClient is not null)
+                    {
+                        var resp = await apiClient.TypeAsync(profileId, selector, text, clearFirst, pressEnter, targetId, ct).ConfigureAwait(false);
+                        return JsonSerializer.Serialize(resp, AutomationApiJsonContext.Default.ActionTargetResponse);
+                    }
+
+                    var session = RequireLocalCdpSession(profileId);
+                    var tid = await CdpClient.TypeAsync(session.CdpPort!.Value, selector, text, clearFirst, pressEnter, targetId, ct).ConfigureAwait(false);
+                    return JsonSerializer.Serialize(
+                        new AutomationApiModels.ActionTargetResponse(true, tid),
+                        AutomationApiJsonContext.Default.ActionTargetResponse);
+                }
+
+            case "isles_wait_for":
+                {
+                    var profileId = await ResolveProfileIdAsync(GetRequiredStringArg(args, "profile"), apiClient, ct).ConfigureAwait(false);
+                    var selector = GetRequiredStringArg(args, "selector");
+                    var timeoutMs = GetOptionalIntArg(args, "timeoutMs") ?? 10000;
+                    var visible = GetOptionalBoolArg(args, "visible", defaultValue: true);
+                    var targetId = GetOptionalStringArg(args, "targetId");
+
+                    if (apiClient is not null)
+                    {
+                        var resp = await apiClient.WaitForSelectorAsync(profileId, selector, timeoutMs, visible, targetId, ct).ConfigureAwait(false);
+                        return JsonSerializer.Serialize(resp, AutomationApiJsonContext.Default.WaitForSelectorResponse);
+                    }
+
+                    var session = RequireLocalCdpSession(profileId);
+                    var (found, tid, elapsed) = await CdpClient.WaitForSelectorAsync(
+                        session.CdpPort!.Value,
+                        selector,
+                        timeoutMs,
+                        visible,
+                        targetId,
+                        ct).ConfigureAwait(false);
+                    return JsonSerializer.Serialize(
+                        new AutomationApiModels.WaitForSelectorResponse(found, tid, elapsed),
+                        AutomationApiJsonContext.Default.WaitForSelectorResponse);
+                }
+
+            case "isles_scroll":
+                {
+                    var profileId = await ResolveProfileIdAsync(GetRequiredStringArg(args, "profile"), apiClient, ct).ConfigureAwait(false);
+                    var deltaX = GetOptionalDoubleArg(args, "deltaX") ?? 0;
+                    var deltaY = GetOptionalDoubleArg(args, "deltaY") ?? 480;
+                    var selector = GetOptionalStringArg(args, "selector");
+                    var targetId = GetOptionalStringArg(args, "targetId");
+
+                    if (apiClient is not null)
+                    {
+                        var resp = await apiClient.ScrollAsync(profileId, deltaX, deltaY, selector, targetId, ct).ConfigureAwait(false);
+                        return JsonSerializer.Serialize(resp, AutomationApiJsonContext.Default.ActionTargetResponse);
+                    }
+
+                    var session = RequireLocalCdpSession(profileId);
+                    var tid = await CdpClient.ScrollAsync(session.CdpPort!.Value, deltaX, deltaY, selector, targetId, ct).ConfigureAwait(false);
+                    return JsonSerializer.Serialize(
+                        new AutomationApiModels.ActionTargetResponse(true, tid),
+                        AutomationApiJsonContext.Default.ActionTargetResponse);
+                }
+
+            case "isles_arrange_windows":
+                {
+                    var modeText = GetOptionalStringArg(args, "mode") ?? "grid";
+                    var columns = GetOptionalIntArg(args, "columns");
+                    if (apiClient is not null)
+                    {
+                        var resp = await apiClient.ArrangeWindowsAsync(modeText, columns, null, ct).ConfigureAwait(false);
+                        return JsonSerializer.Serialize(resp, AutomationApiJsonContext.Default.WindowArrangeResult);
+                    }
+
+                    if (!Enum.TryParse<WindowLayoutMode>(modeText, ignoreCase: true, out var mode))
+                    {
+                        throw new ArgumentException($"Unsupported window layout mode '{modeText}'.");
+                    }
+
+                    var arrangeResult = _services.GetRequiredService<IWindowLayoutService>().ArrangeRunningWindows(mode, columns);
+                    return JsonSerializer.Serialize(arrangeResult, AutomationApiJsonContext.Default.WindowArrangeResult);
+                }
+
             default:
                 throw new InvalidOperationException($"Unknown tool: '{toolName}'.");
         }
@@ -745,6 +959,15 @@ public sealed class McpServer
                 ("proxyId", "string", "Optional proxy GUID to bind.", false),
                 ("notes", "string", "Optional notes.", false),
             ]);
+            WriteToolDef(writer, "isles_update_profile", "Update an existing browser profile's metadata, proxy binding, startup URLs, or fine-grained fingerprint overrides (omitted fields remain unchanged).", [
+                ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
+                ("name", "string", "Optional new profile name.", false),
+                ("groupName", "string", "Optional new group name (empty string clears group).", false),
+                ("proxyId", "string", "Optional proxy GUID (empty string clears proxy back to direct).", false),
+                ("notes", "string", "Optional updated notes.", false),
+                ("startupUrls", "string", "Optional newline-separated http(s):// startup URLs.", false),
+                ("fingerprintOverrides", "string", "Optional JSON object/string of FingerprintOverrides (null or empty clears overrides).", false),
+            ]);
             WriteToolDef(writer, "isles_delete_profile", "Delete a stopped browser profile and clean up its isolated local user-data directory.", [
                 ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
             ]);
@@ -789,6 +1012,37 @@ public sealed class McpServer
             WriteToolDef(writer, "isles_import_cookies", "Import cookies (JSON array, Playwright storageState JSON, or Netscape cookies.txt) into a running profile via CDP.", [
                 ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
                 ("cookies", "string", "Raw JSON array/object or Netscape cookies.txt payload.", true),
+            ]);
+            WriteToolDef(writer, "isles_click", "Click a visible DOM element matching a CSS selector inside a running profile tab via CDP mouse events.", [
+                ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
+                ("selector", "string", "CSS selector of the element to click.", true),
+                ("targetId", "string", "Optional CDP target ID.", false),
+            ]);
+            WriteToolDef(writer, "isles_type", "Focus an optional CSS selector and type text into a running profile tab via CDP Input.insertText.", [
+                ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
+                ("text", "string", "Text to type.", true),
+                ("selector", "string", "Optional CSS selector to focus before typing.", false),
+                ("clearFirst", "boolean", "Clear existing input value before typing (default false).", false),
+                ("pressEnter", "boolean", "Press Enter key after typing (default false).", false),
+                ("targetId", "string", "Optional CDP target ID.", false),
+            ]);
+            WriteToolDef(writer, "isles_wait_for", "Poll a running profile tab until a CSS selector matches an element (optionally visible) or times out.", [
+                ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
+                ("selector", "string", "CSS selector to wait for.", true),
+                ("timeoutMs", "integer", "Timeout in milliseconds (100..60000, default 10000).", false),
+                ("visible", "boolean", "Require non-zero bounding box and visibility (default true).", false),
+                ("targetId", "string", "Optional CDP target ID.", false),
+            ]);
+            WriteToolDef(writer, "isles_scroll", "Dispatch a mouse wheel scroll event inside a running profile tab via CDP.", [
+                ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
+                ("deltaX", "number", "Horizontal scroll delta in pixels (default 0).", false),
+                ("deltaY", "number", "Vertical scroll delta in pixels (default 480).", false),
+                ("selector", "string", "Optional CSS selector at which to anchor the scroll event.", false),
+                ("targetId", "string", "Optional CDP target ID.", false),
+            ]);
+            WriteToolDef(writer, "isles_arrange_windows", "Tile or cascade all running managed browser windows across the primary desktop work area.", [
+                ("mode", "string", "Layout mode: grid, horizontal, vertical, or cascade (default grid).", false),
+                ("columns", "integer", "Optional column count for grid mode (1..8).", false),
             ]);
 
             writer.WriteEndArray();
@@ -1019,4 +1273,40 @@ public sealed class McpServer
 
         throw new ArgumentException($"Argument '{name}' must be an integer.");
     }
+
+    /// <summary>
+    /// 读取可选浮点工具参数。
+    /// </summary>
+    /// <param name="args">参数 JSON 对象。</param>
+    /// <param name="name">参数名。</param>
+    /// <returns>浮点值或 <see langword="null"/>。</returns>
+    private static double? GetOptionalDoubleArg(JsonElement? args, string name)
+    {
+        if (!args.HasValue || !args.Value.TryGetProperty(name, out var el) || el.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var val))
+        {
+            return val;
+        }
+
+        if (el.ValueKind == JsonValueKind.String &&
+            double.TryParse(el.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+        {
+            return parsed;
+        }
+
+        throw new ArgumentException($"Argument '{name}' must be a number.");
+    }
+
+    /// <summary>
+    /// 判断工具参数对象中是否显式包含指定属性。
+    /// </summary>
+    /// <param name="args">参数 JSON 对象。</param>
+    /// <param name="name">属性名。</param>
+    /// <returns>包含返回 <see langword="true"/>。</returns>
+    private static bool HasProperty(JsonElement? args, string name) =>
+        args.HasValue && args.Value.TryGetProperty(name, out _);
 }

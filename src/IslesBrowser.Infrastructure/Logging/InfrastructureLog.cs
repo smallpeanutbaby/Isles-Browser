@@ -237,4 +237,13 @@ internal static partial class InfrastructureLog
     /// <param name="exception">关联异常。</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to remove automation discovery file during shutdown")]
     public static partial void AutomationDiscoveryCleanupFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录因现有 <c>Default/Bookmarks</c> 文件损坏或不可访问而跳过预置书签写入（Fail-Closed 保留原文件）。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    /// <param name="profileId">环境唯一标识。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Skipped seeding preset bookmarks for profile {ProfileId} to preserve existing Bookmarks file")]
+    public static partial void BookmarksSeedSkipped(ILogger logger, Exception exception, Guid profileId);
 }

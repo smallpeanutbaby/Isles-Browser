@@ -1,11 +1,14 @@
 using System.Globalization;
 using AwA.Arc;
 using AwAUI.UI;
+using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 using ArcButton = AwA.Arc.Button;
 using ArcInput = AwA.Arc.Input;
+using ArcSelect = AwA.Arc.Select;
+using ArcSelectOption = AwA.Arc.SelectOption;
 using ArcStatusDot = AwA.Arc.StatusDot;
 using ArcTooltip = AwA.Arc.Tooltip;
 
@@ -34,6 +37,21 @@ internal static class ProfilesPageView
     /// <param name="launchingIds">
     /// 当前处于启动中状态的环境标识集合。
     /// </param>
+    /// <param name="selectedIds">
+    /// 当前多选勾选的环境标识集合。
+    /// </param>
+    /// <param name="bulkProxySelection">
+    /// 批量换绑代理选择值。
+    /// </param>
+    /// <param name="bulkGroupInput">
+    /// 批量设置分组输入文本。
+    /// </param>
+    /// <param name="bulkBusy">
+    /// 是否正在执行批量操作。
+    /// </param>
+    /// <param name="syncStatus">
+    /// 当前多窗口受控 CDP 同步状态。
+    /// </param>
     /// <param name="hasKernel">
     /// 当前是否已检测到可用内核。
     /// </param>
@@ -46,17 +64,56 @@ internal static class ProfilesPageView
     /// <param name="onRefresh">
     /// 刷新按钮回调。
     /// </param>
+    /// <param name="onTileWindows">
+    /// 一键网格排布运行中窗口回调。
+    /// </param>
+    /// <param name="onOpenSync">
+    /// 打开多窗口受控 CDP 同步器弹窗回调。
+    /// </param>
     /// <param name="onOpenBackup">
     /// 打开备份/恢复弹窗回调。
     /// </param>
     /// <param name="onOpenCreate">
     /// 打开创建环境弹窗回调。
     /// </param>
+    /// <param name="onToggleSelect">
+    /// 切换单行勾选回调。
+    /// </param>
+    /// <param name="onToggleSelectAll">
+    /// 全选/取消全选当前列表回调。
+    /// </param>
+    /// <param name="onClearSelection">
+    /// 清空勾选回调。
+    /// </param>
+    /// <param name="onBulkProxyChanged">
+    /// 批量代理选择变化回调。
+    /// </param>
+    /// <param name="onBulkGroupChanged">
+    /// 批量分组输入变化回调。
+    /// </param>
+    /// <param name="onBulkLaunch">
+    /// 批量错峰启动回调。
+    /// </param>
+    /// <param name="onBulkStop">
+    /// 批量停止回调。
+    /// </param>
+    /// <param name="onBulkApplyProxy">
+    /// 批量换绑代理应用回调。
+    /// </param>
+    /// <param name="onBulkApplyGroup">
+    /// 批量设置分组应用回调。
+    /// </param>
+    /// <param name="onBulkDelete">
+    /// 批量安全删除回调。
+    /// </param>
     /// <param name="onLaunch">
     /// 启动环境回调。
     /// </param>
     /// <param name="onLaunchCheckup">
     /// 启动离线指纹自检回调。
+    /// </param>
+    /// <param name="onClone">
+    /// 克隆环境回调。
     /// </param>
     /// <param name="onEditFingerprint">
     /// 打开细粒度自定义指纹微调弹窗回调。
@@ -76,14 +133,32 @@ internal static class ProfilesPageView
         IReadOnlyList<ProxyServer> proxies,
         IReadOnlyDictionary<Guid, ProfileSessionInfo> runningSessions,
         IReadOnlySet<Guid> launchingIds,
+        IReadOnlySet<Guid> selectedIds,
+        string bulkProxySelection,
+        string bulkGroupInput,
+        bool bulkBusy,
+        WindowSyncStatus syncStatus,
         bool hasKernel,
         string searchQuery,
         Action<string> onSearchChanged,
         Action onRefresh,
+        Action onTileWindows,
+        Action onOpenSync,
         Action onOpenBackup,
         Action onOpenCreate,
+        Action<Guid> onToggleSelect,
+        Action<IReadOnlyList<Guid>> onToggleSelectAll,
+        Action onClearSelection,
+        Action<string> onBulkProxyChanged,
+        Action<string> onBulkGroupChanged,
+        Action onBulkLaunch,
+        Action onBulkStop,
+        Action onBulkApplyProxy,
+        Action onBulkApplyGroup,
+        Action onBulkDelete,
         Action<BrowserProfile> onLaunch,
         Action<BrowserProfile> onLaunchCheckup,
+        Action<BrowserProfile> onClone,
         Action<BrowserProfile> onEditFingerprint,
         Action<Guid, string> onStop,
         Action<Guid, string> onDelete)
@@ -102,114 +177,268 @@ internal static class ProfilesPageView
 
         Node contentNode = filtered.Count == 0
             ? BuildEmptyState(locale, profiles.Count == 0, onOpenCreate)
-            : BuildTable(locale, filtered, proxyLookup, runningSessions, launchingIds, hasKernel, onLaunch, onLaunchCheckup, onEditFingerprint, onStop, onDelete);
+            : BuildTable(
+                locale,
+                filtered,
+                proxyLookup,
+                runningSessions,
+                launchingIds,
+                selectedIds,
+                hasKernel,
+                onToggleSelect,
+                onToggleSelectAll,
+                onLaunch,
+                onLaunchCheckup,
+                onClone,
+                onEditFingerprint,
+                onStop,
+                onDelete);
+
+        var pageChildren = new List<Node>
+        {
+            new Div
+            {
+                Class = "isles-page-header",
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "isles-page-title-group",
+                        Children =
+                        [
+                            new Text(ShellLocalization.T(locale, "profiles.title")) { Class = "isles-page-title" },
+                            new Text(ShellLocalization.Tf(locale, "profiles.subtitle", profiles.Count)) { Class = "isles-page-subtitle" },
+                        ],
+                    },
+                    new Div
+                    {
+                        Class = "isles-header-actions",
+                        Children =
+                        [
+                            new ArcButton
+                            {
+                                Variant = ButtonVariant.Secondary,
+                                Size = ControlSize.Small,
+                                Disabled = runningSessions.Count == 0,
+                                OnClick = _ => onTileWindows(),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-btn-content",
+                                        Children =
+                                        [
+                                            new Icon(ArcIcons.Square) { Size = "14px" },
+                                            new Text(ShellLocalization.T(locale, "profiles.tileBtn")),
+                                        ],
+                                    },
+                                ],
+                            },
+                            new ArcButton
+                            {
+                                Variant = syncStatus.Active ? ButtonVariant.Primary : ButtonVariant.Secondary,
+                                Size = ControlSize.Small,
+                                OnClick = _ => onOpenSync(),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-btn-content",
+                                        Children =
+                                        [
+                                            new Icon(ArcIcons.RefreshCw) { Size = "14px" },
+                                            new Text(syncStatus.Active
+                                                ? ShellLocalization.Tf(locale, "profiles.syncActiveBtn", syncStatus.FollowerProfileIds.Count)
+                                                : ShellLocalization.T(locale, "profiles.syncBtn")),
+                                        ],
+                                    },
+                                ],
+                            },
+                            new ArcButton
+                            {
+                                Variant = ButtonVariant.Secondary,
+                                Size = ControlSize.Small,
+                                OnClick = _ => onOpenBackup(),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-btn-content",
+                                        Children =
+                                        [
+                                            new Icon(ArcIcons.Archive) { Size = "14px" },
+                                            new Text(ShellLocalization.T(locale, "profiles.backupBtn")),
+                                        ],
+                                    },
+                                ],
+                            },
+                            new ArcButton
+                            {
+                                Variant = ButtonVariant.Primary,
+                                Size = ControlSize.Small,
+                                OnClick = _ => onOpenCreate(),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-btn-content",
+                                        Children =
+                                        [
+                                            new Icon(ArcIcons.Plus) { Size = "15px" },
+                                            new Text(ShellLocalization.T(locale, "profiles.createBtn")),
+                                        ],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            new Div
+            {
+                Class = "isles-toolbar",
+                Children =
+                [
+                    new Div
+                    {
+                        Class = "isles-search-wrap",
+                        Children =
+                        [
+                            new ArcInput
+                            {
+                                Size = ControlSize.Small,
+                                Leading = new Icon(ArcIcons.Search) { Size = "14px" },
+                                Placeholder = ShellLocalization.T(locale, "profiles.searchPlaceholder"),
+                                Value = searchQuery,
+                                ValueChanged = onSearchChanged,
+                            },
+                        ],
+                    },
+                    new ArcButton
+                    {
+                        Variant = ButtonVariant.Secondary,
+                        Size = ControlSize.Small,
+                        OnClick = _ => onRefresh(),
+                        Children =
+                        [
+                            new Div
+                            {
+                                Class = "isles-btn-content",
+                                Children =
+                                [
+                                    new Icon(ArcIcons.RefreshCw) { Size = "14px" },
+                                    new Text(ShellLocalization.T(locale, "common.refresh")),
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+        };
+
+        if (selectedIds.Count > 0)
+        {
+            var bulkProxyOptions = new List<ArcSelectOption>
+            {
+                new(CreateProfileDialogView.DirectProxyOptionValue, ShellLocalization.T(locale, "profiles.proxyDirect"), null, null, true),
+            };
+            foreach (var px in proxies)
+            {
+                bulkProxyOptions.Add(new ArcSelectOption(px.Id.ToString("D"), px.Name, px.EndpointDisplay, null, true));
+            }
+
+            pageChildren.Add(new Div
+            {
+                Class = "isles-bulk-bar",
+                Children =
+                [
+                    new Text(ShellLocalization.Tf(locale, "profiles.bulk.selected", selectedIds.Count)) { Class = "isles-bulk-count" },
+                    new ArcButton
+                    {
+                        Variant = ButtonVariant.Primary,
+                        Size = ControlSize.Small,
+                        Disabled = bulkBusy || !hasKernel,
+                        OnClick = _ => onBulkLaunch(),
+                        Children = [new Text(ShellLocalization.T(locale, "profiles.bulk.launch"))],
+                    },
+                    new ArcButton
+                    {
+                        Variant = ButtonVariant.Secondary,
+                        Size = ControlSize.Small,
+                        Disabled = bulkBusy,
+                        OnClick = _ => onBulkStop(),
+                        Children = [new Text(ShellLocalization.T(locale, "profiles.bulk.stop"))],
+                    },
+                    new Div
+                    {
+                        Class = "isles-bulk-proxy-select",
+                        Children =
+                        [
+                            new ArcSelect
+                            {
+                                Size = ControlSize.Small,
+                                Options = bulkProxyOptions,
+                                Value = bulkProxySelection,
+                                ValueChanged = onBulkProxyChanged,
+                            },
+                        ],
+                    },
+                    new ArcButton
+                    {
+                        Variant = ButtonVariant.Secondary,
+                        Size = ControlSize.Small,
+                        Disabled = bulkBusy,
+                        OnClick = _ => onBulkApplyProxy(),
+                        Children = [new Text(ShellLocalization.T(locale, "profiles.bulk.applyProxy"))],
+                    },
+                    new Div
+                    {
+                        Class = "isles-bulk-group-input",
+                        Children =
+                        [
+                            new ArcInput
+                            {
+                                Size = ControlSize.Small,
+                                Placeholder = ShellLocalization.T(locale, "profiles.bulk.groupPlaceholder"),
+                                Value = bulkGroupInput,
+                                ValueChanged = onBulkGroupChanged,
+                            },
+                        ],
+                    },
+                    new ArcButton
+                    {
+                        Variant = ButtonVariant.Secondary,
+                        Size = ControlSize.Small,
+                        Disabled = bulkBusy,
+                        OnClick = _ => onBulkApplyGroup(),
+                        Children = [new Text(ShellLocalization.T(locale, "profiles.bulk.applyGroup"))],
+                    },
+                    new ArcButton
+                    {
+                        Variant = ButtonVariant.Secondary,
+                        Size = ControlSize.Small,
+                        Disabled = bulkBusy,
+                        OnClick = _ => onBulkDelete(),
+                        Children = [new Text(ShellLocalization.T(locale, "profiles.bulk.delete"))],
+                    },
+                    new ArcButton
+                    {
+                        Variant = ButtonVariant.Text,
+                        Size = ControlSize.Small,
+                        Disabled = bulkBusy,
+                        OnClick = _ => onClearSelection(),
+                        Children = [new Text(ShellLocalization.T(locale, "profiles.bulk.clear"))],
+                    },
+                ],
+            });
+        }
+
+        pageChildren.Add(contentNode);
 
         return new Div
         {
             Class = "isles-page",
-            Children =
-            [
-                new Div
-                {
-                    Class = "isles-page-header",
-                    Children =
-                    [
-                        new Div
-                        {
-                            Class = "isles-page-title-group",
-                            Children =
-                            [
-                                new Text(ShellLocalization.T(locale, "profiles.title")) { Class = "isles-page-title" },
-                                new Text(ShellLocalization.Tf(locale, "profiles.subtitle", profiles.Count)) { Class = "isles-page-subtitle" },
-                            ],
-                        },
-                        new Div
-                        {
-                            Class = "isles-header-actions",
-                            Children =
-                            [
-                                new ArcButton
-                                {
-                                    Variant = ButtonVariant.Secondary,
-                                    Size = ControlSize.Small,
-                                    OnClick = _ => onOpenBackup(),
-                                    Children =
-                                    [
-                                        new Div
-                                        {
-                                            Class = "isles-btn-content",
-                                            Children =
-                                            [
-                                                new Icon(ArcIcons.Archive) { Size = "14px" },
-                                                new Text(ShellLocalization.T(locale, "profiles.backupBtn")),
-                                            ],
-                                        },
-                                    ],
-                                },
-                                new ArcButton
-                                {
-                                    Variant = ButtonVariant.Primary,
-                                    Size = ControlSize.Small,
-                                    OnClick = _ => onOpenCreate(),
-                                    Children =
-                                    [
-                                        new Div
-                                        {
-                                            Class = "isles-btn-content",
-                                            Children =
-                                            [
-                                                new Icon(ArcIcons.Plus) { Size = "15px" },
-                                                new Text(ShellLocalization.T(locale, "profiles.createBtn")),
-                                            ],
-                                        },
-                                    ],
-                                },
-                            ],
-                        },
-                    ],
-                },
-                new Div
-                {
-                    Class = "isles-toolbar",
-                    Children =
-                    [
-                        new Div
-                        {
-                            Class = "isles-search-wrap",
-                            Children =
-                            [
-                                new ArcInput
-                                {
-                                    Size = ControlSize.Small,
-                                    Leading = new Icon(ArcIcons.Search) { Size = "14px" },
-                                    Placeholder = ShellLocalization.T(locale, "profiles.searchPlaceholder"),
-                                    Value = searchQuery,
-                                    ValueChanged = onSearchChanged,
-                                },
-                            ],
-                        },
-                        new ArcButton
-                        {
-                            Variant = ButtonVariant.Secondary,
-                            Size = ControlSize.Small,
-                            OnClick = _ => onRefresh(),
-                            Children =
-                            [
-                                new Div
-                                {
-                                    Class = "isles-btn-content",
-                                    Children =
-                                    [
-                                        new Icon(ArcIcons.RefreshCw) { Size = "14px" },
-                                        new Text(ShellLocalization.T(locale, "common.refresh")),
-                                    ],
-                                },
-                            ],
-                        },
-                    ],
-                },
-                contentNode,
-            ],
+            Children = [.. pageChildren],
         };
     }
 
@@ -284,14 +513,26 @@ internal static class ProfilesPageView
     /// <param name="launchingIds">
     /// 正在启动中的环境集合。
     /// </param>
+    /// <param name="selectedIds">
+    /// 当前多选勾选的环境集合。
+    /// </param>
     /// <param name="hasKernel">
     /// 是否存在可用内核。
+    /// </param>
+    /// <param name="onToggleSelect">
+    /// 切换单行勾选回调。
+    /// </param>
+    /// <param name="onToggleSelectAll">
+    /// 全选/取消全选当前列表回调。
     /// </param>
     /// <param name="onLaunch">
     /// 启动回调。
     /// </param>
     /// <param name="onLaunchCheckup">
     /// 离线自检回调。
+    /// </param>
+    /// <param name="onClone">
+    /// 克隆环境回调。
     /// </param>
     /// <param name="onEditFingerprint">
     /// 打开细粒度自定义指纹微调弹窗回调。
@@ -311,19 +552,26 @@ internal static class ProfilesPageView
         Dictionary<Guid, ProxyServer> proxyLookup,
         IReadOnlyDictionary<Guid, ProfileSessionInfo> runningSessions,
         IReadOnlySet<Guid> launchingIds,
+        IReadOnlySet<Guid> selectedIds,
         bool hasKernel,
+        Action<Guid> onToggleSelect,
+        Action<IReadOnlyList<Guid>> onToggleSelectAll,
         Action<BrowserProfile> onLaunch,
         Action<BrowserProfile> onLaunchCheckup,
+        Action<BrowserProfile> onClone,
         Action<BrowserProfile> onEditFingerprint,
         Action<Guid, string> onStop,
         Action<Guid, string> onDelete)
     {
+        var filteredIds = filtered.Select(p => p.Id).ToList();
+        var allSelected = filteredIds.Count > 0 && filteredIds.All(id => selectedIds.Contains(id));
         var rows = new List<Node>(filtered.Count);
         foreach (var profile in filtered)
         {
             var p = profile;
             var isRunning = runningSessions.TryGetValue(p.Id, out var activeSession);
             var isLaunching = launchingIds.Contains(p.Id);
+            var isSelected = selectedIds.Contains(p.Id);
 
             var titleChildren = new List<Node> { new Text(p.Name) { Class = "isles-row-title" } };
             if (!string.IsNullOrWhiteSpace(p.GroupName))
@@ -334,6 +582,11 @@ internal static class ProfilesPageView
             if (p.FingerprintOverrides is { IsEmpty: false })
             {
                 titleChildren.Add(new Text(ShellLocalization.T(locale, "profiles.badge.customFp")) { Class = "isles-inline-tag" });
+            }
+
+            if (p.StartupUrls is { Count: > 0 })
+            {
+                titleChildren.Add(new Text(ShellLocalization.Tf(locale, "profiles.startupCount", p.StartupUrls.Count)) { Class = "isles-inline-tag" });
             }
 
             if (isRunning && activeSession is not null)
@@ -355,6 +608,17 @@ internal static class ProfilesPageView
             {
                 proxyNodeChildren.Add(new Text($"{boundProxy.Protocol.ToString().ToUpperInvariant()} · {boundProxy.Host}:{boundProxy.Port}") { Class = "isles-proxy-endpoint" });
                 proxyNodeChildren.Add(new Text(boundProxy.Name) { Class = "isles-inline-tag" });
+                if (boundProxy.LastHealth is { } pxHealth)
+                {
+                    if (pxHealth.Ok && pxHealth.LatencyMs.HasValue)
+                    {
+                        proxyNodeChildren.Add(new Text($"{pxHealth.LatencyMs.Value.ToString(CultureInfo.InvariantCulture)} ms") { Class = "isles-health-ok" });
+                    }
+                    else if (!pxHealth.Ok)
+                    {
+                        proxyNodeChildren.Add(new Text(ShellLocalization.T(locale, "profiles.proxyOffline")) { Class = "isles-health-fail" });
+                    }
+                }
             }
             else
             {
@@ -371,6 +635,19 @@ internal static class ProfilesPageView
                 Class = "isles-table-row",
                 Children =
                 [
+                    new Div
+                    {
+                        Class = "isles-col-check",
+                        Children =
+                        [
+                            new Div
+                            {
+                                Class = isSelected ? "isles-checkbox isles-checkbox-checked" : "isles-checkbox",
+                                OnClick = _ => onToggleSelect(p.Id),
+                                Children = isSelected ? [new Text("✓") { Class = "isles-checkbox-mark" }] : [],
+                            },
+                        ],
+                    },
                     new Div
                     {
                         Class = "isles-col-name",
@@ -391,6 +668,19 @@ internal static class ProfilesPageView
                         Class = "isles-col-actions",
                         Children =
                         [
+                            new ArcTooltip
+                            {
+                                Content = ShellLocalization.T(locale, "profiles.action.clone"),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-icon-btn",
+                                        OnClick = _ => onClone(p),
+                                        Children = [new Icon(ArcIcons.Copy) { Size = "15px" }],
+                                    },
+                                ],
+                            },
                             new ArcTooltip
                             {
                                 Content = ShellLocalization.T(locale, "profiles.action.editFp"),
@@ -462,6 +752,19 @@ internal static class ProfilesPageView
                     Class = "isles-table-header",
                     Children =
                     [
+                        new Div
+                        {
+                            Class = "isles-col-check",
+                            Children =
+                            [
+                                new Div
+                                {
+                                    Class = allSelected ? "isles-checkbox isles-checkbox-checked" : "isles-checkbox",
+                                    OnClick = _ => onToggleSelectAll(filteredIds),
+                                    Children = allSelected ? [new Text("✓") { Class = "isles-checkbox-mark" }] : [],
+                                },
+                            ],
+                        },
                         new Text(ShellLocalization.T(locale, "profiles.col.name")) { Class = "isles-col-name" },
                         new Text(ShellLocalization.T(locale, "profiles.col.proxy")) { Class = "isles-col-proxy" },
                         new Text(ShellLocalization.T(locale, "common.createdAt")) { Class = "isles-col-time" },

@@ -29,6 +29,12 @@ namespace IslesBrowser.Core.Environments;
 /// <param name="FingerprintOverrides">
 /// 可选细粒度指纹微调覆写配置；为 <see langword="null"/> 时完全使用基于环境 ID 的确定性默认指纹。
 /// </param>
+/// <param name="StartupUrls">
+/// 可选每次启动时自动打开的默认 <c>http(s)://</c> 启动页 URL 列表。
+/// </param>
+/// <param name="Bookmarks">
+/// 可选预置书签列表（启动前非破坏性同步至该环境隔离目录的 Chromium <c>Default/Bookmarks</c>）。
+/// </param>
 public sealed record BrowserProfile(
     Guid Id,
     string Name,
@@ -37,4 +43,6 @@ public sealed record BrowserProfile(
     string? Notes,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    FingerprintOverrides? FingerprintOverrides = null);
+    FingerprintOverrides? FingerprintOverrides = null,
+    IReadOnlyList<string>? StartupUrls = null,
+    IReadOnlyList<ProfileBookmark>? Bookmarks = null);

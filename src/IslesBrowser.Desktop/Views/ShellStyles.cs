@@ -812,5 +812,101 @@ internal static class ShellStyles
             color: var(--arc-text-secondary, #52525b);
             font-size: 11px;
         }
+        .isles-health-ok {
+            padding: 1px 7px;
+            border-radius: 5px;
+            font-size: 11px;
+            font-weight: 500;
+            color: #15803d;
+            background-color: #dcfce7;
+            border: 1px solid #86efac;
+        }
+        .isles-health-fail {
+            padding: 1px 7px;
+            border-radius: 5px;
+            font-size: 11px;
+            font-weight: 500;
+            color: #dc2626;
+            background-color: #fee2e2;
+            border: 1px solid #fca5a5;
+        }
+        .isles-col-check {
+            width: 28px;
+            min-width: 28px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .isles-checkbox {
+            width: 16px;
+            height: 16px;
+            min-width: 16px;
+            border-radius: 4px;
+            border: 1px solid var(--arc-border, #d4d4d8);
+            background-color: var(--arc-surface-raised, #ffffff);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            box-sizing: border-box;
+        }
+        .isles-checkbox-checked {
+            background-color: var(--arc-primary, #18181b);
+            border-color: var(--arc-primary, #18181b);
+            color: #ffffff;
+        }
+        .isles-checkbox-mark {
+            font-size: 11px;
+            font-weight: 700;
+            color: #ffffff;
+            line-height: 1;
+        }
+        .isles-bulk-bar {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            border: 1px solid var(--arc-border, #d4d4d8);
+            background-color: var(--arc-surface-muted, #f4f4f5);
+        }
+        .isles-bulk-count {
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--arc-foreground, #111113);
+            margin-right: 4px;
+        }
+        .isles-bulk-proxy-select {
+            width: 180px;
+            min-width: 160px;
+        }
+        .isles-bulk-group-input {
+            width: 130px;
+            min-width: 110px;
+        }
+        .isles-sync-followers-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            max-height: 180px;
+            overflow-y: auto;
+        }
+        .isles-sync-follower-row {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            border: 1px solid var(--arc-border-subtle, #e4e4e7);
+            background-color: var(--arc-surface-raised, #ffffff);
+            cursor: pointer;
+        }
+        .isles-sync-follower-checked {
+            border-color: var(--arc-primary, #18181b);
+            background-color: var(--arc-surface-muted, #f4f4f5);
+        }
         """;
 }

@@ -13,6 +13,7 @@ using ArcDialogTitle = AwA.Arc.DialogTitle;
 using ArcInput = AwA.Arc.Input;
 using ArcSelect = AwA.Arc.Select;
 using ArcSelectOption = AwA.Arc.SelectOption;
+using ArcTextarea = AwA.Arc.Textarea;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -35,6 +36,7 @@ internal static class FingerprintEditorDialogView
     /// <param name="busy">是否正在保存中。</param>
     /// <param name="onOpenChanged">弹窗开关状态变更回调。</param>
     /// <param name="onFormChanged">表单状态变更回调。</param>
+    /// <param name="onSaveAsTemplate">将当前表单配置另存为复用模板回调。</param>
     /// <param name="onSubmit">保存提交回调。</param>
     /// <returns>模态对话框节点。</returns>
     public static ArcDialog Build(
@@ -48,6 +50,7 @@ internal static class FingerprintEditorDialogView
         bool busy,
         Action<bool> onOpenChanged,
         Action<FingerprintFormState> onFormChanged,
+        Action onSaveAsTemplate,
         Action onSubmit)
     {
         var open = profile is not null;
@@ -622,6 +625,14 @@ internal static class FingerprintEditorDialogView
                     Variant = ButtonVariant.Secondary,
                     Size = ControlSize.Small,
                     Disabled = busy,
+                    OnClick = _ => onFormChanged(form.WithHardwareArchetype(HardwareProfileCorpus.SampleWeightedRandom())),
+                    Children = [new Text(ShellLocalization.T(locale, "dialog.fp.sampleHardware"))],
+                },
+                new ArcButton
+                {
+                    Variant = ButtonVariant.Secondary,
+                    Size = ControlSize.Small,
+                    Disabled = busy,
                     OnClick = _ => onFormChanged(form.WithRerolledSeeds()),
                     Children = [new Text(ShellLocalization.T(locale, "dialog.fp.rerollSeeds"))],
                 },
@@ -633,6 +644,48 @@ internal static class FingerprintEditorDialogView
                     OnClick = _ => onFormChanged(form.WithResetFingerprint()),
                     Children = [new Text(ShellLocalization.T(locale, "dialog.fp.resetAuto"))],
                 },
+                new ArcButton
+                {
+                    Variant = ButtonVariant.Secondary,
+                    Size = ControlSize.Small,
+                    Disabled = busy,
+                    OnClick = _ => onSaveAsTemplate(),
+                    Children = [new Text(ShellLocalization.T(locale, "dialog.fp.saveAsTemplate"))],
+                },
+            ],
+        });
+
+        // 5. 启动页与预置书签
+        bodyChildren.Add(new Text(ShellLocalization.T(locale, "dialog.fp.secStartup")) { Class = "isles-fp-section-title" });
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-field",
+            Children =
+            [
+                new Text(ShellLocalization.T(locale, "dialog.fp.startupUrlsLabel")) { Class = "isles-field-label" },
+                new ArcTextarea
+                {
+                    Rows = 3,
+                    Placeholder = ShellLocalization.T(locale, "dialog.fp.startupUrlsPlaceholder"),
+                    Value = form.StartupUrlsText,
+                    ValueChanged = v => onFormChanged(form with { StartupUrlsText = v }),
+                },
+            ],
+        });
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-field",
+            Children =
+            [
+                new Text(ShellLocalization.T(locale, "dialog.fp.bookmarksLabel")) { Class = "isles-field-label" },
+                new ArcTextarea
+                {
+                    Rows = 3,
+                    Placeholder = ShellLocalization.T(locale, "dialog.fp.bookmarksPlaceholder"),
+                    Value = form.BookmarksText,
+                    ValueChanged = v => onFormChanged(form with { BookmarksText = v }),
+                },
+                new Text(ShellLocalization.T(locale, "dialog.fp.bookmarksHint")) { Class = "isles-field-hint" },
             ],
         });
 

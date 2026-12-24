@@ -30,7 +30,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides
+            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks
             FROM profiles
             ORDER BY created_at DESC, name ASC;
             """;
@@ -51,7 +51,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides
+            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks
             FROM profiles
             WHERE id = $id;
             """;
@@ -96,6 +96,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
         ArgumentNullException.ThrowIfNull(draft);
         var clean = draft.NormalizeAndValidate();
         var serializedOverrides = clean.FingerprintOverrides?.Serialize();
+        var serializedUrls = ProfileStartupValidator.SerializeStartupUrls(clean.StartupUrls);
+        var serializedBookmarks = ProfileStartupValidator.SerializeBookmarks(clean.Bookmarks);
 
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var tx = conn.BeginTransaction(deferred: false);
@@ -131,9 +133,11 @@ public sealed class SqliteProfileRepository : IProfileRepository
                     proxy_id = $proxy_id,
                     notes = $notes,
                     fingerprint_overrides = $fingerprint_overrides,
+                    startup_urls = $startup_urls,
+                    bookmarks = $bookmarks,
                     updated_at = $updated_at
                 WHERE id = $id AND updated_at = $expected_updated_at
-                RETURNING id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides;
+                RETURNING id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks;
                 """;
             cmd.Parameters.AddWithValue("$id", id.ToString("D"));
             cmd.Parameters.AddWithValue("$expected_updated_at", currentUpdatedAtText);
@@ -142,6 +146,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
             cmd.Parameters.AddWithValue("$proxy_id", (object?)clean.ProxyId?.ToString("D") ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$notes", (object?)clean.Notes ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$fingerprint_overrides", (object?)serializedOverrides ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$startup_urls", (object?)serializedUrls ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$bookmarks", (object?)serializedBookmarks ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$updated_at", nextUpdatedAt.ToString("O", CultureInfo.InvariantCulture));
 
             BrowserProfile updated;
@@ -183,6 +189,128 @@ public sealed class SqliteProfileRepository : IProfileRepository
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
+    /// <inheritdoc />
+    public async Task<int> BulkUpdateProxyAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        Guid? proxyId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        var uniqueIds = profileIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        if (uniqueIds.Count == 0)
+        {
+            return 0;
+        }
+
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            if (proxyId is Guid targetProxy)
+            {
+                await EnsureProxyExistsAsync(conn, tx, targetProxy, cancellationToken).ConfigureAwait(false);
+            }
+
+            var affected = 0;
+            foreach (var profileId in uniqueIds)
+            {
+                var currentText = await ReadUpdatedAtTextAsync(conn, tx, profileId, cancellationToken).ConfigureAwait(false);
+                if (currentText is null)
+                {
+                    continue;
+                }
+
+                var current = DateTimeOffset.Parse(currentText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                var next = DateTimeOffset.UtcNow;
+                if (next <= current)
+                {
+                    next = current.AddTicks(1);
+                }
+
+                await using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE profiles SET proxy_id = $proxy_id, updated_at = $updated_at WHERE id = $id;";
+                cmd.Parameters.AddWithValue("$id", profileId.ToString("D"));
+                cmd.Parameters.AddWithValue("$proxy_id", (object?)proxyId?.ToString("D") ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$updated_at", next.ToString("O", CultureInfo.InvariantCulture));
+                try
+                {
+                    affected += await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (SqliteException ex) when (IsForeignKeyViolation(ex) && proxyId is Guid missingProxy)
+                {
+                    throw new ProxyReferenceNotFoundException(missingProxy);
+                }
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return affected;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<int> BulkUpdateGroupAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        string? groupName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        var cleanGroup = string.IsNullOrWhiteSpace(groupName) ? null : groupName.Trim();
+        if (cleanGroup is not null && cleanGroup.Length > ProfileDraft.MaxGroupLength)
+        {
+            throw new ArgumentException($"Group name cannot exceed {ProfileDraft.MaxGroupLength} characters.", nameof(groupName));
+        }
+
+        var uniqueIds = profileIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        if (uniqueIds.Count == 0)
+        {
+            return 0;
+        }
+
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            var affected = 0;
+            foreach (var profileId in uniqueIds)
+            {
+                var currentText = await ReadUpdatedAtTextAsync(conn, tx, profileId, cancellationToken).ConfigureAwait(false);
+                if (currentText is null)
+                {
+                    continue;
+                }
+
+                var current = DateTimeOffset.Parse(currentText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                var next = DateTimeOffset.UtcNow;
+                if (next <= current)
+                {
+                    next = current.AddTicks(1);
+                }
+
+                await using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE profiles SET group_name = $group_name, updated_at = $updated_at WHERE id = $id;";
+                cmd.Parameters.AddWithValue("$id", profileId.ToString("D"));
+                cmd.Parameters.AddWithValue("$group_name", (object?)cleanGroup ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$updated_at", next.ToString("O", CultureInfo.InvariantCulture));
+                affected += await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return affected;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
     /// <summary>
     /// 在调用方提供的连接与可选事务上插入单条浏览器环境记录（供跨仓储原子导入复用）。
     /// </summary>
@@ -211,6 +339,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
         ArgumentNullException.ThrowIfNull(draft);
         var clean = draft.NormalizeAndValidate();
         var serializedOverrides = clean.FingerprintOverrides?.Serialize();
+        var serializedUrls = ProfileStartupValidator.SerializeStartupUrls(clean.StartupUrls);
+        var serializedBookmarks = ProfileStartupValidator.SerializeBookmarks(clean.Bookmarks);
         if (clean.ProxyId is Guid proxyId)
         {
             await EnsureProxyExistsAsync(conn, transaction, proxyId, cancellationToken).ConfigureAwait(false);
@@ -222,8 +352,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
-            INSERT INTO profiles (id, name, group_name, proxy_id, notes, fingerprint_overrides, created_at, updated_at)
-            VALUES ($id, $name, $group_name, $proxy_id, $notes, $fingerprint_overrides, $created_at, $updated_at);
+            INSERT INTO profiles (id, name, group_name, proxy_id, notes, fingerprint_overrides, startup_urls, bookmarks, created_at, updated_at)
+            VALUES ($id, $name, $group_name, $proxy_id, $notes, $fingerprint_overrides, $startup_urls, $bookmarks, $created_at, $updated_at);
             """;
         cmd.Parameters.AddWithValue("$id", id.ToString("D"));
         cmd.Parameters.AddWithValue("$name", clean.Name);
@@ -231,6 +361,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
         cmd.Parameters.AddWithValue("$proxy_id", (object?)clean.ProxyId?.ToString("D") ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$notes", (object?)clean.Notes ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$fingerprint_overrides", (object?)serializedOverrides ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$startup_urls", (object?)serializedUrls ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$bookmarks", (object?)serializedBookmarks ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$created_at", now.ToString("O", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$updated_at", now.ToString("O", CultureInfo.InvariantCulture));
         try
@@ -242,7 +374,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
             throw new ProxyReferenceNotFoundException(missingProxyId);
         }
 
-        return new BrowserProfile(id, clean.Name, clean.GroupName, clean.ProxyId, clean.Notes, now, now, clean.FingerprintOverrides);
+        return new BrowserProfile(id, clean.Name, clean.GroupName, clean.ProxyId, clean.Notes, now, now, clean.FingerprintOverrides, clean.StartupUrls, clean.Bookmarks);
     }
 
     /// <summary>在活动事务内读取指定环境的原始 <c>updated_at</c> 文本。</summary>
@@ -312,7 +444,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
-            SELECT id, name, group_name, proxy_id, notes, fingerprint_overrides
+            SELECT id, name, group_name, proxy_id, notes, fingerprint_overrides, startup_urls, bookmarks
             FROM profiles
             ORDER BY created_at DESC, name ASC;
             """;
@@ -327,7 +459,9 @@ public sealed class SqliteProfileRepository : IProfileRepository
             Guid? proxyId = reader.IsDBNull(3) ? null : Guid.Parse(reader.GetString(3));
             var notes = reader.IsDBNull(4) ? null : reader.GetString(4);
             var overrides = reader.IsDBNull(5) ? null : FingerprintOverrides.Deserialize(reader.GetString(5));
-            result.Add(new ProfileTransferRecord(id, name, groupName, proxyId, notes, overrides));
+            var startupUrls = reader.IsDBNull(6) ? null : ProfileStartupValidator.DeserializeStartupUrls(reader.GetString(6));
+            var bookmarks = reader.IsDBNull(7) ? null : ProfileStartupValidator.DeserializeBookmarks(reader.GetString(7));
+            result.Add(new ProfileTransferRecord(id, name, groupName, proxyId, notes, overrides, startupUrls, bookmarks));
         }
 
         return result;
@@ -352,6 +486,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
         var createdAt = DateTimeOffset.Parse(reader.GetString(5), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
         var updatedAt = DateTimeOffset.Parse(reader.GetString(6), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
         var overrides = reader.IsDBNull(7) ? null : FingerprintOverrides.Deserialize(reader.GetString(7));
-        return new BrowserProfile(id, name, groupName, proxyId, notes, createdAt, updatedAt, overrides);
+        var startupUrls = reader.IsDBNull(8) ? null : ProfileStartupValidator.DeserializeStartupUrls(reader.GetString(8));
+        var bookmarks = reader.IsDBNull(9) ? null : ProfileStartupValidator.DeserializeBookmarks(reader.GetString(9));
+        return new BrowserProfile(id, name, groupName, proxyId, notes, createdAt, updatedAt, overrides, startupUrls, bookmarks);
     }
 }

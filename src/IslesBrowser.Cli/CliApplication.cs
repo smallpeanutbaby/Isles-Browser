@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
@@ -110,9 +112,11 @@ public static class CliApplication
                 "mcp" => await HandleMcpAsync(services, stdin, stdout, cancellationToken).ConfigureAwait(false),
                 "profiles" => await HandleProfilesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "proxies" => await HandleProxiesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
+                "templates" => await HandleTemplatesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "launch" => await HandleLaunchAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "stop" => await HandleStopAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
-                "sessions" => await HandleSessionsAsync(services, jsonOutput, stdout, cancellationToken).ConfigureAwait(false),
+                "sessions" => await HandleSessionsAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
+                "sync" => await HandleSyncAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "targets" => await HandleTargetsAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "navigate" => await HandleNavigateAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "observe" => await HandleObserveAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
@@ -120,6 +124,7 @@ public static class CliApplication
                 "screenshot" => await HandleScreenshotAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "cookies" => await HandleCookiesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "run" => await HandleRunScriptAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
+                "batch" => await HandleBatchAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 _ => await FailAsync(stderr, $"Unknown command '{command}'. Run 'isles --help' for usage.").ConfigureAwait(false),
             };
         }
@@ -363,7 +368,7 @@ public static class CliApplication
     {
         if (args.Count == 0)
         {
-            return await FailAsync(stderr, "Usage: isles profiles <list|create|delete>").ConfigureAwait(false);
+            return await FailAsync(stderr, "Usage: isles profiles <list|create|clone|delete>").ConfigureAwait(false);
         }
 
         var sub = args[0].ToLowerInvariant();
@@ -516,6 +521,65 @@ public static class CliApplication
             return deleted.Deleted ? 0 : 1;
         }
 
+        if (sub == "clone")
+        {
+            var target = GetFirstPositional(subArgs);
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                return await FailAsync(stderr, "Usage: isles profiles clone <id-or-name> [--name <newName>] [--no-proxy]")
+                    .ConfigureAwait(false);
+            }
+
+            var source = await ResolveProfileAsync(services, api, target, ct).ConfigureAwait(false);
+            var newName = ParseOptionalStringFlag(subArgs, "--name");
+            var includeProxy = !HasFlag(subArgs, "--no-proxy");
+
+            BrowserProfile cloned;
+            if (api is not null)
+            {
+                cloned = await api.CloneProfileAsync(source.Id, newName, includeProxy, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                var cloneName = string.IsNullOrWhiteSpace(newName) ? $"{source.Name} (Copy)" : newName.Trim();
+                var cloneOverrides = source.FingerprintOverrides;
+                if (cloneOverrides is not null &&
+                    (cloneOverrides.CanvasSeed.HasValue || cloneOverrides.ClientRectsSeed.HasValue || cloneOverrides.AudioSeed.HasValue))
+                {
+                    Span<byte> bytes = stackalloc byte[12];
+                    RandomNumberGenerator.Fill(bytes);
+                    cloneOverrides = cloneOverrides with
+                    {
+                        CanvasSeed = cloneOverrides.CanvasSeed.HasValue ? BitConverter.ToInt32(bytes[..4]) : null,
+                        ClientRectsSeed = cloneOverrides.ClientRectsSeed.HasValue ? BitConverter.ToInt32(bytes[4..8]) : null,
+                        AudioSeed = cloneOverrides.AudioSeed.HasValue ? BitConverter.ToInt32(bytes[8..12]) : null,
+                    };
+                }
+
+                var draft = new ProfileDraft(
+                    cloneName,
+                    source.GroupName,
+                    includeProxy ? source.ProxyId : null,
+                    source.Notes,
+                    cloneOverrides,
+                    source.StartupUrls,
+                    source.Bookmarks);
+                cloned = await services.GetRequiredService<IProfileRepository>().CreateAsync(draft, ct).ConfigureAwait(false);
+            }
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(cloned, AutomationApiJsonContext.Default.BrowserProfile))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await stdout.WriteLineAsync($"Cloned profile '{source.Name}' -> '{cloned.Name}' ({cloned.Id:D})").ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+
         return await FailAsync(stderr, $"Unknown profiles subcommand '{sub}'.").ConfigureAwait(false);
     }
 
@@ -539,7 +603,7 @@ public static class CliApplication
     {
         if (args.Count == 0)
         {
-            return await FailAsync(stderr, "Usage: isles proxies <list|import>").ConfigureAwait(false);
+            return await FailAsync(stderr, "Usage: isles proxies <list|import|check>").ConfigureAwait(false);
         }
 
         var sub = args[0].ToLowerInvariant();
@@ -604,7 +668,253 @@ public static class CliApplication
             return 0;
         }
 
+        if (sub == "check")
+        {
+            var target = GetFirstPositional(subArgs);
+            var lookupUrl = ParseOptionalStringFlag(subArgs, "--lookup-url");
+            var concurrency = ParseOptionalIntFlag(subArgs, "--concurrency") ?? 4;
+
+            if (string.IsNullOrWhiteSpace(target) || target.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                IReadOnlyList<ProxyHealthCheckResult> results;
+                if (api is not null)
+                {
+                    var resp = await api.CheckProxiesAsync(null, lookupUrl, concurrency, ct).ConfigureAwait(false);
+                    results = resp.Results;
+                }
+                else
+                {
+                    var settings = await services.GetRequiredService<ISettingsStore>().LoadAsync(ct).ConfigureAwait(false);
+                    var effectiveLookup = lookupUrl ?? settings.IpLookupUrl;
+                    var allProxies = await services.GetRequiredService<IProxyRepository>().ListAsync(ct).ConfigureAwait(false);
+                    results = await services.GetRequiredService<IProxyHealthChecker>()
+                        .CheckManyAsync(allProxies.Select(p => p.Id).ToList(), effectiveLookup, concurrency, ct)
+                        .ConfigureAwait(false);
+                }
+
+                if (jsonOutput)
+                {
+                    await stdout.WriteLineAsync(
+                        JsonSerializer.Serialize(
+                            new AutomationApiModels.BatchCheckProxiesResponse(results),
+                            AutomationApiJsonContext.Default.BatchCheckProxiesResponse)).ConfigureAwait(false);
+                }
+                else
+                {
+                    foreach (var r in results)
+                    {
+                        var detail = r.Ok
+                            ? $"OK {r.LatencyMs}ms {r.EgressIp ?? "tcp"} {r.CountryCode ?? string.Empty} {r.Timezone ?? string.Empty}".Trim()
+                            : $"FAIL {r.LatencyMs}ms ({r.ErrorMessage})";
+                        await stdout.WriteLineAsync($"{r.ProxyId:D}  {detail}").ConfigureAwait(false);
+                    }
+                }
+
+                return results.All(r => r.Ok) ? 0 : 1;
+            }
+
+            if (!Guid.TryParse(target.Trim(), out var proxyId))
+            {
+                return await FailAsync(stderr, $"Invalid proxy GUID: '{target}'. Use a proxy GUID or 'all'.").ConfigureAwait(false);
+            }
+
+            ProxyHealthCheckResult single;
+            if (api is not null)
+            {
+                single = await api.CheckProxyAsync(proxyId, lookupUrl, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                var settings = await services.GetRequiredService<ISettingsStore>().LoadAsync(ct).ConfigureAwait(false);
+                var effectiveLookup = lookupUrl ?? settings.IpLookupUrl;
+                single = await services.GetRequiredService<IProxyHealthChecker>()
+                    .CheckAsync(proxyId, effectiveLookup, ct)
+                    .ConfigureAwait(false);
+            }
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(single, AutomationApiJsonContext.Default.ProxyHealthCheckResult))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                var status = single.Ok
+                    ? $"OK {single.LatencyMs}ms {single.EgressIp ?? "tcp"} {single.CountryCode ?? string.Empty} {single.Timezone ?? string.Empty}".Trim()
+                    : $"FAIL {single.LatencyMs}ms ({single.ErrorMessage})";
+                await stdout.WriteLineAsync($"{single.ProxyId:D}  {status}").ConfigureAwait(false);
+            }
+
+            return single.Ok ? 0 : 1;
+        }
+
         return await FailAsync(stderr, $"Unknown proxies subcommand '{sub}'.").ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 处理 <c>isles templates list | create | delete</c> 环境与指纹预设模板命令。
+    /// </summary>
+    /// <param name="services">服务容器。</param>
+    /// <param name="args">子命令参数。</param>
+    /// <param name="jsonOutput">是否 JSON 输出。</param>
+    /// <param name="stdout">标准输出。</param>
+    /// <param name="stderr">标准错误。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>退出码。</returns>
+    private static async Task<int> HandleTemplatesAsync(
+        IServiceProvider services,
+        List<string> args,
+        bool jsonOutput,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken ct)
+    {
+        if (args.Count == 0)
+        {
+            return await FailAsync(stderr, "Usage: isles templates <list|create|delete>").ConfigureAwait(false);
+        }
+
+        var sub = args[0].ToLowerInvariant();
+        var subArgs = args.Skip(1).ToList();
+        using var api = TryCreateDaemonClient(services);
+
+        if (sub == "list")
+        {
+            var resp = api is not null
+                ? await api.ListTemplatesAsync(ct).ConfigureAwait(false)
+                : new AutomationApiModels.TemplatesListResponse(
+                    await services.GetRequiredService<IProfileTemplateRepository>().ListAsync(ct).ConfigureAwait(false));
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(resp, AutomationApiJsonContext.Default.TemplatesListResponse))
+                    .ConfigureAwait(false);
+            }
+            else if (resp.Templates.Count == 0)
+            {
+                await stdout.WriteLineAsync("No templates found.").ConfigureAwait(false);
+            }
+            else
+            {
+                foreach (var t in resp.Templates)
+                {
+                    await stdout.WriteLineAsync($"{t.Id:D}  {t.Name}  {(string.IsNullOrWhiteSpace(t.DefaultGroupName) ? string.Empty : $"[{t.DefaultGroupName}]")}".TrimEnd())
+                        .ConfigureAwait(false);
+                }
+            }
+
+            return 0;
+        }
+
+        if (sub == "create")
+        {
+            var name = GetFirstPositional(subArgs);
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return await FailAsync(stderr, "Usage: isles templates create <name> [--desc <d>] [--group <g>] [--from-profile <id|name>]")
+                    .ConfigureAwait(false);
+            }
+
+            var desc = ParseOptionalStringFlag(subArgs, "--desc");
+            var group = ParseOptionalStringFlag(subArgs, "--group");
+            var fromProfileArg = ParseOptionalStringFlag(subArgs, "--from-profile");
+            Core.Fingerprints.FingerprintOverrides? fp = null;
+            IReadOnlyList<string>? startupUrls = null;
+            IReadOnlyList<ProfileBookmark>? bookmarks = null;
+
+            if (!string.IsNullOrWhiteSpace(fromProfileArg))
+            {
+                var source = await ResolveProfileAsync(services, api, fromProfileArg, ct).ConfigureAwait(false);
+                group ??= source.GroupName;
+                fp = source.FingerprintOverrides;
+                startupUrls = source.StartupUrls;
+                bookmarks = source.Bookmarks;
+            }
+
+            ProfileTemplate created;
+            if (api is not null)
+            {
+                created = await api.CreateTemplateAsync(
+                    new AutomationApiModels.UpsertTemplateRequest
+                    {
+                        Name = name,
+                        Description = desc,
+                        DefaultGroupName = group,
+                        FingerprintOverrides = fp,
+                        StartupUrls = startupUrls,
+                        Bookmarks = bookmarks,
+                    },
+                    ct).ConfigureAwait(false);
+            }
+            else
+            {
+                created = await services.GetRequiredService<IProfileTemplateRepository>()
+                    .CreateAsync(new ProfileTemplateDraft(name, desc, group, fp, startupUrls, bookmarks), ct)
+                    .ConfigureAwait(false);
+            }
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(created, AutomationApiJsonContext.Default.ProfileTemplate))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await stdout.WriteLineAsync($"Created template '{created.Name}' ({created.Id:D})").ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+
+        if (sub == "delete")
+        {
+            var target = GetFirstPositional(subArgs);
+            if (string.IsNullOrWhiteSpace(target))
+            {
+                return await FailAsync(stderr, "Usage: isles templates delete <id-or-name>").ConfigureAwait(false);
+            }
+
+            var templates = api is not null
+                ? (await api.ListTemplatesAsync(ct).ConfigureAwait(false)).Templates
+                : await services.GetRequiredService<IProfileTemplateRepository>().ListAsync(ct).ConfigureAwait(false);
+
+            ProfileTemplate? matched = null;
+            if (Guid.TryParse(target.Trim(), out var exactId))
+            {
+                matched = templates.FirstOrDefault(t => t.Id == exactId);
+            }
+
+            matched ??= templates.FirstOrDefault(t => string.Equals(t.Name, target.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (matched is null)
+            {
+                return await FailAsync(stderr, $"Template '{target}' was not found.").ConfigureAwait(false);
+            }
+
+            AutomationApiModels.DeleteTemplateResponse deleted;
+            if (api is not null)
+            {
+                deleted = await api.DeleteTemplateAsync(matched.Id, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                var ok = await services.GetRequiredService<IProfileTemplateRepository>().DeleteAsync(matched.Id, ct).ConfigureAwait(false);
+                deleted = new AutomationApiModels.DeleteTemplateResponse(ok);
+            }
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(deleted, AutomationApiJsonContext.Default.DeleteTemplateResponse))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await stdout.WriteLineAsync($"Deleted template '{matched.Name}' ({matched.Id:D})").ConfigureAwait(false);
+            }
+
+            return deleted.Deleted ? 0 : 1;
+        }
+
+        return await FailAsync(stderr, $"Unknown templates subcommand '{sub}'.").ConfigureAwait(false);
     }
 
     /// <summary>
@@ -818,19 +1128,53 @@ public static class CliApplication
     }
 
     /// <summary>
-    /// 处理 <c>isles sessions</c> 查询所有运行中会话。
+    /// 处理 <c>isles sessions [arrange]</c> 查询或排布运行中会话窗口。
     /// </summary>
     /// <param name="services">服务容器。</param>
+    /// <param name="args">可选子命令参数。</param>
     /// <param name="jsonOutput">是否 JSON 输出。</param>
     /// <param name="stdout">标准输出。</param>
+    /// <param name="stderr">标准错误。</param>
     /// <param name="ct">取消令牌。</param>
     /// <returns>退出码。</returns>
     private static async Task<int> HandleSessionsAsync(
         IServiceProvider services,
+        List<string> args,
         bool jsonOutput,
         TextWriter stdout,
+        TextWriter stderr,
         CancellationToken ct)
     {
+        if (args.Count > 0 && args[0].Equals("arrange", StringComparison.OrdinalIgnoreCase))
+        {
+            var subArgs = args.Skip(1).ToList();
+            var modeText = ParseOptionalStringFlag(subArgs, "--mode") ?? "grid";
+            var cols = ParseOptionalIntFlag(subArgs, "--cols");
+
+            using var daemon = RequireDaemonClient(services);
+            var arranged = await daemon.ArrangeWindowsAsync(modeText, cols, null, ct).ConfigureAwait(false);
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(arranged, AutomationApiJsonContext.Default.WindowArrangeResult))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                var total = arranged.ArrangedCount + arranged.SkippedCount;
+                await stdout.WriteLineAsync($"Arranged {arranged.ArrangedCount}/{total} window(s) using '{arranged.Mode}' mode.")
+                    .ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+
+        if (args.Count > 0)
+        {
+            return await FailAsync(stderr, $"Unknown sessions subcommand '{args[0]}'. Usage: isles sessions [arrange --mode grid|horizontal|vertical|cascade --cols N]")
+                .ConfigureAwait(false);
+        }
+
         using var api = TryCreateDaemonClient(services);
         var resp = api is not null
             ? await api.ListSessionsAsync(ct).ConfigureAwait(false)
@@ -854,6 +1198,109 @@ public static class CliApplication
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// 处理 <c>isles sync status | start | stop</c> 受控 CDP 多窗口同步命令。
+    /// </summary>
+    /// <param name="services">服务容器。</param>
+    /// <param name="args">子命令参数。</param>
+    /// <param name="jsonOutput">是否 JSON 输出。</param>
+    /// <param name="stdout">标准输出。</param>
+    /// <param name="stderr">标准错误。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>退出码。</returns>
+    private static async Task<int> HandleSyncAsync(
+        IServiceProvider services,
+        List<string> args,
+        bool jsonOutput,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken ct)
+    {
+        if (args.Count == 0)
+        {
+            return await FailAsync(stderr, "Usage: isles sync <status|start <master> <follower1> [...] [--jitter-min N] [--jitter-max N]|stop>")
+                .ConfigureAwait(false);
+        }
+
+        var sub = args[0].ToLowerInvariant();
+        var subArgs = args.Skip(1).ToList();
+        using var api = RequireDaemonClient(services);
+
+        if (sub == "status")
+        {
+            var status = await api.GetWindowSyncStatusAsync(ct).ConfigureAwait(false);
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(status, AutomationApiJsonContext.Default.WindowSyncStatus))
+                    .ConfigureAwait(false);
+            }
+            else if (!status.Active)
+            {
+                await stdout.WriteLineAsync("Window sync is idle.").ConfigureAwait(false);
+            }
+            else
+            {
+                await stdout.WriteLineAsync($"Sync ACTIVE  Master={status.MasterProfileId:D}  Followers={status.FollowerProfileIds.Count}  Jitter={status.JitterMinMs}-{status.JitterMaxMs}ms  Synced={status.SyncedActionsCount}")
+                    .ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+
+        if (sub == "start")
+        {
+            var positionals = GetPositionals(subArgs);
+            if (positionals.Count < 2)
+            {
+                return await FailAsync(stderr, "Usage: isles sync start <master> <follower1> [<follower2>...] [--jitter-min <ms>] [--jitter-max <ms>]")
+                    .ConfigureAwait(false);
+            }
+
+            var master = await ResolveProfileAsync(services, api, positionals[0], ct).ConfigureAwait(false);
+            var followers = new List<Guid>(positionals.Count - 1);
+            foreach (var f in positionals.Skip(1))
+            {
+                var fp = await ResolveProfileAsync(services, api, f, ct).ConfigureAwait(false);
+                followers.Add(fp.Id);
+            }
+
+            var jitterMin = ParseOptionalIntFlag(subArgs, "--jitter-min") ?? 20;
+            var jitterMax = ParseOptionalIntFlag(subArgs, "--jitter-max") ?? 120;
+            var status = await api.StartWindowSyncAsync(master.Id, followers, jitterMin, jitterMax, ct).ConfigureAwait(false);
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(status, AutomationApiJsonContext.Default.WindowSyncStatus))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await stdout.WriteLineAsync($"Started CDP sync: master={master.Name} ({master.Id:D}), followers={status.FollowerProfileIds.Count}, jitter={status.JitterMinMs}-{status.JitterMaxMs}ms")
+                    .ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+
+        if (sub == "stop")
+        {
+            var status = await api.StopWindowSyncAsync(ct).ConfigureAwait(false);
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(status, AutomationApiJsonContext.Default.WindowSyncStatus))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await stdout.WriteLineAsync("Stopped CDP window sync.").ConfigureAwait(false);
+            }
+
+            return 0;
+        }
+
+        return await FailAsync(stderr, $"Unknown sync subcommand '{sub}'.").ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1274,6 +1721,9 @@ public static class CliApplication
         var launchedByThisRun = false;
         Guid? ownedSessionId = null;
         IAutomationApiHost? ephemeralHost = null;
+        Process? runnerProc = null;
+        Task<string>? runnerStdOutTask = null;
+        Task<string>? runnerStdErrTask = null;
         var localLauncher = services.GetRequiredService<IProfileLauncher>();
 
         try
@@ -1351,18 +1801,19 @@ public static class CliApplication
             psi.Environment["ISLES_PROFILE_NAME"] = profile.Name;
             psi.Environment["ISLES_ARTIFACTS_DIR"] = artifactsDir;
 
-            using var proc = Process.Start(psi);
-            if (proc is null)
+            ct.ThrowIfCancellationRequested();
+            runnerProc = Process.Start(psi);
+            if (runnerProc is null)
             {
                 return await FailAsync(stderr, $"Failed to start Node.js runner '{nodeExecutable}'.").ConfigureAwait(false);
             }
 
-            var stdOutTask = proc.StandardOutput.ReadToEndAsync(ct);
-            var stdErrTask = proc.StandardError.ReadToEndAsync(ct);
-            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            runnerStdOutTask = runnerProc.StandardOutput.ReadToEndAsync(ct);
+            runnerStdErrTask = runnerProc.StandardError.ReadToEndAsync(ct);
+            await runnerProc.WaitForExitAsync(ct).ConfigureAwait(false);
 
-            var runnerOut = await stdOutTask.ConfigureAwait(false);
-            var runnerErr = await stdErrTask.ConfigureAwait(false);
+            var runnerOut = await runnerStdOutTask.ConfigureAwait(false);
+            var runnerErr = await runnerStdErrTask.ConfigureAwait(false);
 
             if (!string.IsNullOrWhiteSpace(runnerErr))
             {
@@ -1378,10 +1829,12 @@ public static class CliApplication
                 await stdout.WriteLineAsync($"Artifacts directory: {artifactsDir}").ConfigureAwait(false);
             }
 
-            return proc.ExitCode;
+            return runnerProc.ExitCode;
         }
         finally
         {
+            await TerminateRunnerProcessAsync(runnerProc, runnerStdOutTask, runnerStdErrTask).ConfigureAwait(false);
+
             if (ephemeralHost is not null)
             {
                 await ephemeralHost.StopAsync(CancellationToken.None).ConfigureAwait(false);
@@ -1405,6 +1858,459 @@ public static class CliApplication
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 处理 <c>isles batch run &lt;script.mjs&gt;</c> 并发批量执行同一自动化脚本并输出结构化 JSON / Markdown 汇总报告。
+    /// </summary>
+    /// <param name="services">服务容器。</param>
+    /// <param name="args">子命令参数。</param>
+    /// <param name="jsonOutput">是否 JSON 输出。</param>
+    /// <param name="stdout">标准输出。</param>
+    /// <param name="stderr">标准错误。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>全部成功返回 0，任一失败返回 1。</returns>
+    private static async Task<int> HandleBatchAsync(
+        IServiceProvider services,
+        List<string> args,
+        bool jsonOutput,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken ct)
+    {
+        if (args.Count == 0 || !args[0].Equals("run", StringComparison.OrdinalIgnoreCase))
+        {
+            return await FailAsync(
+                stderr,
+                "Usage: isles batch run <script.mjs> (--profiles <a,b> | --group <g> | --all) [--concurrency 3] [--url <url>] [--headless] [--artifacts <dir>] [--report-out <json>] [--markdown-out <md>] [--node <path>]")
+                .ConfigureAwait(false);
+        }
+
+        var subArgs = args.Skip(1).ToList();
+        var scriptArg = GetFirstPositional(subArgs);
+        if (string.IsNullOrWhiteSpace(scriptArg))
+        {
+            return await FailAsync(stderr, "Missing script path for 'isles batch run'.").ConfigureAwait(false);
+        }
+
+        var scriptPath = Path.GetFullPath(scriptArg);
+        if (!File.Exists(scriptPath))
+        {
+            return await FailAsync(stderr, $"Automation script not found: '{scriptPath}'.").ConfigureAwait(false);
+        }
+
+        var runnerPath = LocateJsRunnerPath();
+        if (runnerPath is null)
+        {
+            return await FailAsync(stderr, "Unable to locate 'automation/runner.mjs' next to the CLI binary or repository root.")
+                .ConfigureAwait(false);
+        }
+
+        var profilesArg = ParseOptionalStringFlag(subArgs, "--profiles");
+        var groupArg = ParseOptionalStringFlag(subArgs, "--group");
+        var allFlag = HasFlag(subArgs, "--all");
+        if (string.IsNullOrWhiteSpace(profilesArg) && string.IsNullOrWhiteSpace(groupArg) && !allFlag)
+        {
+            return await FailAsync(stderr, "Specify at least one target selector: --profiles <id1,id2>, --group <name>, or --all.")
+                .ConfigureAwait(false);
+        }
+
+        var concurrency = Math.Clamp(ParseOptionalIntFlag(subArgs, "--concurrency") ?? 3, 1, 16);
+        var initialUrl = ParseOptionalStringFlag(subArgs, "--url");
+        var headless = HasFlag(subArgs, "--headless");
+        var nodeExecutable = ParseOptionalStringFlag(subArgs, "--node") ?? "node";
+        var reportOut = ParseOptionalStringFlag(subArgs, "--report-out");
+        var markdownOut = ParseOptionalStringFlag(subArgs, "--markdown-out");
+
+        var paths = services.GetRequiredService<AppPaths>();
+        var artifactsArg = ParseOptionalStringFlag(subArgs, "--artifacts");
+        var artifactsRoot = !string.IsNullOrWhiteSpace(artifactsArg)
+            ? Path.GetFullPath(artifactsArg)
+            : Path.Combine(paths.DataDirectory, "artifacts", $"batch-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"[..28]);
+        Directory.CreateDirectory(artifactsRoot);
+
+        var liveDiscovery = AutomationDiscoveryStore.TryReadLive(paths.AutomationDiscoveryPath);
+        using var externalApi = liveDiscovery is not null ? new AutomationApiClient(liveDiscovery) : null;
+
+        IReadOnlyList<BrowserProfile> allProfiles = externalApi is not null
+            ? (await externalApi.ListProfilesAsync(ct).ConfigureAwait(false)).Profiles.Select(p => p.Profile).ToList()
+            : await services.GetRequiredService<IProfileRepository>().ListAsync(ct).ConfigureAwait(false);
+
+        var selected = new List<BrowserProfile>();
+        var seen = new HashSet<Guid>();
+        if (allFlag)
+        {
+            foreach (var p in allProfiles)
+            {
+                if (seen.Add(p.Id))
+                {
+                    selected.Add(p);
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(groupArg))
+        {
+            var groupTarget = groupArg.Trim();
+            foreach (var p in allProfiles)
+            {
+                if (string.Equals(p.GroupName, groupTarget, StringComparison.OrdinalIgnoreCase) && seen.Add(p.Id))
+                {
+                    selected.Add(p);
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(profilesArg))
+        {
+            foreach (var token in profilesArg.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var matched = MatchProfileIdentifier(allProfiles, token);
+                if (seen.Add(matched.Id))
+                {
+                    selected.Add(matched);
+                }
+            }
+        }
+
+        if (selected.Count == 0)
+        {
+            return await FailAsync(stderr, "No profiles matched the batch selector.").ConfigureAwait(false);
+        }
+
+        string apiUrl;
+        string apiToken;
+        IAutomationApiHost? ephemeralHost = null;
+        var localLauncher = services.GetRequiredService<IProfileLauncher>();
+        AppSettings? localSettings = null;
+        KernelInfo? localKernel = null;
+
+        var totalSw = Stopwatch.StartNew();
+        try
+        {
+            if (externalApi is not null && liveDiscovery is not null)
+            {
+                apiUrl = liveDiscovery.BaseUrl;
+                apiToken = liveDiscovery.Token;
+            }
+            else
+            {
+                localSettings = await services.GetRequiredService<ISettingsStore>().LoadAsync(ct).ConfigureAwait(false);
+                localKernel = services.GetRequiredService<IKernelLocator>().Locate(localSettings.KernelPath);
+                if (localKernel is null)
+                {
+                    return await FailAsync(stderr, "No valid Chromium kernel detected.").ConfigureAwait(false);
+                }
+
+                ephemeralHost = services.GetRequiredService<IAutomationApiHost>();
+                var ephemeralDiscovery = await ephemeralHost.StartAsync(0, mode: "batch", writeDiscoveryFile: false, ct).ConfigureAwait(false);
+                apiUrl = ephemeralDiscovery.BaseUrl;
+                apiToken = ephemeralDiscovery.Token;
+            }
+
+            using var gate = new SemaphoreSlim(concurrency, concurrency);
+            var orderedResults = new CliOutputModels.BatchRunProfileResult[selected.Count];
+
+            var tasks = selected.Select(async (profile, index) =>
+            {
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                var itemSw = Stopwatch.StartNew();
+                var itemArtifacts = Path.Combine(artifactsRoot, profile.Id.ToString("D"));
+                Directory.CreateDirectory(itemArtifacts);
+
+                var launchedByThisItem = false;
+                Guid? ownedSessionId = null;
+                Process? runnerProc = null;
+                Task<string>? outTask = null;
+                Task<string>? errTask = null;
+
+                try
+                {
+                    ProfileSessionInfo session;
+                    if (externalApi is not null)
+                    {
+                        session = await externalApi.LaunchProfileAsync(
+                            profile.Id,
+                            new AutomationApiModels.LaunchProfileRequest
+                            {
+                                InitialUrl = initialUrl,
+                                EnableCdp = true,
+                                Headless = headless,
+                            },
+                            ct).ConfigureAwait(false);
+                        launchedByThisItem = !session.ReusedExisting;
+                        ownedSessionId = launchedByThisItem && session.SessionId != Guid.Empty ? session.SessionId : null;
+                    }
+                    else
+                    {
+                        var launchRes = await localLauncher.LaunchAsync(
+                            profile,
+                            localKernel!,
+                            localSettings!,
+                            new ProfileLaunchOptions(initialUrl, EnableRemoteDebugging: true, Headless: headless),
+                            ct).ConfigureAwait(false);
+                        if (!launchRes.Succeeded || launchRes.Session is null)
+                        {
+                            orderedResults[index] = new CliOutputModels.BatchRunProfileResult(
+                                profile.Id,
+                                profile.Name,
+                                ExitCode: 1,
+                                Succeeded: false,
+                                DurationMs: itemSw.ElapsedMilliseconds,
+                                ArtifactsDirectory: itemArtifacts,
+                                Error: launchRes.ErrorMessage ?? "Failed to launch profile.");
+                            return;
+                        }
+
+                        session = launchRes.Session;
+                        launchedByThisItem = !session.ReusedExisting;
+                        ownedSessionId = launchedByThisItem && session.SessionId != Guid.Empty ? session.SessionId : null;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(session.CdpHttpUrl) || string.IsNullOrWhiteSpace(session.CdpWebSocketUrl))
+                    {
+                        orderedResults[index] = new CliOutputModels.BatchRunProfileResult(
+                            profile.Id,
+                            profile.Name,
+                            ExitCode: 1,
+                            Succeeded: false,
+                            DurationMs: itemSw.ElapsedMilliseconds,
+                            ArtifactsDirectory: itemArtifacts,
+                            Error: "Launched profile did not report a valid local CDP endpoint.");
+                        return;
+                    }
+
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = nodeExecutable,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true,
+                    };
+                    psi.ArgumentList.Add(runnerPath);
+                    psi.ArgumentList.Add(scriptPath);
+                    psi.Environment["ISLES_CDP_URL"] = session.CdpHttpUrl;
+                    psi.Environment["ISLES_CDP_WS"] = session.CdpWebSocketUrl;
+                    psi.Environment["ISLES_API_URL"] = apiUrl;
+                    psi.Environment["ISLES_API_TOKEN"] = apiToken;
+                    psi.Environment["ISLES_PROFILE_ID"] = profile.Id.ToString("D");
+                    psi.Environment["ISLES_PROFILE_NAME"] = profile.Name;
+                    psi.Environment["ISLES_ARTIFACTS_DIR"] = itemArtifacts;
+
+                    ct.ThrowIfCancellationRequested();
+                    runnerProc = Process.Start(psi);
+                    if (runnerProc is null)
+                    {
+                        orderedResults[index] = new CliOutputModels.BatchRunProfileResult(
+                            profile.Id,
+                            profile.Name,
+                            ExitCode: 1,
+                            Succeeded: false,
+                            DurationMs: itemSw.ElapsedMilliseconds,
+                            ArtifactsDirectory: itemArtifacts,
+                            Error: $"Failed to start Node.js runner '{nodeExecutable}'.");
+                        return;
+                    }
+
+                    outTask = runnerProc.StandardOutput.ReadToEndAsync(ct);
+                    errTask = runnerProc.StandardError.ReadToEndAsync(ct);
+                    await runnerProc.WaitForExitAsync(ct).ConfigureAwait(false);
+                    var runnerOut = await outTask.ConfigureAwait(false);
+                    var runnerErr = await errTask.ConfigureAwait(false);
+
+                    if (!string.IsNullOrWhiteSpace(runnerOut))
+                    {
+                        await File.WriteAllTextAsync(Path.Combine(itemArtifacts, "stdout.log"), runnerOut, ct).ConfigureAwait(false);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(runnerErr))
+                    {
+                        await File.WriteAllTextAsync(Path.Combine(itemArtifacts, "stderr.log"), runnerErr, ct).ConfigureAwait(false);
+                    }
+
+                    orderedResults[index] = new CliOutputModels.BatchRunProfileResult(
+                        profile.Id,
+                        profile.Name,
+                        ExitCode: runnerProc.ExitCode,
+                        Succeeded: runnerProc.ExitCode == 0,
+                        DurationMs: itemSw.ElapsedMilliseconds,
+                        ArtifactsDirectory: itemArtifacts,
+                        Error: runnerProc.ExitCode == 0 ? null : FirstNonEmptyLine(runnerErr) ?? $"Script exited with code {runnerProc.ExitCode}.");
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+                {
+                    orderedResults[index] = new CliOutputModels.BatchRunProfileResult(
+                        profile.Id,
+                        profile.Name,
+                        ExitCode: 1,
+                        Succeeded: false,
+                        DurationMs: itemSw.ElapsedMilliseconds,
+                        ArtifactsDirectory: itemArtifacts,
+                        Error: ex.Message);
+                }
+                finally
+                {
+                    await TerminateRunnerProcessAsync(runnerProc, outTask, errTask).ConfigureAwait(false);
+
+                    if (launchedByThisItem)
+                    {
+                        try
+                        {
+                            if (externalApi is not null)
+                            {
+                                await externalApi.StopProfileAsync(profile.Id, ownedSessionId, CancellationToken.None).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                await localLauncher.StopWithOutcomeAsync(profile.Id, ownedSessionId, CancellationToken.None).ConfigureAwait(false);
+                            }
+                        }
+                        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+                        {
+                        }
+                    }
+
+                    gate.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            totalSw.Stop();
+
+            string? fullReportPath = null;
+            string? fullMarkdownPath = null;
+            var succeededCount = orderedResults.Count(r => r.Succeeded);
+            var failedCount = orderedResults.Length - succeededCount;
+
+            if (!string.IsNullOrWhiteSpace(reportOut))
+            {
+                fullReportPath = Path.GetFullPath(reportOut);
+            }
+
+            if (!string.IsNullOrWhiteSpace(markdownOut))
+            {
+                fullMarkdownPath = Path.GetFullPath(markdownOut);
+            }
+
+            var summary = new CliOutputModels.BatchRunSummary(
+                ScriptPath: scriptPath,
+                TotalProfiles: orderedResults.Length,
+                SucceededCount: succeededCount,
+                FailedCount: failedCount,
+                Concurrency: concurrency,
+                DurationMs: totalSw.ElapsedMilliseconds,
+                ReportPath: fullReportPath,
+                MarkdownPath: fullMarkdownPath,
+                Results: orderedResults);
+
+            if (fullReportPath is not null)
+            {
+                var parent = Path.GetDirectoryName(fullReportPath);
+                if (!string.IsNullOrWhiteSpace(parent))
+                {
+                    Directory.CreateDirectory(parent);
+                }
+
+                var reportJson = JsonSerializer.Serialize(summary, CliJsonContext.Default.BatchRunSummary);
+                await File.WriteAllTextAsync(fullReportPath, reportJson, ct).ConfigureAwait(false);
+            }
+
+            if (fullMarkdownPath is not null)
+            {
+                var parent = Path.GetDirectoryName(fullMarkdownPath);
+                if (!string.IsNullOrWhiteSpace(parent))
+                {
+                    Directory.CreateDirectory(parent);
+                }
+
+                await File.WriteAllTextAsync(fullMarkdownPath, BuildBatchMarkdownReport(summary), ct).ConfigureAwait(false);
+            }
+
+            if (jsonOutput)
+            {
+                await stdout.WriteLineAsync(JsonSerializer.Serialize(summary, CliJsonContext.Default.BatchRunSummary)).ConfigureAwait(false);
+            }
+            else
+            {
+                await stdout.WriteLineAsync($"Batch complete: {summary.SucceededCount}/{summary.TotalProfiles} succeeded in {summary.DurationMs}ms (concurrency={summary.Concurrency})")
+                    .ConfigureAwait(false);
+                foreach (var r in summary.Results)
+                {
+                    var state = r.Succeeded ? "OK" : $"FAIL({r.ExitCode})";
+                    await stdout.WriteLineAsync($"  [{state}] {r.ProfileName} ({r.ProfileId:D}) {r.DurationMs}ms {(r.Error ?? string.Empty)}".TrimEnd())
+                        .ConfigureAwait(false);
+                }
+            }
+
+            return failedCount == 0 ? 0 : 1;
+        }
+        finally
+        {
+            if (ephemeralHost is not null)
+            {
+                await ephemeralHost.StopAsync(CancellationToken.None).ConfigureAwait(false);
+                using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await localLauncher.StopAllAsync(stopCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 提取文本中首行非空错误摘要。
+    /// </summary>
+    /// <param name="text">原始文本。</param>
+    /// <returns>首行非空内容或 <see langword="null"/>。</returns>
+    private static string? FirstNonEmptyLine(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        foreach (var line in text.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length > 0)
+            {
+                return trimmed;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 生成批量自动化执行的 Markdown 表格汇总报告。
+    /// </summary>
+    /// <param name="summary">汇总数据。</param>
+    /// <returns>Markdown 文本。</returns>
+    private static string BuildBatchMarkdownReport(CliOutputModels.BatchRunSummary summary)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("# Isles Browser Batch Run Report");
+        sb.AppendLine();
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **Script**: `{summary.ScriptPath}`");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **Result**: {summary.SucceededCount} / {summary.TotalProfiles} succeeded ({summary.FailedCount} failed)");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **Concurrency**: {summary.Concurrency}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **Duration**: {summary.DurationMs} ms");
+        sb.AppendLine();
+        sb.AppendLine("| Profile | Status | Exit Code | Duration (ms) | Error |");
+        sb.AppendLine("| --- | --- | ---: | ---: | --- |");
+        foreach (var r in summary.Results)
+        {
+            var name = r.ProfileName.Replace("|", "\\|", StringComparison.Ordinal);
+            var err = (r.Error ?? string.Empty).Replace("|", "\\|", StringComparison.Ordinal);
+            sb.AppendLine(CultureInfo.InvariantCulture, $"| {name} (`{r.ProfileId:D}`) | {(r.Succeeded ? "OK" : "FAIL")} | {r.ExitCode} | {r.DurationMs} | {err} |");
+        }
+
+        return sb.ToString();
     }
 
     /// <summary>
@@ -1595,6 +2501,18 @@ public static class CliApplication
         flag.Equals("--group", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--proxy", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--notes", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--name", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--desc", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--from-profile", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--lookup-url", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--concurrency", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--mode", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--cols", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--jitter-min", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--jitter-max", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--profiles", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--report-out", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--markdown-out", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--in", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--out", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--url", StringComparison.OrdinalIgnoreCase) ||
@@ -1666,6 +2584,78 @@ public static class CliApplication
         token.Equals("-h", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// 在取消或异常退出路径中终止残留的 Node.js 自动化子进程树、限时等待退出并观察挂起的标准流读取任务，
+    /// 避免携带 <c>ISLES_API_TOKEN</c> 与本地 CDP 端点环境变量的孤儿运行器继续存活。
+    /// </summary>
+    /// <param name="proc">已启动的 Node.js 运行器进程对象（可为空）。</param>
+    /// <param name="outTask">标准输出异步读取任务（可为空）。</param>
+    /// <param name="errTask">标准错误异步读取任务（可为空）。</param>
+    /// <returns>清理完成任务。</returns>
+    private static async Task TerminateRunnerProcessAsync(
+        Process? proc,
+        Task<string>? outTask,
+        Task<string>? errTask)
+    {
+        if (proc is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var hasExited = false;
+            try
+            {
+                hasExited = proc.HasExited;
+            }
+            catch (InvalidOperationException)
+            {
+                hasExited = true;
+            }
+
+            if (!hasExited)
+            {
+                try
+                {
+                    proc.Kill(entireProcessTree: true);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                }
+
+                try
+                {
+                    using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    await proc.WaitForExitAsync(waitCts.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or InvalidOperationException)
+                {
+                }
+            }
+        }
+        finally
+        {
+            proc.Dispose();
+        }
+
+        foreach (var streamTask in new[] { outTask, errTask })
+        {
+            if (streamTask is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                await streamTask.WaitAsync(TimeSpan.FromMilliseconds(500)).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    /// <summary>
     /// 向标准错误写出错误提示并返回非零退出码。
     /// </summary>
     /// <param name="stderr">标准错误流。</param>
@@ -1694,18 +2684,25 @@ public static class CliApplication
             Commands:
               diagnose               Inspect kernel, SQLite workspace, and automation API daemon health
               serve [--port <p>]     Run headless local loopback Automation HTTP API daemon (127.0.0.1 + Bearer)
-              mcp                    Run native MCP Server over stdio (JSON-RPC 2.0)
+              mcp                    Run native MCP Server over stdio (JSON-RPC 2.0, 20 tools)
 
               profiles list          List browser profiles and running CDP endpoints
               profiles create <name> [--group <g>] [--proxy <guid>] [--notes <n>]
+              profiles clone <id|name> [--name <newName>] [--no-proxy]
               profiles delete <id|name>
 
               proxies list           List configured upstream proxies (redacted)
               proxies import --in <file>
+              proxies check [<id|all>] [--lookup-url <url>] [--concurrency <n>]
+
+              templates list         List reusable profile & fingerprint templates
+              templates create <name> [--desc <d>] [--group <g>] [--from-profile <id|name>]
+              templates delete <id|name>
 
               launch <id|name> [--url <http(s)://...>] [--cdp|--no-cdp] [--cdp-port <p>] [--headless] [--wait]
               stop <id|name> | --all
-              sessions               List running sessions and CDP endpoints
+              sessions [arrange [--mode grid|horizontal|vertical|cascade] [--cols <n>]]
+              sync status | start <master> <follower1> [...] [--jitter-min <ms>] [--jitter-max <ms>] | stop
 
               targets <id|name>
               navigate <id|name> <url> [--target <id>]
@@ -1717,5 +2714,6 @@ public static class CliApplication
               cookies import <id|name> --in <cookies.json|cookies.txt>
 
               run <script.mjs> --profile <id|name> [--artifacts <dir>] [--url <url>] [--headless] [--keep-open]
+              batch run <script.mjs> (--profiles <a,b> | --group <g> | --all) [--concurrency 3] [--headless] [--report-out <json>] [--markdown-out <md>]
             """);
 }

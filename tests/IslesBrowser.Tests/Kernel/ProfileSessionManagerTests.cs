@@ -1237,6 +1237,13 @@ public sealed class ProfileSessionManagerTests : IDisposable
             IReadOnlyCollection<Guid> expectedBoundProfileIds,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(new ProxyDeleteCheckResult(ProxyDeleteStatus.NotFound, []));
+
+        /// <inheritdoc />
+        public Task<bool> UpdateHealthAsync(
+            Guid id,
+            ProxyHealthSnapshot snapshot,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(false);
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using AwA.Arc;
 using AwAUI.UI;
+using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Proxies;
 using ArcButton = AwA.Arc.Button;
 using ArcDialog = AwA.Arc.Dialog;
@@ -23,14 +24,26 @@ internal static class CreateProfileDialogView
     public const string DirectProxyOptionValue = "__direct__";
 
     /// <summary>
+    /// 模板下拉框中表示“不使用模板（确定性自动指纹）”的保留值。
+    /// </summary>
+    public const string NoTemplateOptionValue = "__none__";
+
+    /// <summary>
+    /// 模板下拉框中表示“自动按市场权重抽选真实桌面硬件档案”的保留值。
+    /// </summary>
+    public const string RandomHardwareOptionValue = "__random_hw__";
+
+    /// <summary>
     /// 生成创建浏览器环境模态对话框节点。
     /// </summary>
     /// <param name="locale">当前生效语言代码。</param>
     /// <param name="open">是否打开弹窗。</param>
     /// <param name="proxies">可供绑定的上游代理列表。</param>
+    /// <param name="templates">可选环境与指纹预设模板列表。</param>
     /// <param name="name">环境名称输入值。</param>
     /// <param name="group">分组输入值。</param>
     /// <param name="selectedProxyId">选中的代理标识或直连占位符。</param>
+    /// <param name="selectedTemplateId">当前选中的模板值。</param>
     /// <param name="notes">备注输入值。</param>
     /// <param name="error">表单校验或提交错误文本。</param>
     /// <param name="busy">是否正在提交创建。</param>
@@ -38,6 +51,7 @@ internal static class CreateProfileDialogView
     /// <param name="onNameChanged">名称变更回调。</param>
     /// <param name="onGroupChanged">分组变更回调。</param>
     /// <param name="onProxyChanged">代理选择变更回调。</param>
+    /// <param name="onTemplateChanged">模板选择变更回调。</param>
     /// <param name="onQuickAddProxy">从当前弹窗快捷新增上游代理的回调。</param>
     /// <param name="onNotesChanged">备注变更回调。</param>
     /// <param name="onSubmit">提交创建回调。</param>
@@ -46,9 +60,11 @@ internal static class CreateProfileDialogView
         string locale,
         bool open,
         IReadOnlyList<ProxyServer> proxies,
+        IReadOnlyList<ProfileTemplate> templates,
         string name,
         string group,
         string selectedProxyId,
+        string selectedTemplateId,
         string notes,
         string? error,
         bool busy,
@@ -56,10 +72,36 @@ internal static class CreateProfileDialogView
         Action<string> onNameChanged,
         Action<string> onGroupChanged,
         Action<string> onProxyChanged,
+        Action<string> onTemplateChanged,
         Action onQuickAddProxy,
         Action<string> onNotesChanged,
         Action onSubmit)
     {
+        var templateOptions = new List<ArcSelectOption>
+        {
+            new(
+                NoTemplateOptionValue,
+                ShellLocalization.T(locale, "dialog.profile.templateNone"),
+                ShellLocalization.T(locale, "dialog.profile.templateNoneDesc"),
+                null,
+                true),
+            new(
+                RandomHardwareOptionValue,
+                ShellLocalization.T(locale, "dialog.profile.templateRandomHw"),
+                ShellLocalization.T(locale, "dialog.profile.templateRandomHwDesc"),
+                null,
+                true),
+        };
+        foreach (var tpl in templates)
+        {
+            templateOptions.Add(new ArcSelectOption(
+                tpl.Id.ToString("D"),
+                tpl.Name,
+                tpl.Description ?? tpl.DefaultGroupName,
+                null,
+                true));
+        }
+
         var proxyOptions = new List<ArcSelectOption>
         {
             new(
@@ -176,6 +218,22 @@ internal static class CreateProfileDialogView
                     Placeholder = ShellLocalization.T(locale, "dialog.profile.proxyPlaceholder"),
                 },
                 new Text(proxyHintText) { Class = "isles-field-hint" },
+            ],
+        });
+
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-field",
+            Children =
+            [
+                new Text(ShellLocalization.T(locale, "dialog.profile.templateLabel")) { Class = "isles-field-label" },
+                new ArcSelect
+                {
+                    Size = ControlSize.Medium,
+                    Options = templateOptions,
+                    Value = selectedTemplateId,
+                    ValueChanged = onTemplateChanged,
+                },
             ],
         });
 

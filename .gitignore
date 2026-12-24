@@ -26,3 +26,7 @@ secrets/
 # OS files
 Thumbs.db
 .DS_Store
+
+# Python SDK bytecode
+__pycache__/
+*.pyc

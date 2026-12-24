@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
@@ -34,6 +35,10 @@ public sealed class WorkspaceController
     private readonly ProfileOperationGate _operationGate;
     private readonly IProfileLeaseManager _leaseManager;
     private readonly IAutomationApiHost? _automationApiHost;
+    private readonly IProfileTemplateRepository? _templates;
+    private readonly IProxyHealthChecker? _proxyHealthChecker;
+    private readonly IWindowLayoutService? _windowLayoutService;
+    private readonly IWindowSynchronizer? _windowSynchronizer;
     private readonly ILogger<WorkspaceController> _logger;
 
     /// <summary>
@@ -78,6 +83,18 @@ public sealed class WorkspaceController
     /// <param name="leaseManager">
     /// 可选跨进程浏览器环境独占租约管理器。
     /// </param>
+    /// <param name="templates">
+    /// 可选环境与指纹预设模板仓储。
+    /// </param>
+    /// <param name="proxyHealthChecker">
+    /// 可选代理连通性与出口测速检查器。
+    /// </param>
+    /// <param name="windowLayoutService">
+    /// 可选一键窗口平铺与网格排布服务。
+    /// </param>
+    /// <param name="windowSynchronizer">
+    /// 可选受控 CDP 多窗口同步器。
+    /// </param>
     public WorkspaceController(
         IProfileRepository profiles,
         IProxyRepository proxies,
@@ -91,7 +108,11 @@ public sealed class WorkspaceController
         ILogger<WorkspaceController>? logger = null,
         ProfileOperationGate? operationGate = null,
         IAutomationApiHost? automationApiHost = null,
-        IProfileLeaseManager? leaseManager = null)
+        IProfileLeaseManager? leaseManager = null,
+        IProfileTemplateRepository? templates = null,
+        IProxyHealthChecker? proxyHealthChecker = null,
+        IWindowLayoutService? windowLayoutService = null,
+        IWindowSynchronizer? windowSynchronizer = null)
     {
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _proxies = proxies ?? throw new ArgumentNullException(nameof(proxies));
@@ -105,6 +126,10 @@ public sealed class WorkspaceController
         _operationGate = operationGate ?? new ProfileOperationGate();
         _automationApiHost = automationApiHost;
         _leaseManager = leaseManager ?? new FileProfileLeaseManager(_paths);
+        _templates = templates;
+        _proxyHealthChecker = proxyHealthChecker;
+        _windowLayoutService = windowLayoutService;
+        _windowSynchronizer = windowSynchronizer;
         _logger = logger ?? NullLogger<WorkspaceController>.Instance;
     }
 
@@ -281,43 +306,37 @@ public sealed class WorkspaceController
         ArgumentNullException.ThrowIfNull(draft);
         var clean = draft.NormalizeAndValidate();
 
-        var gate = _operationGate.GetLock(profileId);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using var opGuard = await _operationGate.AcquireAsync(profileId, cancellationToken).ConfigureAwait(false);
+        var existing = await _profiles.GetByIdAsync(profileId, cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Profile '{profileId}' was not found.");
+
+        if (expectedUpdatedAt.HasValue && existing.UpdatedAt != expectedUpdatedAt.Value)
         {
-            var existing = await _profiles.GetByIdAsync(profileId, cancellationToken).ConfigureAwait(false)
-                ?? throw new KeyNotFoundException($"Profile '{profileId}' was not found.");
-
-            if (expectedUpdatedAt.HasValue && existing.UpdatedAt != expectedUpdatedAt.Value)
-            {
-                throw new ProfileConcurrencyException(profileId, expectedUpdatedAt.Value, existing.UpdatedAt);
-            }
-
-            var candidateProfile = existing with
-            {
-                Name = clean.Name,
-                GroupName = clean.GroupName,
-                ProxyId = clean.ProxyId,
-                Notes = clean.Notes,
-                FingerprintOverrides = clean.FingerprintOverrides,
-            };
-
-            var persona = FingerprintPersonaGenerator.Generate(candidateProfile, kernelVersion ?? "159.0.8154.59");
-            var kernelJson = FingerprintPersonaGenerator.ToKernelJson(persona);
-            if (!FingerprintPersonaGenerator.ValidateKernelJson(kernelJson, out var validationError))
-            {
-                throw new ArgumentException(validationError ?? "Custom fingerprint failed kernel validation.", nameof(draft));
-            }
-
-            var saved = await _profiles.UpdateAsync(profileId, clean, expectedUpdatedAt, cancellationToken).ConfigureAwait(false);
-            var list = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
-            DesktopLog.ProfileUpdated(_logger, saved.Id, saved.FingerprintOverrides is { IsEmpty: false });
-            return (saved, list);
+            throw new ProfileConcurrencyException(profileId, expectedUpdatedAt.Value, existing.UpdatedAt);
         }
-        finally
+
+        var candidateProfile = existing with
         {
-            gate.Release();
+            Name = clean.Name,
+            GroupName = clean.GroupName,
+            ProxyId = clean.ProxyId,
+            Notes = clean.Notes,
+            FingerprintOverrides = clean.FingerprintOverrides,
+            StartupUrls = clean.StartupUrls,
+            Bookmarks = clean.Bookmarks,
+        };
+
+        var persona = FingerprintPersonaGenerator.Generate(candidateProfile, kernelVersion ?? "159.0.8154.59");
+        var kernelJson = FingerprintPersonaGenerator.ToKernelJson(persona);
+        if (!FingerprintPersonaGenerator.ValidateKernelJson(kernelJson, out var validationError))
+        {
+            throw new ArgumentException(validationError ?? "Custom fingerprint failed kernel validation.", nameof(draft));
         }
+
+        var saved = await _profiles.UpdateAsync(profileId, clean, expectedUpdatedAt, cancellationToken).ConfigureAwait(false);
+        var list = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        DesktopLog.ProfileUpdated(_logger, saved.Id, saved.FingerprintOverrides is { IsEmpty: false });
+        return (saved, list);
     }
 
     /// <summary>
@@ -378,55 +397,48 @@ public sealed class WorkspaceController
     /// </returns>
     public async Task<ProfileDeleteResult> DeleteProfileAsync(Guid profileId, CancellationToken cancellationToken = default)
     {
-        var gate = _operationGate.GetLock(profileId);
-        if (!gate.Wait(0, CancellationToken.None))
+        using var opGuard = _operationGate.TryAcquire(profileId);
+        if (opGuard is null)
         {
             return new ProfileDeleteResult(ProfileDeleteStatus.Launching);
         }
 
+        if (_launcher.IsRunning(profileId))
+        {
+            return new ProfileDeleteResult(ProfileDeleteStatus.Running);
+        }
+
+        if (_launcher.IsLaunching(profileId))
+        {
+            return new ProfileDeleteResult(ProfileDeleteStatus.Launching);
+        }
+
+        using var lease = _leaseManager.TryAcquire(profileId);
+        if (lease is null)
+        {
+            return new ProfileDeleteResult(ProfileDeleteStatus.Running);
+        }
+
+        var deleted = await _profiles.DeleteAsync(profileId, cancellationToken).ConfigureAwait(false);
+        if (!deleted)
+        {
+            return new ProfileDeleteResult(ProfileDeleteStatus.NotFound);
+        }
+
+        string? diskCleanupError = null;
         try
         {
-            if (_launcher.IsRunning(profileId))
-            {
-                return new ProfileDeleteResult(ProfileDeleteStatus.Running);
-            }
-
-            if (_launcher.IsLaunching(profileId))
-            {
-                return new ProfileDeleteResult(ProfileDeleteStatus.Launching);
-            }
-
-            using var lease = _leaseManager.TryAcquire(profileId);
-            if (lease is null)
-            {
-                return new ProfileDeleteResult(ProfileDeleteStatus.Running);
-            }
-
-            var deleted = await _profiles.DeleteAsync(profileId, cancellationToken).ConfigureAwait(false);
-            if (!deleted)
-            {
-                return new ProfileDeleteResult(ProfileDeleteStatus.NotFound);
-            }
-
-            string? diskCleanupError = null;
-            try
-            {
-                _profileDataStore.DeleteProfileData(profileId);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                diskCleanupError = ex.Message;
-                DesktopLog.ProfileDiskCleanupFailed(_logger, ex, profileId);
-            }
-
-            var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
-            DesktopLog.ProfileDeleted(_logger, profileId);
-            return new ProfileDeleteResult(ProfileDeleteStatus.Deleted, updated, diskCleanupError);
+            _profileDataStore.DeleteProfileData(profileId);
         }
-        finally
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            gate.Release();
+            diskCleanupError = ex.Message;
+            DesktopLog.ProfileDiskCleanupFailed(_logger, ex, profileId);
         }
+
+        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        DesktopLog.ProfileDeleted(_logger, profileId);
+        return new ProfileDeleteResult(ProfileDeleteStatus.Deleted, updated, diskCleanupError);
     }
 
     /// <summary>
@@ -440,8 +452,8 @@ public sealed class WorkspaceController
     /// </returns>
     public string? RetryProfileDiskCleanup(Guid profileId)
     {
-        var gate = _operationGate.GetLock(profileId);
-        if (!gate.Wait(0, CancellationToken.None))
+        using var opGuard = _operationGate.TryAcquire(profileId);
+        if (opGuard is null)
         {
             return "Profile operation is currently in progress.";
         }
@@ -466,10 +478,6 @@ public sealed class WorkspaceController
         {
             DesktopLog.ProfileDiskCleanupFailed(_logger, ex, profileId);
             return ex.Message;
-        }
-        finally
-        {
-            gate.Release();
         }
     }
 
@@ -906,32 +914,24 @@ public sealed class WorkspaceController
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        var gate = _operationGate.GetLock(profile.Id);
-        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        using var opGuard = await _operationGate.AcquireAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+        var latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+        if (latest is null)
         {
-            var latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
-            if (latest is null)
-            {
-                return new ProfileLaunchResult(false, null, "Profile no longer exists.");
-            }
-
-            var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
-            latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
-            if (latest is null)
-            {
-                return new ProfileLaunchResult(false, null, "Profile no longer exists.");
-            }
-
-            var options = new ProfileLaunchOptions(
-                InitialUrl: initialUrl,
-                EnableRemoteDebugging: settings.EnableRemoteDebugging);
-            return await _launcher.LaunchAsync(latest, kernel, settings, options, cancellationToken).ConfigureAwait(false);
+            return new ProfileLaunchResult(false, null, "Profile no longer exists.");
         }
-        finally
+
+        var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+        latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+        if (latest is null)
         {
-            gate.Release();
+            return new ProfileLaunchResult(false, null, "Profile no longer exists.");
         }
+
+        var options = new ProfileLaunchOptions(
+            InitialUrl: initialUrl,
+            EnableRemoteDebugging: settings.EnableRemoteDebugging);
+        return await _launcher.LaunchAsync(latest, kernel, settings, options, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -965,6 +965,372 @@ public sealed class WorkspaceController
         _launcher.StopWithOutcomeAsync(profileId, expectedSessionId: null, cancellationToken);
 
     /// <summary>
+    /// 克隆指定浏览器环境（生成全新 <see cref="Guid"/>，若原环境设置了显式微扰种子则自动重摇，避免克隆体产生相同指纹噪声）。
+    /// </summary>
+    /// <param name="profileId">源环境唯一标识。</param>
+    /// <param name="newName">可选新环境显示名称（留空自动追加 <c>(Copy)</c> 后缀）。</param>
+    /// <param name="includeProxy">是否沿用源环境代理。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>新建克隆环境记录与刷新后的环境列表。</returns>
+    public async Task<(BrowserProfile Cloned, IReadOnlyList<BrowserProfile> Profiles)> CloneProfileAsync(
+        Guid profileId,
+        string? newName = null,
+        bool includeProxy = true,
+        CancellationToken cancellationToken = default)
+    {
+        using var opGuard = await _operationGate.AcquireAsync(profileId, cancellationToken).ConfigureAwait(false);
+        var source = await _profiles.GetByIdAsync(profileId, cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Profile '{profileId}' was not found.");
+
+        var cloneOverrides = source.FingerprintOverrides;
+        if (cloneOverrides is not null &&
+            (cloneOverrides.CanvasSeed.HasValue || cloneOverrides.ClientRectsSeed.HasValue || cloneOverrides.AudioSeed.HasValue))
+        {
+            Span<byte> bytes = stackalloc byte[12];
+            RandomNumberGenerator.Fill(bytes);
+            cloneOverrides = cloneOverrides with
+            {
+                CanvasSeed = cloneOverrides.CanvasSeed.HasValue ? BitConverter.ToInt32(bytes[..4]) : null,
+                ClientRectsSeed = cloneOverrides.ClientRectsSeed.HasValue ? BitConverter.ToInt32(bytes[4..8]) : null,
+                AudioSeed = cloneOverrides.AudioSeed.HasValue ? BitConverter.ToInt32(bytes[8..12]) : null,
+            };
+        }
+
+        var cloneName = string.IsNullOrWhiteSpace(newName) ? $"{source.Name} (Copy)" : newName.Trim();
+        var draft = new ProfileDraft(
+            cloneName,
+            source.GroupName,
+            includeProxy ? source.ProxyId : null,
+            source.Notes,
+            cloneOverrides,
+            source.StartupUrls,
+            source.Bookmarks);
+        var cloned = await _profiles.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
+        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        DesktopLog.ProfileCloned(_logger, source.Id, cloned.Id);
+        return (cloned, updated);
+    }
+
+    /// <summary>
+    /// 列出全部已保存的环境与指纹预设模板。
+    /// </summary>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>模板只读列表。</returns>
+    public Task<IReadOnlyList<ProfileTemplate>> ListTemplatesAsync(CancellationToken cancellationToken = default) =>
+        _templates is null
+            ? Task.FromResult<IReadOnlyList<ProfileTemplate>>([])
+            : _templates.ListAsync(cancellationToken);
+
+    /// <summary>
+    /// 创建环境与指纹预设模板并返回刷新后的模板列表。
+    /// </summary>
+    /// <param name="draft">模板草稿。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>新建模板及最新模板列表。</returns>
+    public async Task<(ProfileTemplate Created, IReadOnlyList<ProfileTemplate> Templates)> CreateTemplateAsync(
+        ProfileTemplateDraft draft,
+        CancellationToken cancellationToken = default)
+    {
+        if (_templates is null)
+        {
+            throw new InvalidOperationException("Profile template repository is not configured.");
+        }
+
+        var created = await _templates.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
+        var updated = await _templates.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (created, updated);
+    }
+
+    /// <summary>
+    /// 删除指定环境预设模板并返回刷新后的模板列表。
+    /// </summary>
+    /// <param name="templateId">模板标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>最新模板列表。</returns>
+    public async Task<IReadOnlyList<ProfileTemplate>> DeleteTemplateAsync(
+        Guid templateId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_templates is null)
+        {
+            return [];
+        }
+
+        await _templates.DeleteAsync(templateId, cancellationToken).ConfigureAwait(false);
+        return await _templates.ListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 批量原子换绑多个环境的上游代理并返回刷新后的环境列表。
+    /// </summary>
+    /// <param name="profileIds">待更新的环境标识集合。</param>
+    /// <param name="proxyId">目标代理标识（<see langword="null"/> 表示切回直连）。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>实际更新行数及刷新后的环境列表。</returns>
+    public async Task<(int UpdatedCount, IReadOnlyList<BrowserProfile> Profiles)> BulkUpdateProxyAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        Guid? proxyId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        using var opGuard = await _operationGate.AcquireManyAsync(profileIds, cancellationToken).ConfigureAwait(false);
+        var count = await _profiles.BulkUpdateProxyAsync(profileIds, proxyId, cancellationToken).ConfigureAwait(false);
+        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (count, updated);
+    }
+
+    /// <summary>
+    /// 批量原子修改多个环境的分组名并返回刷新后的环境列表。
+    /// </summary>
+    /// <param name="profileIds">待更新的环境标识集合。</param>
+    /// <param name="groupName">目标分组名（留空表示清除分组）。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>实际更新行数及刷新后的环境列表。</returns>
+    public async Task<(int UpdatedCount, IReadOnlyList<BrowserProfile> Profiles)> BulkUpdateGroupAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        string? groupName,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        using var opGuard = await _operationGate.AcquireManyAsync(profileIds, cancellationToken).ConfigureAwait(false);
+        var count = await _profiles.BulkUpdateGroupAsync(profileIds, groupName, cancellationToken).ConfigureAwait(false);
+        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (count, updated);
+    }
+
+    /// <summary>
+    /// 按错峰间隔顺序批量启动选中的未运行浏览器环境。
+    /// </summary>
+    /// <param name="profiles">待启动的环境列表。</param>
+    /// <param name="kernel">已定位内核信息。</param>
+    /// <param name="staggerDelayMs">相邻两个环境启动之间的错峰间隔毫秒数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>成功、失败与因已在运行跳过数量。</returns>
+    public async Task<(int Succeeded, int Failed, int Skipped)> BulkLaunchProfilesAsync(
+        IReadOnlyList<BrowserProfile> profiles,
+        KernelInfo kernel,
+        int staggerDelayMs = 400,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profiles);
+        ArgumentNullException.ThrowIfNull(kernel);
+
+        var succeeded = 0;
+        var failed = 0;
+        var skipped = 0;
+        var delay = Math.Clamp(staggerDelayMs, 0, 5000);
+        var firstAttempted = false;
+
+        foreach (var profile in profiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_launcher.IsRunning(profile.Id) || _launcher.IsLaunching(profile.Id))
+            {
+                skipped++;
+                continue;
+            }
+
+            if (firstAttempted && delay > 0)
+            {
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            }
+
+            firstAttempted = true;
+            var res = await LaunchProfileAsync(profile, kernel, initialUrl: null, cancellationToken).ConfigureAwait(false);
+            if (res.Succeeded)
+            {
+                succeeded++;
+            }
+            else
+            {
+                failed++;
+            }
+        }
+
+        return (succeeded, failed, skipped);
+    }
+
+    /// <summary>
+    /// 批量停止选中的运行中浏览器环境。
+    /// </summary>
+    /// <param name="profileIds">环境标识集合。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>已停止数量与失败数量。</returns>
+    public async Task<(int Stopped, int Failed)> BulkStopProfilesAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        var stopped = 0;
+        var failed = 0;
+        foreach (var id in profileIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var outcome = await _launcher.StopWithOutcomeAsync(id, expectedSessionId: null, cancellationToken).ConfigureAwait(false);
+            if (outcome == ProfileStopOutcome.Stopped)
+            {
+                stopped++;
+            }
+            else if (outcome == ProfileStopOutcome.Failed)
+            {
+                failed++;
+            }
+        }
+
+        return (stopped, failed);
+    }
+
+    /// <summary>
+    /// 批量安全删除选中的已停止环境（自动跳过运行中或启动中环境并同步清理隔离磁盘目录）。
+    /// </summary>
+    /// <param name="profileIds">环境标识集合。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>删除数、跳过数、失败数及刷新后的环境列表。</returns>
+    public async Task<(int Deleted, int SkippedRunning, int Failed, IReadOnlyList<BrowserProfile> Profiles)> BulkDeleteProfilesAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        var deleted = 0;
+        var skipped = 0;
+        var failed = 0;
+
+        foreach (var id in profileIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var res = await DeleteProfileAsync(id, cancellationToken).ConfigureAwait(false);
+            switch (res.Status)
+            {
+                case ProfileDeleteStatus.Deleted:
+                    deleted++;
+                    break;
+                case ProfileDeleteStatus.Running:
+                case ProfileDeleteStatus.Launching:
+                    skipped++;
+                    break;
+                default:
+                    failed++;
+                    break;
+            }
+        }
+
+        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (deleted, skipped, failed, updated);
+    }
+
+    /// <summary>
+    /// 对单条上游代理执行连通性与出口延迟检测并刷新代理池列表。
+    /// </summary>
+    /// <param name="proxyId">代理唯一标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>健康检查结果与刷新后的代理列表。</returns>
+    public async Task<(ProxyHealthCheckResult Result, IReadOnlyList<ProxyServer> Proxies)> CheckProxyHealthAsync(
+        Guid proxyId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_proxyHealthChecker is null)
+        {
+            throw new InvalidOperationException("Proxy health checker is not configured.");
+        }
+
+        var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var result = await _proxyHealthChecker.CheckAsync(proxyId, settings.IpLookupUrl, cancellationToken).ConfigureAwait(false);
+        var updated = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (result, updated);
+    }
+
+    /// <summary>
+    /// 并发批量检测全部上游代理的连通性与出口延迟，并刷新代理池列表。
+    /// </summary>
+    /// <param name="maxConcurrency">最大并发度。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>全部检测结果与刷新后的代理列表。</returns>
+    public async Task<(IReadOnlyList<ProxyHealthCheckResult> Results, IReadOnlyList<ProxyServer> Proxies)> CheckAllProxiesHealthAsync(
+        int maxConcurrency = 4,
+        CancellationToken cancellationToken = default)
+    {
+        if (_proxyHealthChecker is null)
+        {
+            throw new InvalidOperationException("Proxy health checker is not configured.");
+        }
+
+        var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var current = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        var results = await _proxyHealthChecker.CheckManyAsync(
+            current.Select(p => p.Id).ToList(),
+            settings.IpLookupUrl,
+            maxConcurrency,
+            cancellationToken).ConfigureAwait(false);
+        var updated = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (results, updated);
+    }
+
+    /// <summary>
+    /// 按指定布局模式一键排布当前运行中的受管浏览器窗口。
+    /// </summary>
+    /// <param name="mode">排布模式。</param>
+    /// <param name="preferredColumns">可选指定列数。</param>
+    /// <param name="profileIds">可选限定的环境 ID 集合。</param>
+    /// <returns>排布执行结果摘要。</returns>
+    public WindowArrangeResult ArrangeRunningWindows(
+        WindowLayoutMode mode = WindowLayoutMode.Grid,
+        int? preferredColumns = null,
+        IReadOnlyCollection<Guid>? profileIds = null)
+    {
+        if (_windowLayoutService is null)
+        {
+            return new WindowArrangeResult(0, 0, mode, 0, 0);
+        }
+
+        return _windowLayoutService.ArrangeRunningWindows(mode, preferredColumns, profileIds);
+    }
+
+    /// <summary>
+    /// 获取多窗口受控 CDP 同步器的当前运行状态快照。
+    /// </summary>
+    /// <returns>同步状态。</returns>
+    public WindowSyncStatus GetWindowSyncStatus() =>
+        _windowSynchronizer?.GetStatus() ?? new WindowSyncStatus(false, null, [], 0, 20, 120, null);
+
+    /// <summary>
+    /// 启动受控 CDP 多窗口同步器（主控窗口操作自动附带 CSPRNG 拟人抖动同步至从属窗口）。
+    /// </summary>
+    /// <param name="masterProfileId">主控运行中环境标识。</param>
+    /// <param name="followerProfileIds">从属环境标识列表。</param>
+    /// <param name="jitterMinMs">拟人随机延迟下限（毫秒）。</param>
+    /// <param name="jitterMaxMs">拟人随机延迟上限（毫秒）。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>启动后的同步状态。</returns>
+    public Task<WindowSyncStatus> StartWindowSyncAsync(
+        Guid masterProfileId,
+        IReadOnlyList<Guid> followerProfileIds,
+        int jitterMinMs = 20,
+        int jitterMaxMs = 120,
+        CancellationToken cancellationToken = default)
+    {
+        if (_windowSynchronizer is null)
+        {
+            throw new InvalidOperationException("Controlled CDP window synchronizer is not configured.");
+        }
+
+        return _windowSynchronizer.StartAsync(masterProfileId, followerProfileIds, jitterMinMs, jitterMaxMs, cancellationToken);
+    }
+
+    /// <summary>
+    /// 停止受控 CDP 多窗口同步器。
+    /// </summary>
+    /// <returns>停机后的同步状态。</returns>
+    public async Task<WindowSyncStatus> StopWindowSyncAsync()
+    {
+        if (_windowSynchronizer is not null)
+        {
+            await _windowSynchronizer.StopAsync().ConfigureAwait(false);
+        }
+
+        return GetWindowSyncStatus();
+    }
+
+    /// <summary>
     /// 在客户端主窗口关闭时，限时优雅关闭全部受管浏览器窗口及本地代理中继。
     /// </summary>
     /// <returns>
@@ -975,6 +1341,11 @@ public sealed class WorkspaceController
         using var cts = new CancellationTokenSource(ShutdownTimeout);
         try
         {
+            if (_windowSynchronizer is not null)
+            {
+                await _windowSynchronizer.StopAsync().ConfigureAwait(false);
+            }
+
             if (_automationApiHost is not null)
             {
                 await _automationApiHost.StopAsync(cts.Token).ConfigureAwait(false);

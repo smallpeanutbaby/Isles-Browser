@@ -206,4 +206,37 @@ internal static partial class DesktopLog
     /// <param name="exception">关联异常。</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to start or reconfigure local automation HTTP API")]
     public static partial void AutomationApiFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录克隆浏览器环境成功。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="sourceId">源环境标识。</param>
+    /// <param name="clonedId">新建克隆环境标识。</param>
+    [LoggerMessage(Level = LogLevel.Information, Message = "Cloned browser profile {SourceId} -> {ClonedId}")]
+    public static partial void ProfileCloned(ILogger logger, Guid sourceId, Guid clonedId);
+
+    /// <summary>
+    /// 记录代理健康检查失败。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Proxy health check operation failed")]
+    public static partial void ProxyHealthCheckFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录批量环境操作异常。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Bulk profile operation failed")]
+    public static partial void BulkOperationFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录受控 CDP 多窗口同步器操作失败。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Controlled CDP window synchronizer operation failed")]
+    public static partial void WindowSyncFailed(ILogger logger, Exception exception);
 }

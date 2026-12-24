@@ -35,7 +35,8 @@ public sealed class SqliteProxyRepository : IProxyRepository
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, protocol, host, port, username, password_protected IS NOT NULL, notes, created_at, updated_at
+            SELECT id, name, protocol, host, port, username, password_protected IS NOT NULL, notes, created_at, updated_at,
+                   last_check_ok, last_check_latency_ms, last_check_ip, last_check_country, last_check_timezone, last_checked_at, last_check_error
             FROM proxies
             ORDER BY created_at DESC, name ASC;
             """;
@@ -56,7 +57,8 @@ public sealed class SqliteProxyRepository : IProxyRepository
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, protocol, host, port, username, password_protected IS NOT NULL, notes, created_at, updated_at
+            SELECT id, name, protocol, host, port, username, password_protected IS NOT NULL, notes, created_at, updated_at,
+                   last_check_ok, last_check_latency_ms, last_check_ip, last_check_country, last_check_timezone, last_checked_at, last_check_error
             FROM proxies
             WHERE id = $id;
             """;
@@ -170,6 +172,38 @@ public sealed class SqliteProxyRepository : IProxyRepository
             await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
             throw;
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> UpdateHealthAsync(
+        Guid proxyId,
+        ProxyHealthSnapshot snapshot,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE proxies
+            SET last_check_ok = $ok,
+                last_check_latency_ms = $latency_ms,
+                last_check_ip = $ip,
+                last_check_country = $country,
+                last_check_timezone = $timezone,
+                last_checked_at = $checked_at,
+                last_check_error = $error
+            WHERE id = $id
+              AND (last_checked_at IS NULL OR last_checked_at <= $checked_at);
+            """;
+        cmd.Parameters.AddWithValue("$id", proxyId.ToString("D"));
+        cmd.Parameters.AddWithValue("$ok", snapshot.Ok ? 1 : 0);
+        cmd.Parameters.AddWithValue("$latency_ms", (object?)snapshot.LatencyMs ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$ip", (object?)snapshot.EgressIp ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$country", (object?)snapshot.CountryCode ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$timezone", (object?)snapshot.Timezone ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$checked_at", snapshot.CheckedAtUtc.ToString("O", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$error", (object?)snapshot.ErrorMessage ?? DBNull.Value);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
     /// <summary>
@@ -346,6 +380,19 @@ public sealed class SqliteProxyRepository : IProxyRepository
         var notes = reader.IsDBNull(7) ? null : reader.GetString(7);
         var createdAt = DateTimeOffset.Parse(reader.GetString(8), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
         var updatedAt = DateTimeOffset.Parse(reader.GetString(9), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
-        return new ProxyServer(id, name, protocol, host, port, username, hasPassword, notes, createdAt, updatedAt);
+        ProxyHealthSnapshot? lastHealth = null;
+        if (!reader.IsDBNull(10) && !reader.IsDBNull(15))
+        {
+            lastHealth = new ProxyHealthSnapshot(
+                Ok: reader.GetInt64(10) != 0,
+                LatencyMs: reader.IsDBNull(11) ? null : reader.GetInt32(11),
+                EgressIp: reader.IsDBNull(12) ? null : reader.GetString(12),
+                CountryCode: reader.IsDBNull(13) ? null : reader.GetString(13),
+                Timezone: reader.IsDBNull(14) ? null : reader.GetString(14),
+                CheckedAtUtc: DateTimeOffset.Parse(reader.GetString(15), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+                ErrorMessage: reader.IsDBNull(16) ? null : reader.GetString(16));
+        }
+
+        return new ProxyServer(id, name, protocol, host, port, username, hasPassword, notes, createdAt, updatedAt, lastHealth);
     }
 }

@@ -47,7 +47,7 @@ public static class AppServices
             builder.AddProvider(new LocalFileLoggerProvider(paths));
         });
 
-        services.AddSingleton<ISecretProtector, DpapiSecretProtector>();
+        services.AddSingleton(_ => PlatformSecretProtectorFactory.Create(paths));
         services.AddSingleton<IProfileLeaseManager, FileProfileLeaseManager>();
         services.AddSingleton<ProfileKeyStore>();
         services.AddSingleton<IProfileDataStore>(sp => sp.GetRequiredService<ProfileKeyStore>());
@@ -55,14 +55,18 @@ public static class AppServices
         services.AddSingleton<SqliteDatabase>();
         services.AddSingleton<IWorkspaceInitializer>(sp => sp.GetRequiredService<SqliteDatabase>());
         services.AddSingleton<IProfileRepository, SqliteProfileRepository>();
+        services.AddSingleton<IProfileTemplateRepository, SqliteProfileTemplateRepository>();
         services.AddSingleton<IProxyRepository, SqliteProxyRepository>();
         services.AddSingleton<IKernelLocator>(_ => new LocalKernelLocator());
         services.AddSingleton<ICdpEndpointResolver>(_ => new CdpEndpointResolver());
-        services.AddSingleton<IKernelProcessLauncher, Win32KernelProcessLauncher>();
+        services.AddSingleton<IKernelProcessLauncher, PlatformKernelProcessLauncher>();
         services.AddSingleton<IProxyRelayFactory, LocalSocks5RelayFactory>();
         services.AddSingleton<IEgressIpLookupClient, HttpEgressIpLookupClient>();
+        services.AddSingleton<IProxyHealthChecker, ProxyHealthCheckService>();
         services.AddSingleton<ProfileOperationGate>();
         services.AddSingleton<IProfileLauncher, ProfileSessionManager>();
+        services.AddSingleton<IWindowLayoutService, Win32WindowLayoutService>();
+        services.AddSingleton<IWindowSynchronizer, CdpWindowSynchronizer>();
         services.AddSingleton<ICheckupServer, LocalCheckupServer>();
         services.AddSingleton<IWorkspaceTransferService, WorkspaceTransferService>();
         services.AddSingleton<LocalAutomationApiServer>();

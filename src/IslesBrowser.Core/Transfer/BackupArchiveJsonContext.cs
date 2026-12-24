@@ -9,6 +9,7 @@ namespace IslesBrowser.Core.Transfer;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     WriteIndented = true)]
 [JsonSerializable(typeof(WorkspaceExportPackage))]
+[JsonSerializable(typeof(ProfileTemplateTransferRecord))]
 [JsonSerializable(typeof(BackupArchiveEnvelope))]
 internal sealed partial class BackupArchiveJsonContext : JsonSerializerContext
 {

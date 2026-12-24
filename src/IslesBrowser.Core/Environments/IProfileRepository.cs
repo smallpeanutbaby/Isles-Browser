@@ -99,4 +99,28 @@ public interface IProfileRepository
     /// 若存在并成功删除则返回 <see langword="true"/>，否则返回 <see langword="false"/>。
     /// </returns>
     Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在单个写事务内批量更新指定环境集合绑定的上游代理（传 <see langword="null"/> 表示批量切回直连）。
+    /// </summary>
+    /// <param name="profileIds">待更新的环境标识集合。</param>
+    /// <param name="proxyId">目标上游代理标识或 <see langword="null"/>。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>实际更新成功的环境行数。</returns>
+    Task<int> BulkUpdateProxyAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        Guid? proxyId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在单个写事务内批量更新指定环境集合的所属分组名（传 <see langword="null"/> 或空白表示清除分组）。
+    /// </summary>
+    /// <param name="profileIds">待更新的环境标识集合。</param>
+    /// <param name="groupName">目标分组名或 <see langword="null"/>。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>实际更新成功的环境行数。</returns>
+    Task<int> BulkUpdateGroupAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        string? groupName,
+        CancellationToken cancellationToken = default);
 }

@@ -127,6 +127,12 @@ public sealed record FingerprintFormState
     /// <summary>可选自定义 Audio 种子文本（32 位有符号整数）。</summary>
     public string AudioSeed { get; init; } = string.Empty;
 
+    /// <summary>每行一条每次启动自动打开的绝对 <c>http(s)://</c> 启动页 URL 文本。</summary>
+    public string StartupUrlsText { get; init; } = string.Empty;
+
+    /// <summary>每行一条预置书签文本（支持 <c>标题 | https://...</c> 或 <c>分组 | 标题 | https://...</c>）。</summary>
+    public string BookmarksText { get; init; } = string.Empty;
+
     /// <summary>
     /// 从既有 <see cref="BrowserProfile"/> 初始化细粒度指纹编辑表单状态。
     /// </summary>
@@ -189,6 +195,8 @@ public sealed record FingerprintFormState
             CanvasSeed = ov?.CanvasSeed?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
             ClientRectsSeed = ov?.ClientRectsSeed?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
             AudioSeed = ov?.AudioSeed?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            StartupUrlsText = ProfileStartupValidator.FormatStartupUrlsText(profile.StartupUrls),
+            BookmarksText = ProfileStartupValidator.FormatBookmarksText(profile.Bookmarks),
         };
     }
 
@@ -212,7 +220,7 @@ public sealed record FingerprintFormState
     }
 
     /// <summary>
-    /// 保留环境基础元数据（名称、分组、代理、备注），将全部细粒度指纹微调项恢复为自动默认。
+    /// 保留环境基础元数据（名称、分组、代理、备注、启动页与书签），将全部细粒度指纹微调项恢复为自动默认。
     /// </summary>
     /// <returns>指纹覆写已清空的新表单状态。</returns>
     public FingerprintFormState WithResetFingerprint() =>
@@ -222,7 +230,37 @@ public sealed record FingerprintFormState
             GroupName = GroupName,
             ProxySelection = ProxySelection,
             Notes = Notes,
+            StartupUrlsText = StartupUrlsText,
+            BookmarksText = BookmarksText,
         };
+
+    /// <summary>
+    /// 将真实世界硬件设备档案（GPU/CPU/内存/分辨率/DPR/触控点）应用到当前表单，并自动重摇三项噪声种子。
+    /// </summary>
+    /// <param name="archetype">目标真实硬件设备档案。</param>
+    /// <returns>应用后的新表单状态。</returns>
+    public FingerprintFormState WithHardwareArchetype(HardwareDeviceArchetype archetype)
+    {
+        ArgumentNullException.ThrowIfNull(archetype);
+        var ov = HardwareProfileCorpus.ToOverrides(archetype, rerollNoiseSeeds: true);
+        var token = $"{archetype.ScreenWidth.ToString(CultureInfo.InvariantCulture)}x{archetype.ScreenHeight.ToString(CultureInfo.InvariantCulture)}";
+        var isBuiltIn = BuiltInResolutionPresets.Contains(token, StringComparer.Ordinal);
+        return this with
+        {
+            GpuPreset = archetype.GpuPresetId,
+            WebGpuMode = WebGpuMatchValue,
+            CpuCores = archetype.HardwareConcurrency.ToString(CultureInfo.InvariantCulture),
+            DeviceMemory = archetype.DeviceMemory.ToString(CultureInfo.InvariantCulture),
+            MaxTouchPoints = archetype.MaxTouchPoints.ToString(CultureInfo.InvariantCulture),
+            ResolutionPreset = isBuiltIn ? token : CustomResolutionValue,
+            CustomWidth = isBuiltIn ? string.Empty : archetype.ScreenWidth.ToString(CultureInfo.InvariantCulture),
+            CustomHeight = isBuiltIn ? string.Empty : archetype.ScreenHeight.ToString(CultureInfo.InvariantCulture),
+            DevicePixelRatio = archetype.DevicePixelRatio.ToString("G17", CultureInfo.InvariantCulture),
+            CanvasSeed = ov.CanvasSeed?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            ClientRectsSeed = ov.ClientRectsSeed?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            AudioSeed = ov.AudioSeed?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+        };
+    }
 
     /// <summary>
     /// 仅解析并校验细粒度指纹覆写对象（供实时预览与草稿构造复用）。
@@ -290,14 +328,16 @@ public sealed record FingerprintFormState
     }
 
     /// <summary>
-    /// 解析并验证完整环境编辑草稿（含基础元数据与细粒度指纹覆写）。
+    /// 解析并验证完整环境编辑草稿（含基础元数据、细粒度指纹覆写、启动页与预置书签）。
     /// </summary>
     /// <returns>归一化并通过校验的 <see cref="ProfileDraft"/>。</returns>
     public ProfileDraft BuildDraft()
     {
         Guid? proxyId = Guid.TryParse(ProxySelection, out var parsedProxy) ? parsedProxy : null;
         var overrides = BuildOverrides();
-        return new ProfileDraft(Name, GroupName, proxyId, Notes, overrides).NormalizeAndValidate();
+        var startupUrls = ProfileStartupValidator.ParseStartupUrlsText(StartupUrlsText);
+        var bookmarks = ProfileStartupValidator.ParseBookmarksText(BookmarksText);
+        return new ProfileDraft(Name, GroupName, proxyId, Notes, overrides, startupUrls, bookmarks).NormalizeAndValidate();
     }
 
     /// <summary>判断下拉值是否为自动占位符。</summary>
