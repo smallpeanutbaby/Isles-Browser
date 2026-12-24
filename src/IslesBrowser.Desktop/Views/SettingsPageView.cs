@@ -55,6 +55,12 @@ internal static class SettingsPageView
     /// <param name="dataDirectory">
     /// 本机数据目录绝对路径。
     /// </param>
+    /// <param name="savingKernelSettings">
+    /// 是否正在保存内核与出口设置。
+    /// </param>
+    /// <param name="savingAutomationSettings">
+    /// 是否正在保存并应用自动化与本地 CDP 设置。
+    /// </param>
     /// <param name="onLanguageChanged">
     /// 语言偏好变更回调。
     /// </param>
@@ -98,6 +104,8 @@ internal static class SettingsPageView
         string? automationApiBaseUrl,
         string automationDiscoveryPath,
         string dataDirectory,
+        bool savingKernelSettings,
+        bool savingAutomationSettings,
         Action<string> onLanguageChanged,
         Action<bool> onThemeToggled,
         Action<string> onKernelPathChanged,
@@ -150,7 +158,7 @@ internal static class SettingsPageView
                     Children =
                     [
                         BuildAppearanceCard(locale, languagePreference, isDark, languageOptions, onLanguageChanged, onThemeToggled),
-                        BuildKernelCard(locale, kernel, codecText, kernelPathInput, ipLookupInput, onKernelPathChanged, onIpLookupChanged, onSaveSettings),
+                        BuildKernelCard(locale, kernel, codecText, kernelPathInput, ipLookupInput, savingKernelSettings, onKernelPathChanged, onIpLookupChanged, onSaveSettings),
                         BuildAutomationCard(
                             locale,
                             enableRemoteDebugging,
@@ -158,6 +166,7 @@ internal static class SettingsPageView
                             automationApiPortInput,
                             automationApiBaseUrl,
                             automationDiscoveryPath,
+                            savingAutomationSettings,
                             onRemoteDebuggingToggled,
                             onAutomationApiToggled,
                             onAutomationApiPortChanged,
@@ -298,6 +307,7 @@ internal static class SettingsPageView
     /// <param name="codecText">编解码类型本地化文本。</param>
     /// <param name="kernelPathInput">内核路径输入值。</param>
     /// <param name="ipLookupInput">出口 IP 查询接口输入值。</param>
+    /// <param name="saving">是否正在保存内核配置。</param>
     /// <param name="onKernelPathChanged">内核路径变更回调。</param>
     /// <param name="onIpLookupChanged">出口查询地址变更回调。</param>
     /// <param name="onSaveSettings">保存回调。</param>
@@ -308,6 +318,7 @@ internal static class SettingsPageView
         string codecText,
         string kernelPathInput,
         string ipLookupInput,
+        bool saving,
         Action<string> onKernelPathChanged,
         Action<string> onIpLookupChanged,
         Action onSaveSettings)
@@ -392,6 +403,7 @@ internal static class SettingsPageView
                         {
                             Variant = ButtonVariant.Primary,
                             Size = ControlSize.Small,
+                            Disabled = saving,
                             OnClick = _ => onSaveSettings(),
                             Children = [new Text(ShellLocalization.T(locale, "settings.kernel.saveBtn"))],
                         },
@@ -410,6 +422,7 @@ internal static class SettingsPageView
     /// <param name="automationApiPortInput">API 端口输入值。</param>
     /// <param name="automationApiBaseUrl">运行中 API 地址。</param>
     /// <param name="automationDiscoveryPath">本机发现文件路径。</param>
+    /// <param name="saving">是否正在保存并应用自动化设置。</param>
     /// <param name="onRemoteDebuggingToggled">CDP 开关回调。</param>
     /// <param name="onAutomationApiToggled">API 开关回调。</param>
     /// <param name="onAutomationApiPortChanged">端口输入回调。</param>
@@ -422,6 +435,7 @@ internal static class SettingsPageView
         string automationApiPortInput,
         string? automationApiBaseUrl,
         string automationDiscoveryPath,
+        bool saving,
         Action<bool> onRemoteDebuggingToggled,
         Action<bool> onAutomationApiToggled,
         Action<string> onAutomationApiPortChanged,
@@ -565,6 +579,7 @@ internal static class SettingsPageView
                         {
                             Variant = ButtonVariant.Primary,
                             Size = ControlSize.Small,
+                            Disabled = saving,
                             OnClick = _ => onSaveAutomationSettings(),
                             Children = [new Text(ShellLocalization.T(locale, "settings.automation.saveBtn"))],
                         },

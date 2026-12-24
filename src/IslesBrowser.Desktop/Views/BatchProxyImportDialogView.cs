@@ -38,7 +38,9 @@ internal static class BatchProxyImportDialogView
         Action<string> onRawTextChanged,
         Action onSubmit)
     {
-        var parsed = BatchProxyParser.ParseLines(rawText);
+        var parsed = open && !string.IsNullOrEmpty(rawText)
+            ? BatchProxyParser.ParseLines(rawText)
+            : new BatchProxyParseResult([], [], 0);
 
         var bodyChildren = new List<Node>();
         if (!string.IsNullOrWhiteSpace(error))

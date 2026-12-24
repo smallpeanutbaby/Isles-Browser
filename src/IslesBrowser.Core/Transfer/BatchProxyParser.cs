@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using IslesBrowser.Core.Proxies;
 
 namespace IslesBrowser.Core.Transfer;
@@ -111,7 +113,8 @@ public static class BatchProxyParser
     }
 
     /// <summary>
-    /// 对错误提示中的原始代理行执行安全保守的凭据脱敏：任何可能含认证凭据或结构歧义（如 IPv6、多段冒号、残缺 URI）的错行均自动隐藏敏感段，绝不回显明文密码。
+    /// 对错误提示中的原始代理行执行严格 Fail-Closed 的凭据脱敏：仅在能无歧义识别合法协议头与主机端口结构时保留非敏感骨架，
+    /// 其余任意可能包含凭据片段（如密码中含 <c>://</c>、<c>@</c>、多段冒号或异常 IPv6）的错行一律整行替换为占位文本。
     /// </summary>
     /// <param name="line">
     /// 原始单行文本。
@@ -121,71 +124,102 @@ public static class BatchProxyParser
     /// </returns>
     private static string RedactLine(string line)
     {
-        var lastAtIdx = line.LastIndexOf('@');
-        if (lastAtIdx >= 0)
-        {
-            var schemeIdx = line.IndexOf("://", StringComparison.Ordinal);
-            var prefix = schemeIdx >= 0 && schemeIdx < lastAtIdx ? line[..(schemeIdx + 3)] : string.Empty;
-            var hostPart = line[(lastAtIdx + 1)..];
-            return IsSafeHostTailPreview(hostPart)
-                ? $"{prefix}***@{hostPart}"
-                : $"{prefix}***@[redacted]";
-        }
-
-        var colonCount = 0;
-        for (var i = 0; i < line.Length; i++)
-        {
-            if (line[i] == ':')
-            {
-                colonCount++;
-            }
-        }
-
+        var schemePrefix = string.Empty;
+        var body = line;
         var schemePos = line.IndexOf("://", StringComparison.Ordinal);
         if (schemePos >= 0)
         {
-            // 若协议后包含方括号、路径、多个冒号，或单个冒号后不是纯数字端口（例如漏写 @ 的 socks5://user:pass），保守隐藏整行内容。
-            var afterScheme = line[(schemePos + 3)..];
-            if (afterScheme.Contains('[', StringComparison.Ordinal) ||
-                afterScheme.Contains(']', StringComparison.Ordinal) ||
-                afterScheme.Contains('/', StringComparison.Ordinal))
+            var scheme = line[..schemePos];
+            var rest = line[(schemePos + 3)..];
+
+            // 仅接受位于行首且严格满足 RFC 3986 语法的简短协议名，并禁止剩余部分再次出现 "://"（防止密码含 "://" 时泄露前缀）。
+            if (!IsSafeSchemeToken(scheme) || rest.Contains("://", StringComparison.Ordinal))
             {
                 return RedactedPlaceholder;
             }
 
-            var colonsAfterScheme = CountChar(afterScheme, ':');
-            if (colonsAfterScheme >= 2)
-            {
-                return RedactedPlaceholder;
-            }
-
-            if (colonsAfterScheme == 1)
-            {
-                var colonIdx = afterScheme.IndexOf(':', StringComparison.Ordinal);
-                var afterColon = afterScheme[(colonIdx + 1)..];
-                if (afterColon.Length == 0 || !ushort.TryParse(afterColon, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _))
-                {
-                    return RedactedPlaceholder;
-                }
-            }
+            schemePrefix = line[..(schemePos + 3)];
+            body = rest;
         }
-        else if (colonCount >= 2 || line.Contains('[', StringComparison.Ordinal) || line.Contains(']', StringComparison.Ordinal))
+
+        var lastAtIdx = body.LastIndexOf('@');
+        if (lastAtIdx >= 0)
         {
-            // 可能是 host:port:user:pass、密码含冒号、或含方括号的异常 IPv6 凭据行，一律隐藏原始内容以防泄密。
+            var credsPart = body[..lastAtIdx];
+            var hostPart = body[(lastAtIdx + 1)..];
+
+            // 若 @ 之前已包含多个冒号、另一个 @、方括号或 URI 分隔符，或尾部不是干净的 host:port，整行脱敏防止泄露半截密码。
+            if (CountChar(credsPart, ':') >= 2 ||
+                credsPart.Contains('@', StringComparison.Ordinal) ||
+                credsPart.Contains('[', StringComparison.Ordinal) ||
+                credsPart.Contains(']', StringComparison.Ordinal) ||
+                credsPart.Contains('/', StringComparison.Ordinal) ||
+                credsPart.Contains('?', StringComparison.Ordinal) ||
+                credsPart.Contains('#', StringComparison.Ordinal) ||
+                !IsSafeHostTailPreview(hostPart))
+            {
+                return RedactedPlaceholder;
+            }
+
+            return $"{schemePrefix}***@{hostPart}";
+        }
+
+        if (body.Contains('[', StringComparison.Ordinal) ||
+            body.Contains(']', StringComparison.Ordinal) ||
+            body.Contains('/', StringComparison.Ordinal) ||
+            body.Contains('?', StringComparison.Ordinal) ||
+            body.Contains('#', StringComparison.Ordinal))
+        {
             return RedactedPlaceholder;
         }
-        else if (colonCount == 1)
+
+        var colonCount = CountChar(body, ':');
+        if (colonCount >= 2)
         {
-            // 无协议单冒号行若右侧非纯数字端口（如误粘贴 user:pass），保守隐藏。
-            var colonIdx = line.IndexOf(':', StringComparison.Ordinal);
-            var afterColon = line[(colonIdx + 1)..];
-            if (afterColon.Length == 0 || !ushort.TryParse(afterColon, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _))
+            return RedactedPlaceholder;
+        }
+
+        if (colonCount == 1)
+        {
+            var colonIdx = body.IndexOf(':', StringComparison.Ordinal);
+            var hostSegment = body[..colonIdx];
+            var afterColon = body[(colonIdx + 1)..];
+            if (hostSegment.Length == 0 ||
+                hostSegment.Any(char.IsWhiteSpace) ||
+                afterColon.Length == 0 ||
+                !ushort.TryParse(afterColon, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedPort) ||
+                parsedPort == 0)
             {
                 return RedactedPlaceholder;
             }
         }
 
-        return line.Length > 48 ? line[..48] + "..." : line;
+        var display = $"{schemePrefix}{body}";
+        return display.Length > 48 ? display[..48] + "..." : display;
+    }
+
+    /// <summary>
+    /// 严格判断协议头前缀是否符合 <c>[A-Za-z][A-Za-z0-9+.-]{0,15}</c>（不含冒号、空白、斜杠或凭据字符）。
+    /// </summary>
+    /// <param name="scheme">待检协议前缀。</param>
+    /// <returns>满足严格协议名语法返回 <see langword="true"/>，否则返回 <see langword="false"/>。</returns>
+    private static bool IsSafeSchemeToken(string scheme)
+    {
+        if (scheme.Length is 0 or > 16 || !char.IsAsciiLetter(scheme[0]))
+        {
+            return false;
+        }
+
+        for (var i = 1; i < scheme.Length; i++)
+        {
+            var ch = scheme[i];
+            if (!char.IsAsciiLetterOrDigit(ch) && ch is not ('+' or '-' or '.'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -220,13 +254,47 @@ public static class BatchProxyParser
                 return false;
             }
 
+            var bracketedHost = tail[1..closeIdx];
+            if (!IPAddress.TryParse(bracketedHost, out var ipv6) || ipv6.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                return false;
+            }
+
             var afterBracket = tail[(closeIdx + 1)..];
-            return afterBracket.Length == 0 || (afterBracket[0] == ':' && CountChar(afterBracket, ':') == 1);
+            if (afterBracket.Length < 2 || afterBracket[0] != ':' || CountChar(afterBracket, ':') != 1)
+            {
+                return false;
+            }
+
+            var ipv6PortText = afterBracket[1..];
+            return ipv6PortText.All(char.IsAsciiDigit) &&
+                   int.TryParse(ipv6PortText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ipv6Port) &&
+                   ipv6Port is >= 1 and <= 65535;
         }
 
-        return !tail.Contains('[', StringComparison.Ordinal)
-            && !tail.Contains(']', StringComparison.Ordinal)
-            && CountChar(tail, ':') <= 1;
+        if (tail.Contains('[', StringComparison.Ordinal) ||
+            tail.Contains(']', StringComparison.Ordinal) ||
+            CountChar(tail, ':') != 1)
+        {
+            return false;
+        }
+
+        var tailColon = tail.IndexOf(':', StringComparison.Ordinal);
+        if (tailColon <= 0 || tailColon + 1 >= tail.Length)
+        {
+            return false;
+        }
+
+        var hostSegment = tail[..tailColon];
+        if (!IPAddress.TryParse(hostSegment, out _) && Uri.CheckHostName(hostSegment) == UriHostNameType.Unknown)
+        {
+            return false;
+        }
+
+        var portText = tail[(tailColon + 1)..];
+        return portText.All(char.IsAsciiDigit) &&
+               int.TryParse(portText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) &&
+               port is >= 1 and <= 65535;
     }
 
     /// <summary>

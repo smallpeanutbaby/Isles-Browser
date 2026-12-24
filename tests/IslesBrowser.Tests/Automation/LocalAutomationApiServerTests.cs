@@ -467,6 +467,171 @@ public sealed class LocalAutomationApiServerTests : IDisposable
     }
 
     /// <summary>
+    /// 验证 <c>POST /api/v1/profiles</c> 与 <c>PUT /api/v1/profiles/{id}</c> 支持细粒度自定义指纹覆写持久化、
+    /// 无效指纹参数拦截（400）、不存在的代理引用拦截（400）以及不存在的环境更新拦截（404）。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task ProfilesApi_CreateAndUpdateWithFingerprintOverrides_ValidatesAndPersists()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var fixture = await CreateServerFixtureAsync(ct);
+        var discovery = await fixture.Server.StartAsync(0, mode: "daemon", writeDiscoveryFile: true, ct);
+        using var client = new AutomationApiClient(discovery);
+
+        var initialOverrides = new FingerprintOverrides
+        {
+            HardwareConcurrency = 12,
+            DeviceMemory = 16,
+            ScreenWidth = 2560,
+            ScreenHeight = 1440,
+            DevicePixelRatio = 1.5,
+            NoWebGpuAdapter = true,
+            RegionCode = "JP",
+            Timezone = "Asia/Tokyo",
+            Locale = "ja-JP",
+            NetEffectiveType = "3g",
+            CanvasSeed = 123456,
+        };
+
+        var created = await client.CreateProfileAsync(
+            new AutomationApiModels.CreateProfileRequest
+            {
+                Name = "Custom-FP-API",
+                GroupName = "Tier1",
+                FingerprintOverrides = initialOverrides,
+            },
+            ct);
+
+        Assert.NotNull(created.FingerprintOverrides);
+        Assert.Equal(12, created.FingerprintOverrides.HardwareConcurrency);
+        Assert.True(created.FingerprintOverrides.NoWebGpuAdapter);
+        Assert.Equal("JP", created.FingerprintOverrides.RegionCode);
+        Assert.Equal("3g", created.FingerprintOverrides.NetEffectiveType);
+
+        var updatedOverrides = new FingerprintOverrides
+        {
+            HardwareConcurrency = 8,
+            DeviceMemory = 8,
+            GpuPresetId = "rx-6600",
+            NoWebGpuAdapter = false,
+            WebRtcPublicIp = "203.0.113.42",
+        };
+
+        var updated = await client.UpdateProfileAsync(
+            created.Id,
+            new AutomationApiModels.CreateProfileRequest
+            {
+                Name = "Custom-FP-API-Updated",
+                GroupName = "Tier2",
+                Notes = "Updated via PUT",
+                FingerprintOverrides = updatedOverrides,
+            },
+            ct);
+
+        Assert.Equal("Custom-FP-API-Updated", updated.Name);
+        Assert.Equal("Tier2", updated.GroupName);
+        Assert.NotNull(updated.FingerprintOverrides);
+        Assert.Equal("rx-6600", updated.FingerprintOverrides.GpuPresetId);
+        Assert.Equal("203.0.113.42", updated.FingerprintOverrides.WebRtcPublicIp);
+
+        // 过期 expectedUpdatedAt 乐观并发令牌 -> 409 Conflict（绝不覆盖较新修改）。
+        var stalePutBody = $"{{\"name\":\"Stale\",\"expectedUpdatedAt\":\"{created.UpdatedAt:O}\"}}";
+        var stalePutResp = await SendRawHttpAsync(
+            discovery.Port,
+            $"PUT /api/v1/profiles/{created.Id:D} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{discovery.Port}\r\n" +
+            $"Authorization: Bearer {discovery.Token}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {stalePutBody.Length}\r\n" +
+            "Connection: close\r\n\r\n" +
+            stalePutBody,
+            ct);
+        Assert.StartsWith("HTTP/1.1 409 ", stalePutResp, StringComparison.Ordinal);
+
+        // 未知误拼键与重复键 -> 400 Bad Request（不得静默忽略或按末值接受）。
+        var typoBody = """{"name":"TypoFP","fingerprintOverrides":{"hardwareConcurreny":8}}""";
+        var typoResp = await SendRawHttpAsync(
+            discovery.Port,
+            $"POST /api/v1/profiles HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{discovery.Port}\r\n" +
+            $"Authorization: Bearer {discovery.Token}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {typoBody.Length}\r\n" +
+            "Connection: close\r\n\r\n" +
+            typoBody,
+            ct);
+        Assert.StartsWith("HTTP/1.1 400 ", typoResp, StringComparison.Ordinal);
+
+        var dupKeyBody = """{"name":"DupFP","fingerprintOverrides":{"hardwareConcurrency":0,"hardwareConcurrency":12}}""";
+        var dupKeyResp = await SendRawHttpAsync(
+            discovery.Port,
+            $"POST /api/v1/profiles HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{discovery.Port}\r\n" +
+            $"Authorization: Bearer {discovery.Token}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {dupKeyBody.Length}\r\n" +
+            "Connection: close\r\n\r\n" +
+            dupKeyBody,
+            ct);
+        Assert.StartsWith("HTTP/1.1 400 ", dupKeyResp, StringComparison.Ordinal);
+
+        // 非法 CPU 核数（超出 isles-0010 允许枚举）-> 400 Bad Request。
+        var badFpBody = """{"name":"BadFP","fingerprintOverrides":{"hardwareConcurrency":999}}""";
+        var badFpResp = await SendRawHttpAsync(
+            discovery.Port,
+            $"PUT /api/v1/profiles/{created.Id:D} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{discovery.Port}\r\n" +
+            $"Authorization: Bearer {discovery.Token}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {badFpBody.Length}\r\n" +
+            "Connection: close\r\n\r\n" +
+            badFpBody,
+            ct);
+        Assert.StartsWith("HTTP/1.1 400 ", badFpResp, StringComparison.Ordinal);
+
+        // 不存在的代理 ID 引用（含 POST 与 PUT）-> 400 Bad Request（绝不因 SQLite 787 断开连接）。
+        var badProxyBody = $"{{\"name\":\"BadProxy\",\"proxyId\":\"{Guid.NewGuid():D}\"}}";
+        var badProxyPostResp = await SendRawHttpAsync(
+            discovery.Port,
+            $"POST /api/v1/profiles HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{discovery.Port}\r\n" +
+            $"Authorization: Bearer {discovery.Token}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {badProxyBody.Length}\r\n" +
+            "Connection: close\r\n\r\n" +
+            badProxyBody,
+            ct);
+        Assert.StartsWith("HTTP/1.1 400 ", badProxyPostResp, StringComparison.Ordinal);
+
+        var badProxyResp = await SendRawHttpAsync(
+            discovery.Port,
+            $"PUT /api/v1/profiles/{created.Id:D} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{discovery.Port}\r\n" +
+            $"Authorization: Bearer {discovery.Token}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {badProxyBody.Length}\r\n" +
+            "Connection: close\r\n\r\n" +
+            badProxyBody,
+            ct);
+        Assert.StartsWith("HTTP/1.1 400 ", badProxyResp, StringComparison.Ordinal);
+
+        // 不存在的环境 ID -> 404 Not Found。
+        var missingBody = """{"name":"Ghost"}""";
+        var missingResp = await SendRawHttpAsync(
+            discovery.Port,
+            $"PUT /api/v1/profiles/{Guid.NewGuid():D} HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{discovery.Port}\r\n" +
+            $"Authorization: Bearer {discovery.Token}\r\n" +
+            "Content-Type: application/json\r\n" +
+            $"Content-Length: {missingBody.Length}\r\n" +
+            "Connection: close\r\n\r\n" +
+            missingBody,
+            ct);
+        Assert.StartsWith("HTTP/1.1 404 ", missingResp, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// 清理临时目录。
     /// </summary>
     public void Dispose()

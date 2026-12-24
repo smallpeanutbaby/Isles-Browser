@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="256" viewBox="0 0 1200 256" fill="none">
+  <defs>
+    <linearGradient id="bgLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="55%" stop-color="#FAFAFA" />
+      <stop offset="100%" stop-color="#F4F4F5" />
+    </linearGradient>
+
+    <radialGradient id="glowLight" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.10" />
+      <stop offset="60%" stop-color="#18181B" stop-opacity="0.03" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="waveLineLight" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0" />
+      <stop offset="30%" stop-color="#10B981" stop-opacity="0.35" />
+      <stop offset="70%" stop-color="#18181B" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#18181B" stop-opacity="0" />
+    </linearGradient>
+
+    <pattern id="gridLight" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1" fill="#A1A1AA" fill-opacity="0.28" />
+    </pattern>
+
+    <clipPath id="cardClipLight">
+      <rect x="1" y="1" width="1198" height="254" rx="18" />
+    </clipPath>
+  </defs>
+
+  <style>
+    .brandTitle {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 48px;
+      font-weight: 800;
+      fill: #09090B;
+      letter-spacing: -0.8px;
+    }
+    .brandSub {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", sans-serif;
+      font-size: 17px;
+      font-weight: 500;
+      fill: #52525B;
+      letter-spacing: 0.2px;
+    }
+    .pillText {
+      font-family: ui-monospace, SFMono-Regular, "Cascadia Code", "Segoe UI Mono", Consolas, monospace;
+      font-size: 13px;
+      font-weight: 600;
+      fill: #27272A;
+      letter-spacing: 0.4px;
+    }
+    .statusPulse {
+      animation: pulseDot 2.4s ease-in-out infinite;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+  </style>
+
+  <g clip-path="url(#cardClipLight)">
+    <rect x="0" y="0" width="1200" height="256" fill="url(#bgLight)" />
+    <rect x="0" y="0" width="1200" height="256" fill="url(#gridLight)" />
+    <rect x="0" y="0" width="1200" height="256" fill="url(#glowLight)" />
+
+    <!-- Subtle architectural archipelago contours -->
+    <path d="M 0,224 C 190,196 340,240 540,218 C 740,196 930,236 1200,206 L 1200,256 L 0,256 Z" fill="#18181B" fill-opacity="0.035" />
+    <path d="M 0,236 C 240,214 420,248 660,226 C 880,206 1050,238 1200,220 L 1200,256 L 0,256 Z" fill="#18181B" fill-opacity="0.05" />
+    <path d="M 0,224 C 190,196 340,240 540,218 C 740,196 930,236 1200,206" stroke="url(#waveLineLight)" stroke-width="1.5" fill="none" />
+
+    <!-- Isles Browser geometric archipelago emblem (matching BrandAssets.cs) -->
+    <g transform="translate(404, 48) scale(1.75)">
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="#18181B" />
+      <path d="M6.5 21.5C9.2 15.8 13.4 13.5 17.5 16.5C19.8 18.2 22.3 18.5 25.5 21.5H6.5Z" fill="#FFFFFF" />
+      <path d="M13.5 15.2C15.8 10.6 19.6 9.5 24.5 15.8C22.2 16.3 20.1 16.0 18.2 14.7C16.6 13.6 15.0 13.9 13.5 15.2Z" fill="#A1A1AA" />
+      <circle cx="10.5" cy="10.5" r="2.1" fill="#E4E4E7" />
+    </g>
+
+    <!-- Wordmark -->
+    <text x="480" y="92" text-anchor="start" class="brandTitle">Isles Browser</text>
+
+    <!-- Tagline -->
+    <text x="600" y="136" text-anchor="middle" class="brandSub">Independent · Local-First · Hardened Open-Source Anti-Detect Browser</text>
+
+    <!-- Technical status pill -->
+    <rect x="275" y="158" width="650" height="34" rx="17" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1" />
+    <circle cx="301" cy="175" r="4.5" fill="#10B981" class="statusPulse" />
+    <text x="608" y="180" text-anchor="middle" class="pillText">Chromium 159  ·  Fail-Closed (Exit 78)  ·  Win32 Pipe IPC  ·  MIT</text>
+  </g>
+
+  <!-- Crisp card border -->
+  <rect x="1" y="1" width="1198" height="254" rx="18" stroke="#E4E4E7" stroke-width="1.5" fill="none" />
+</svg>

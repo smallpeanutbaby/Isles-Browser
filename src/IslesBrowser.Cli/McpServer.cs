@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using IslesBrowser.Core;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Kernel;
@@ -23,7 +24,6 @@ public sealed class McpServer
 {
     private const string ProtocolVersion = "2024-11-05";
     private const string ServerName = "isles-browser";
-    private const string ServerVersion = "0.1.0";
 
     private readonly IServiceProvider _services;
     private readonly TextReader _input;
@@ -719,7 +719,7 @@ public sealed class McpServer
             writer.WritePropertyName("serverInfo");
             writer.WriteStartObject();
             writer.WriteString("name", ServerName);
-            writer.WriteString("version", ServerVersion);
+            writer.WriteString("version", ProductVersion.Current);
             writer.WriteEndObject();
             writer.WriteEndObject();
         }, ct);

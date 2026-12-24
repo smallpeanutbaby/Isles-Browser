@@ -33,10 +33,12 @@ internal static class CreateProfileDialogView
     /// <param name="selectedProxyId">选中的代理标识或直连占位符。</param>
     /// <param name="notes">备注输入值。</param>
     /// <param name="error">表单校验或提交错误文本。</param>
+    /// <param name="busy">是否正在提交创建。</param>
     /// <param name="onOpenChanged">弹窗开关状态变化回调。</param>
     /// <param name="onNameChanged">名称变更回调。</param>
     /// <param name="onGroupChanged">分组变更回调。</param>
     /// <param name="onProxyChanged">代理选择变更回调。</param>
+    /// <param name="onQuickAddProxy">从当前弹窗快捷新增上游代理的回调。</param>
     /// <param name="onNotesChanged">备注变更回调。</param>
     /// <param name="onSubmit">提交创建回调。</param>
     /// <returns>模态对话框节点。</returns>
@@ -49,10 +51,12 @@ internal static class CreateProfileDialogView
         string selectedProxyId,
         string notes,
         string? error,
+        bool busy,
         Action<bool> onOpenChanged,
         Action<string> onNameChanged,
         Action<string> onGroupChanged,
         Action<string> onProxyChanged,
+        Action onQuickAddProxy,
         Action<string> onNotesChanged,
         Action onSubmit)
     {
@@ -133,12 +137,36 @@ internal static class CreateProfileDialogView
             ],
         });
 
+        var proxyHintText = proxies.Count == 0
+            ? ShellLocalization.T(locale, "dialog.profile.proxyEmptyHint")
+            : ShellLocalization.Tf(locale, "dialog.profile.proxyPoolHint", proxies.Count);
+
         bodyChildren.Add(new Div
         {
             Class = "isles-field",
             Children =
             [
-                new Text(ShellLocalization.T(locale, "dialog.profile.proxyLabel")) { Class = "isles-field-label" },
+                new Div
+                {
+                    Class = "isles-field-label-row",
+                    Children =
+                    [
+                        new Text(ShellLocalization.T(locale, "dialog.profile.proxyLabel")) { Class = "isles-field-label" },
+                        new ArcButton
+                        {
+                            Variant = ButtonVariant.Text,
+                            Size = ControlSize.Small,
+                            Class = "isles-link-btn",
+                            Disabled = busy,
+                            OnClick = _ => onQuickAddProxy(),
+                            Children =
+                            [
+                                new Icon(ArcIcons.Plus) { Size = "12px" },
+                                new Text(ShellLocalization.T(locale, "dialog.profile.quickAddProxy")),
+                            ],
+                        },
+                    ],
+                },
                 new ArcSelect
                 {
                     Size = ControlSize.Medium,
@@ -147,6 +175,7 @@ internal static class CreateProfileDialogView
                     ValueChanged = onProxyChanged,
                     Placeholder = ShellLocalization.T(locale, "dialog.profile.proxyPlaceholder"),
                 },
+                new Text(proxyHintText) { Class = "isles-field-hint" },
             ],
         });
 
@@ -218,6 +247,7 @@ internal static class CreateProfileDialogView
                                 {
                                     Variant = ButtonVariant.Primary,
                                     Size = ControlSize.Small,
+                                    Disabled = busy,
                                     OnClick = _ => onSubmit(),
                                     Children = [new Text(ShellLocalization.T(locale, "dialog.profile.submit"))],
                                 },

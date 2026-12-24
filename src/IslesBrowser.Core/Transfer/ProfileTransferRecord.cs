@@ -1,3 +1,5 @@
+using IslesBrowser.Core.Fingerprints;
+
 namespace IslesBrowser.Core.Transfer;
 
 /// <summary>
@@ -18,9 +20,13 @@ namespace IslesBrowser.Core.Transfer;
 /// <param name="Notes">
 /// 可选备注信息。
 /// </param>
+/// <param name="FingerprintOverrides">
+/// 可选细粒度指纹覆写配置（兼容旧版未包含该字段的备份归档）。
+/// </param>
 public sealed record ProfileTransferRecord(
     Guid Id,
     string Name,
     string? GroupName,
     Guid? ProxyId,
-    string? Notes);
+    string? Notes,
+    FingerprintOverrides? FingerprintOverrides = null);

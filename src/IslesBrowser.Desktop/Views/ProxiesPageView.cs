@@ -4,6 +4,7 @@ using AwAUI.UI;
 using IslesBrowser.Core.Proxies;
 using ArcButton = AwA.Arc.Button;
 using ArcInput = AwA.Arc.Input;
+using ArcTooltip = AwA.Arc.Tooltip;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -21,6 +22,9 @@ internal static class ProxiesPageView
     /// <param name="proxies">
     /// 本地全部代理记录列表。
     /// </param>
+    /// <param name="boundProfileCounts">
+    /// 按代理标识索引的已绑定浏览器环境数量字典。
+    /// </param>
     /// <param name="searchQuery">
     /// 当前搜索关键字。
     /// </param>
@@ -37,7 +41,7 @@ internal static class ProxiesPageView
     /// 打开新增单条代理弹窗回调。
     /// </param>
     /// <param name="onDelete">
-    /// 删除代理回调。
+    /// 删除代理回调（传入代理标识、名称与已绑定环境数）。
     /// </param>
     /// <returns>
     /// 代理池页面容器节点。
@@ -45,12 +49,13 @@ internal static class ProxiesPageView
     public static Div Build(
         string locale,
         IReadOnlyList<ProxyServer> proxies,
+        IReadOnlyDictionary<Guid, int> boundProfileCounts,
         string searchQuery,
         Action<string> onSearchChanged,
         Action onRefresh,
         Action onOpenBatchImport,
         Action onOpenCreate,
-        Action<Guid, string> onDelete)
+        Action<Guid, string, int> onDelete)
     {
         var query = searchQuery.Trim();
         var filtered = string.IsNullOrEmpty(query)
@@ -58,11 +63,13 @@ internal static class ProxiesPageView
             : proxies.Where(p =>
                 p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 p.Host.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                p.EndpointDisplay.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                (p.Username?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
                 p.Protocol.ToString().Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
 
         Node contentNode = filtered.Count == 0
             ? BuildEmptyState(locale, proxies.Count == 0, onOpenCreate)
-            : BuildTable(locale, filtered, onDelete);
+            : BuildTable(locale, filtered, boundProfileCounts, onDelete);
 
         return new Div
         {
@@ -235,19 +242,37 @@ internal static class ProxiesPageView
     /// <param name="filtered">
     /// 过滤后的代理列表。
     /// </param>
+    /// <param name="boundProfileCounts">
+    /// 按代理标识索引的已绑定浏览器环境数量字典。
+    /// </param>
     /// <param name="onDelete">
     /// 删除代理回调。
     /// </param>
     /// <returns>
     /// 表格容器节点。
     /// </returns>
-    private static Div BuildTable(string locale, IReadOnlyList<ProxyServer> filtered, Action<Guid, string> onDelete)
+    private static Div BuildTable(
+        string locale,
+        IReadOnlyList<ProxyServer> filtered,
+        IReadOnlyDictionary<Guid, int> boundProfileCounts,
+        Action<Guid, string, int> onDelete)
     {
         var rows = new List<Node>(filtered.Count);
         foreach (var proxy in filtered)
         {
             var item = proxy;
+            var boundCount = boundProfileCounts.GetValueOrDefault(item.Id);
             var createdDisplay = item.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+            var titleLineChildren = new List<Node>
+            {
+                new Text(item.Name) { Class = "isles-row-title" },
+                new Text(item.Protocol.ToString().ToUpperInvariant()) { Class = "isles-inline-tag" },
+            };
+            if (boundCount > 0)
+            {
+                titleLineChildren.Add(new Text(ShellLocalization.Tf(locale, "proxies.boundProfiles", boundCount)) { Class = "isles-inline-tag" });
+            }
 
             rows.Add(new Div
             {
@@ -262,11 +287,7 @@ internal static class ProxiesPageView
                             new Div
                             {
                                 Class = "isles-row-title-line",
-                                Children =
-                                [
-                                    new Text(item.Name) { Class = "isles-row-title" },
-                                    new Text(item.Protocol.ToString().ToUpperInvariant()) { Class = "isles-inline-tag" },
-                                ],
+                                Children = [.. titleLineChildren],
                             },
                             new Text(item.Username is null ? ShellLocalization.T(locale, "proxies.noAuth") : ShellLocalization.Tf(locale, "proxies.username", item.Username)) { Class = "isles-row-sub" },
                         ],
@@ -286,11 +307,18 @@ internal static class ProxiesPageView
                         Class = "isles-col-actions",
                         Children =
                         [
-                            new Div
+                            new ArcTooltip
                             {
-                                Class = "isles-icon-danger",
-                                OnClick = _ => onDelete(item.Id, item.Name),
-                                Children = [new Icon(ArcIcons.Trash2) { Size = "15px" }],
+                                Content = ShellLocalization.T(locale, "proxies.action.delete"),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-icon-danger",
+                                        OnClick = _ => onDelete(item.Id, item.Name, boundCount),
+                                        Children = [new Icon(ArcIcons.Trash2) { Size = "15px" }],
+                                    },
+                                ],
                             },
                         ],
                     },

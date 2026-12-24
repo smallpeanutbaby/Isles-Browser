@@ -1226,6 +1226,17 @@ public sealed class ProfileSessionManagerTests : IDisposable
         /// <inheritdoc />
         public Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default) =>
             Task.FromResult(false);
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<Guid>> ListBoundProfileIdsAsync(Guid proxyId, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<Guid>>([]);
+
+        /// <inheritdoc />
+        public Task<ProxyDeleteCheckResult> DeleteIfBindingsMatchAsync(
+            Guid proxyId,
+            IReadOnlyCollection<Guid> expectedBoundProfileIds,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ProxyDeleteCheckResult(ProxyDeleteStatus.NotFound, []));
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 
@@ -35,6 +36,7 @@ namespace IslesBrowser.Infrastructure.Automation;
 [JsonSerializable(typeof(AutomationApiModels.CdpCommandRequest))]
 [JsonSerializable(typeof(AutomationApiModels.CdpCommandResponse))]
 [JsonSerializable(typeof(BrowserProfile))]
+[JsonSerializable(typeof(FingerprintOverrides))]
 [JsonSerializable(typeof(ProxyServer))]
 [JsonSerializable(typeof(ProfileSessionInfo))]
 [JsonSerializable(typeof(BrowserCookie))]

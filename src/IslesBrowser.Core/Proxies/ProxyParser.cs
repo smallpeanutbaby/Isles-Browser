@@ -6,7 +6,7 @@ namespace IslesBrowser.Core.Proxies;
 
 /// <summary>
 /// 解析常见代理字符串格式：
-/// <c>socks5://user:pass@host:port</c>、<c>http://host:port</c>、
+/// <c>socks5://user:pass@host:port</c>、<c>socks5://host:port:user:pass</c>、<c>http://host:port</c>、
 /// <c>host:port:user:pass</c>、<c>host:port</c> 以及带方括号的 IPv6 地址 <c>[2001:db8::1]:1080</c>。
 /// </summary>
 public static class ProxyParser
@@ -42,7 +42,23 @@ public static class ProxyParser
         {
             if (input.Contains("://", StringComparison.Ordinal))
             {
-                return TryParseUri(input, out draft, out error);
+                if (TryParseUri(input, out draft, out error))
+                {
+                    return true;
+                }
+
+                if (TryParseSchemeDelimited(input, out draft, out var delimitedError, out var recognizedDelimited))
+                {
+                    error = null;
+                    return true;
+                }
+
+                if (recognizedDelimited && !string.IsNullOrWhiteSpace(delimitedError))
+                {
+                    error = delimitedError;
+                }
+
+                return false;
             }
 
             return TryParseDelimited(input, out draft, out error);
@@ -52,6 +68,168 @@ public static class ProxyParser
             error = ex.Message;
             return false;
         }
+    }
+
+    /// <summary>
+    /// 解析带协议前缀的冒号分隔代理格式（如 <c>socks5://host:port:user:pass</c> 或 <c>http://[ipv6]:port:user:pass</c>），
+    /// 拒绝含路径/查询/片段或重复凭据的歧义输入。
+    /// </summary>
+    /// <param name="input">
+    /// 已去首尾空白的原始代理字符串。
+    /// </param>
+    /// <param name="draft">
+    /// 解析成功时输出归一化后的代理草稿。
+    /// </param>
+    /// <param name="error">
+    /// 识别为协议冒号格式但校验失败时的错误原因。
+    /// </param>
+    /// <param name="recognized">
+    /// 若输入结构属于协议冒号四段格式（无论最终是否通过校验）则输出 <see langword="true"/>。
+    /// </param>
+    /// <returns>
+    /// 解析并校验成功返回 <see langword="true"/>，否则返回 <see langword="false"/>。
+    /// </returns>
+    private static bool TryParseSchemeDelimited(
+        string input,
+        out ProxyDraft? draft,
+        out string? error,
+        out bool recognized)
+    {
+        draft = null;
+        error = null;
+        recognized = false;
+
+        var schemeSep = input.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSep <= 0)
+        {
+            return false;
+        }
+
+        var scheme = input[..schemeSep];
+        if (!TryMapScheme(scheme, out var protocol))
+        {
+            return false;
+        }
+
+        var afterScheme = input[(schemeSep + 3)..];
+        if (afterScheme.Length == 0 || afterScheme.IndexOfAny(['/', '?', '#']) >= 0 || afterScheme.Any(char.IsControl))
+        {
+            return false;
+        }
+
+        if (afterScheme.StartsWith('['))
+        {
+            var close = afterScheme.IndexOf(']', StringComparison.Ordinal);
+            if (close <= 1 || close + 2 >= afterScheme.Length || afterScheme[close + 1] != ':')
+            {
+                return false;
+            }
+
+            var remainder = afterScheme[(close + 2)..];
+            var restParts = remainder.Split(':');
+            if (restParts.Length != 3)
+            {
+                return false;
+            }
+
+            recognized = true;
+            var ipv6Host = afterScheme[1..close];
+            if (!IPAddress.TryParse(ipv6Host, out var parsedIpv6) || parsedIpv6.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                error = "Bracketed proxy host must be a valid IPv6 address.";
+                return false;
+            }
+
+            var portText = restParts[0];
+            if (!TryParseStrictPort(portText, out var ipv6Port))
+            {
+                error = "Proxy port must be an explicit integer between 1 and 65535.";
+                return false;
+            }
+
+            var username = restParts[1];
+            var password = restParts[2];
+            if (string.IsNullOrWhiteSpace(username) || username.Contains('@', StringComparison.Ordinal))
+            {
+                error = "Invalid proxy credentials in scheme://[ipv6]:port:user:pass format.";
+                return false;
+            }
+
+            draft = new ProxyDraft($"[{ipv6Host}]:{ipv6Port}", protocol, ipv6Host, ipv6Port, username, password)
+                .NormalizeAndValidate();
+            return true;
+        }
+
+        var parts = afterScheme.Split(':');
+        if (parts.Length != 4)
+        {
+            return false;
+        }
+
+        var host = parts[0];
+        if (host.Length == 0 || host.Contains('@', StringComparison.Ordinal) || host.Contains('[', StringComparison.Ordinal) || host.Contains(']', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        recognized = true;
+        if (!TryParseStrictPort(parts[1], out var port))
+        {
+            error = "Proxy port must be an explicit integer between 1 and 65535.";
+            return false;
+        }
+
+        var user = parts[2];
+        var pass = parts[3];
+        if (string.IsNullOrWhiteSpace(user) || user.Contains('@', StringComparison.Ordinal))
+        {
+            error = "Invalid proxy credentials in scheme://host:port:user:pass format.";
+            return false;
+        }
+
+        draft = new ProxyDraft($"{host}:{port}", protocol, host, port, user, pass).NormalizeAndValidate();
+        return true;
+    }
+
+    /// <summary>
+    /// 将协议前缀映射为受支持的 <see cref="ProxyProtocol"/> 枚举值。
+    /// </summary>
+    /// <param name="scheme">协议名称（大小写不敏感）。</param>
+    /// <param name="protocol">映射成功的协议枚举。</param>
+    /// <returns>受支持的协议返回 <see langword="true"/>，否则返回 <see langword="false"/>。</returns>
+    private static bool TryMapScheme(string scheme, out ProxyProtocol protocol)
+    {
+        switch (scheme.ToLowerInvariant())
+        {
+            case "socks5":
+            case "socks5h":
+                protocol = ProxyProtocol.Socks5;
+                return true;
+            case "http":
+                protocol = ProxyProtocol.Http;
+                return true;
+            case "https":
+                protocol = ProxyProtocol.Https;
+                return true;
+            default:
+                protocol = default;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// 严格校验并解析 1–65535 的纯 ASCII 数字端口号。
+    /// </summary>
+    /// <param name="portText">原始端口文本。</param>
+    /// <param name="port">解析成功的端口号。</param>
+    /// <returns>合法端口返回 <see langword="true"/>，否则返回 <see langword="false"/>。</returns>
+    private static bool TryParseStrictPort(string portText, out int port)
+    {
+        port = 0;
+        return portText.Length > 0 &&
+               portText.All(char.IsAsciiDigit) &&
+               int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out port) &&
+               port is >= 1 and <= 65535;
     }
 
     /// <summary>
@@ -80,22 +258,10 @@ public static class ProxyParser
             return false;
         }
 
-        ProxyProtocol protocol;
-        switch (uri.Scheme.ToLowerInvariant())
+        if (!TryMapScheme(uri.Scheme, out var protocol))
         {
-            case "socks5":
-            case "socks5h":
-                protocol = ProxyProtocol.Socks5;
-                break;
-            case "http":
-                protocol = ProxyProtocol.Http;
-                break;
-            case "https":
-                protocol = ProxyProtocol.Https;
-                break;
-            default:
-                error = $"Unsupported proxy scheme '{uri.Scheme}'. Use socks5, http, or https.";
-                return false;
+            error = $"Unsupported proxy scheme '{uri.Scheme}'. Use socks5, http, or https.";
+            return false;
         }
 
         if (!string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment) ||
@@ -105,9 +271,15 @@ public static class ProxyParser
             return false;
         }
 
-        if (!TryExtractExplicitPort(input, out var explicitPort) || uri.Port != explicitPort)
+        if (!TryExtractExplicitPort(input, out var explicitPort, out var hasExplicitAt) || uri.Port != explicitPort)
         {
             error = "Proxy port must be specified explicitly (1-65535), with no extra path or query.";
+            return false;
+        }
+
+        if (hasExplicitAt && string.IsNullOrEmpty(uri.UserInfo))
+        {
+            error = "Proxy username must not be empty when '@' is present.";
             return false;
         }
 
@@ -115,15 +287,29 @@ public static class ProxyParser
         string? password = null;
         if (!string.IsNullOrEmpty(uri.UserInfo))
         {
-            var sep = uri.UserInfo.IndexOf(':', StringComparison.Ordinal);
-            if (sep >= 0)
+            try
             {
-                username = Uri.UnescapeDataString(uri.UserInfo[..sep]);
-                password = Uri.UnescapeDataString(uri.UserInfo[(sep + 1)..]);
+                var sep = uri.UserInfo.IndexOf(':', StringComparison.Ordinal);
+                if (sep >= 0)
+                {
+                    username = Uri.UnescapeDataString(uri.UserInfo[..sep]);
+                    password = Uri.UnescapeDataString(uri.UserInfo[(sep + 1)..]);
+                }
+                else
+                {
+                    username = Uri.UnescapeDataString(uri.UserInfo);
+                }
             }
-            else
+            catch (UriFormatException)
             {
-                username = Uri.UnescapeDataString(uri.UserInfo);
+                error = "Invalid percent-encoding in proxy credentials.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(username))
+            {
+                error = "Proxy username must not be empty when credentials are present.";
+                return false;
             }
         }
 
@@ -141,12 +327,16 @@ public static class ProxyParser
     /// <param name="port">
     /// 解析成功时输出显式端口号（1–65535）。
     /// </param>
+    /// <param name="hasExplicitAt">
+    /// 若 authority 段显式包含 <c>@</c> 分隔符（用于拦截 <c>scheme://@host:port</c> 空凭据），则输出 <see langword="true"/>。
+    /// </param>
     /// <returns>
     /// 存在合法显式端口返回 <see langword="true"/>，否则返回 <see langword="false"/>。
     /// </returns>
-    private static bool TryExtractExplicitPort(string input, out int port)
+    private static bool TryExtractExplicitPort(string input, out int port, out bool hasExplicitAt)
     {
         port = 0;
+        hasExplicitAt = false;
         var schemeSep = input.IndexOf("://", StringComparison.Ordinal);
         if (schemeSep < 0)
         {
@@ -167,6 +357,7 @@ public static class ProxyParser
         var authority = authorityEnd >= 0 ? afterScheme[..authorityEnd] : afterScheme;
 
         var at = authority.LastIndexOf('@');
+        hasExplicitAt = at >= 0;
         var hostPort = at >= 0 ? authority[(at + 1)..] : authority;
         if (hostPort.Length == 0)
         {

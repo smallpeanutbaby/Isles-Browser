@@ -1,3 +1,5 @@
+using IslesBrowser.Core.Fingerprints;
+
 namespace IslesBrowser.Core.Environments;
 
 /// <summary>
@@ -24,6 +26,9 @@ namespace IslesBrowser.Core.Environments;
 /// <param name="UpdatedAt">
 /// 环境最后修改时间（UTC）。
 /// </param>
+/// <param name="FingerprintOverrides">
+/// 可选细粒度指纹微调覆写配置；为 <see langword="null"/> 时完全使用基于环境 ID 的确定性默认指纹。
+/// </param>
 public sealed record BrowserProfile(
     Guid Id,
     string Name,
@@ -31,4 +36,5 @@ public sealed record BrowserProfile(
     Guid? ProxyId,
     string? Notes,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    FingerprintOverrides? FingerprintOverrides = null);

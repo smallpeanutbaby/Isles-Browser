@@ -9,8 +9,9 @@ using IslesBrowser.Core.Environments;
 namespace IslesBrowser.Core.Fingerprints;
 
 /// <summary>
-/// 基于环境唯一标识确定性生成合规桌面端指纹人格，并序列化为 Isles Browser 内核可接受的严格 JSON 配置。
-/// 同一环境每次启动硬件/GPU/屏幕/微扰种子完全稳定，出口 IP、时区、语言与地理位置可随代理出口自动对齐。
+/// 基于环境唯一标识确定性生成合规桌面端指纹人格，并支持应用细粒度 <see cref="FingerprintOverrides"/> 自定义覆写，
+/// 最终序列化为 Isles Browser 内核可接受的严格 JSON 配置。
+/// 同一环境每次启动硬件/GPU/屏幕/微扰种子完全稳定，出口 IP、时区、语言与地理位置可随代理出口自动对齐或手动锁定。
 /// </summary>
 public static class FingerprintPersonaGenerator
 {
@@ -116,39 +117,72 @@ public static class FingerprintPersonaGenerator
         new("window.profileName", KernelValueKind.String, false),
     ];
 
-    private static readonly (string Vendor, string Renderer, string WebGpuVendor, string WebGpuArch, string WebGpuDesc)[] DesktopGpus =
+    private static readonly GpuPreset[] DefaultDeterministicGpus =
     [
-        (
+        new(
+            "rtx-4060",
+            "NVIDIA GeForce RTX 4060",
             "Google Inc. (NVIDIA)",
             "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 (0x00002882) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             "nvidia",
             "ada-lovelace",
             "NVIDIA GeForce RTX 4060"),
-        (
+        new(
+            "rtx-3060",
+            "NVIDIA GeForce RTX 3060",
             "Google Inc. (NVIDIA)",
             "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             "nvidia",
             "ampere",
             "NVIDIA GeForce RTX 3060"),
-        (
+        new(
+            "gtx-1660-super",
+            "NVIDIA GeForce GTX 1660 SUPER",
             "Google Inc. (NVIDIA)",
             "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER (0x000021C4) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             "nvidia",
             "turing",
             "NVIDIA GeForce GTX 1660 SUPER"),
-        (
+        new(
+            "rx-6600",
+            "AMD Radeon RX 6600",
             "Google Inc. (AMD)",
             "ANGLE (AMD, AMD Radeon RX 6600 (0x000073FF) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             "amd",
             "rdna-2",
             "AMD Radeon RX 6600"),
-        (
+        new(
+            "iris-xe",
+            "Intel Iris Xe Graphics",
             "Google Inc. (Intel)",
             "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x000046A6) Direct3D11 vs_5_0 ps_5_0, D3D11)",
             "intel",
             "gen-12lp",
             "Intel(R) Iris(R) Xe Graphics"),
     ];
+
+    private static readonly GpuPreset[] AllGpuPresets =
+    [
+        .. DefaultDeterministicGpus,
+        new(
+            "rtx-4070",
+            "NVIDIA GeForce RTX 4070",
+            "Google Inc. (NVIDIA)",
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "nvidia",
+            "ada-lovelace",
+            "NVIDIA GeForce RTX 4070"),
+        new(
+            "rx-7600",
+            "AMD Radeon RX 7600",
+            "Google Inc. (AMD)",
+            "ANGLE (AMD, AMD Radeon RX 7600 (0x00007480) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+            "amd",
+            "rdna-3",
+            "AMD Radeon RX 7600"),
+    ];
+
+    private static readonly string[] RegionCodeList = ["US", "GB", "DE", "JP", "SG", "HK", "TW", "CN"];
 
     private static readonly (int Width, int Height, double Dpr)[] DesktopScreens =
     [
@@ -188,7 +222,112 @@ public static class FingerprintPersonaGenerator
     ];
 
     /// <summary>
+    /// 获取所有经过 <c>isles-0017</c> 校验的可选桌面端 GPU 预设列表。
+    /// </summary>
+    public static IReadOnlyList<GpuPreset> GpuPresets => AllGpuPresets;
+
+    /// <summary>
+    /// 获取所有受支持的内置地区指纹预设代码列表。
+    /// </summary>
+    public static IReadOnlyList<string> SupportedRegionCodes => RegionCodeList;
+
+    /// <summary>
+    /// 按标识查找内置桌面端 GPU 预设。
+    /// </summary>
+    /// <param name="presetId">GPU 预设标识（忽略大小写）。</param>
+    /// <returns>匹配的预设；未命中返回 <see langword="null"/>。</returns>
+    public static GpuPreset? FindGpuPreset(string? presetId)
+    {
+        if (string.IsNullOrWhiteSpace(presetId))
+        {
+            return null;
+        }
+
+        var needle = presetId.Trim();
+        foreach (var preset in AllGpuPresets)
+        {
+            if (preset.Id.Equals(needle, StringComparison.OrdinalIgnoreCase))
+            {
+                return preset;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 按 Chromium 159 ICU4X（<c>icu_locale_core::LanguageIdentifier</c> / UTS #35 <c>unicode_language_id</c>）结构化语法
+    /// 校验 BCP-47 区域语言标签（<c>language[-script][-region][-variant]*</c>），
+    /// 严格拒绝非 ASCII 字符、2 位数字地区（如 <c>en-12</c>）、重复地区/脚本/变体（如 <c>en-US-US</c>）与乱序子标签，
+    /// 防止触发 <c>isles-0011</c> 启动期 <c>LOG(FATAL)</c>。
+    /// </summary>
+    /// <param name="locale">待校验的区域语言字符串。</param>
+    /// <returns>满足 ICU4X 结构化语言标识语法返回 <see langword="true"/>。</returns>
+    public static bool IsValidLocaleTag(string? locale)
+    {
+        if (string.IsNullOrWhiteSpace(locale))
+        {
+            return false;
+        }
+
+        var trimmed = locale.Trim();
+        if (trimmed.Length > 35 || trimmed.StartsWith('-') || trimmed.EndsWith('-'))
+        {
+            return false;
+        }
+
+        var parts = trimmed.Split('-');
+        if (parts.Length == 0)
+        {
+            return false;
+        }
+
+        // 1. 必填 language 子标签：严格匹配 Chromium 159 ICU4X Language::try_from_utf8，仅允许 2..3 位纯 ASCII 字母（拒绝 5..8 位如 "german"）。
+        var lang = parts[0];
+        if (lang.Length is < 2 or > 3 || !IsAllAsciiLetters(lang))
+        {
+            return false;
+        }
+
+        var idx = 1;
+
+        // 2. 可选 script 子标签（至多 1 个）：恰好 4 位纯 ASCII 字母。
+        if (idx < parts.Length && parts[idx].Length == 4 && IsAllAsciiLetters(parts[idx]))
+        {
+            idx++;
+        }
+
+        // 3. 可选 region 子标签（至多 1 个）：2 位 ASCII 字母或 3 位 ASCII 数字（拒绝 2 位数字如 "12"）。
+        if (idx < parts.Length && IsValidLocaleRegionSubtag(parts[idx]))
+        {
+            idx++;
+        }
+
+        // 4. 可选 variant 子标签（0 个或多个，大小写不敏感去重）：5..8 位字母数字，或 1 位数字 + 3 位字母数字。
+        HashSet<string>? seenVariants = null;
+        while (idx < parts.Length)
+        {
+            var variant = parts[idx];
+            if (!IsValidLocaleVariantSubtag(variant))
+            {
+                return false;
+            }
+
+            seenVariants ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!seenVariants.Add(variant))
+            {
+                return false;
+            }
+
+            idx++;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// 为指定浏览器环境生成完整且满足全部内核强校验规则的 <see cref="FingerprintPersona"/>。
+    /// 若环境配置了 <see cref="BrowserProfile.FingerprintOverrides"/>，则先经强校验再安全叠加到确定性基线上。
     /// </summary>
     /// <param name="profile">
     /// 目标浏览器环境元数据。
@@ -209,20 +348,48 @@ public static class FingerprintPersonaGenerator
     {
         ArgumentNullException.ThrowIfNull(profile);
 
+        var overrides = profile.FingerprintOverrides?.NormalizeAndValidate();
         var cleanVersion = NormalizeKernelVersion(kernelVersion);
         var majorVersion = cleanVersion.Split('.')[0];
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"isles-persona-v1:{profile.Id:N}"));
 
-        var canvasSeed = BitConverter.ToInt32(hash, 0);
-        var rectsSeed = BitConverter.ToInt32(hash, 4);
-        var audioSeed = BitConverter.ToInt32(hash, 8);
-        var gpu = DesktopGpus[hash[12] % DesktopGpus.Length];
-        var screen = DesktopScreens[hash[13] % DesktopScreens.Length];
-        var cores = HardwareConcurrencyBuckets[hash[14] % HardwareConcurrencyBuckets.Length];
-        var memory = DeviceMemoryBuckets[hash[15] % DeviceMemoryBuckets.Length];
+        var canvasSeed = overrides?.CanvasSeed ?? BitConverter.ToInt32(hash, 0);
+        var rectsSeed = overrides?.ClientRectsSeed ?? BitConverter.ToInt32(hash, 4);
+        var audioSeed = overrides?.AudioSeed ?? BitConverter.ToInt32(hash, 8);
+        var gpu = overrides?.GpuPresetId is not null
+            ? FindGpuPreset(overrides.GpuPresetId)!
+            : DefaultDeterministicGpus[hash[12] % DefaultDeterministicGpus.Length];
+        var defaultScreen = DesktopScreens[hash[13] % DesktopScreens.Length];
+        var screenWidth = overrides?.ScreenWidth ?? defaultScreen.Width;
+        var screenHeight = overrides?.ScreenHeight ?? defaultScreen.Height;
+        var screenDpr = overrides?.DevicePixelRatio ?? defaultScreen.Dpr;
+        var cores = overrides?.HardwareConcurrency ?? HardwareConcurrencyBuckets[hash[14] % HardwareConcurrencyBuckets.Length];
+        var memory = overrides?.DeviceMemory ?? DeviceMemoryBuckets[hash[15] % DeviceMemoryBuckets.Length];
+        var maxTouchPoints = overrides?.MaxTouchPoints ?? 0;
 
-        var region = ResolveRegionProfile(egress);
-        var publicIp = IsValidIpv4(egress?.PublicIp) ? egress!.PublicIp.Trim() : DefaultFallbackPublicIp;
+        var effectiveEgress = overrides?.RegionCode is not null
+            ? new EgressNetworkInfo(
+                egress?.PublicIp ?? DefaultFallbackPublicIp,
+                overrides.RegionCode,
+                Timezone: null,
+                Latitude: null,
+                Longitude: null)
+            : egress;
+        var region = ResolveRegionProfile(effectiveEgress);
+
+        var locale = overrides?.Locale ?? region.Locale;
+        var languages = overrides?.Locale is not null
+            ? BuildLanguagesWithPrimary(locale, region.Languages)
+            : region.Languages;
+        var timezone = overrides?.Timezone ?? region.Timezone;
+        var latitude = overrides?.Latitude ?? region.Latitude;
+        var longitude = overrides?.Longitude ?? region.Longitude;
+        var publicIp = overrides?.WebRtcPublicIp
+            ?? (IsValidIpv4(egress?.PublicIp) ? egress!.PublicIp.Trim() : DefaultFallbackPublicIp);
+        var noWebGpu = overrides?.NoWebGpuAdapter ?? false;
+        var batteryCharging = overrides?.BatteryCharging ?? true;
+        var batteryLevel = overrides?.BatteryLevel ?? 1.0;
+        var netEffectiveType = overrides?.NetEffectiveType ?? "4g";
 
         return new FingerprintPersona
         {
@@ -232,10 +399,10 @@ public static class FingerprintPersonaGenerator
             AudioSeed = audioSeed,
             UserAgent = $"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{majorVersion}.0.0.0 Safari/537.36",
             NavigatorPlatform = "Win32",
-            Languages = region.Languages,
+            Languages = languages,
             HardwareConcurrency = cores,
             DeviceMemory = memory,
-            MaxTouchPoints = 0,
+            MaxTouchPoints = maxTouchPoints,
             ClientHintsPlatform = "Windows",
             ClientHintsPlatformVersion = "15.0.0",
             ClientHintsArchitecture = "x86",
@@ -253,29 +420,31 @@ public static class FingerprintPersonaGenerator
                 "Not;A=Brand/99.0.0.0",
                 $"Google Chrome/{cleanVersion}",
             ],
-            ScreenWidth = screen.Width,
-            ScreenHeight = screen.Height,
-            ScreenAvailWidth = screen.Width,
-            ScreenAvailHeight = screen.Height - 40,
+            ScreenWidth = screenWidth,
+            ScreenHeight = screenHeight,
+            ScreenAvailWidth = screenWidth,
+            ScreenAvailHeight = Math.Max(1, screenHeight - 40),
             ScreenColorDepth = 24,
-            DevicePixelRatio = screen.Dpr,
+            DevicePixelRatio = screenDpr,
             ScrollbarWidth = 17,
-            WebGlVendor = gpu.Vendor,
-            WebGlRenderer = gpu.Renderer,
-            WebGpuVendor = gpu.WebGpuVendor,
-            WebGpuArchitecture = gpu.WebGpuArch,
-            WebGpuDescription = gpu.WebGpuDesc,
+            WebGlVendor = gpu.WebGlVendor,
+            WebGlRenderer = gpu.WebGlRenderer,
+            NoWebGpuAdapter = noWebGpu,
+            WebGpuVendor = noWebGpu ? null : gpu.WebGpuVendor,
+            WebGpuArchitecture = noWebGpu ? null : gpu.WebGpuArchitecture,
+            WebGpuDescription = noWebGpu ? null : gpu.WebGpuDescription,
             SpeechVoiceList = region.Voices,
             FontsHidden = region.IsZhCn ? NonZhFontsToHide : CjkFontsToHide,
             WebRtcIpHandlingPolicy = FingerprintPersona.RequiredWebRtcPolicy,
             WebRtcPublicIp = publicIp,
-            Timezone = region.Timezone,
-            Locale = region.Locale,
-            Latitude = region.Latitude,
-            Longitude = region.Longitude,
+            Timezone = timezone,
+            Locale = locale,
+            Latitude = latitude,
+            Longitude = longitude,
             GeolocationAccuracy = 35.0,
-            BatteryCharging = true,
-            BatteryLevel = 1.0,
+            BatteryCharging = batteryCharging,
+            BatteryLevel = batteryLevel,
+            NetEffectiveType = netEffectiveType,
             WindowProfileName = profile.Name,
         };
     }
@@ -345,11 +514,23 @@ public static class FingerprintPersonaGenerator
             writer.WriteString("UNMASKED_VENDOR_WEBGL", persona.WebGlVendor);
             writer.WriteString("UNMASKED_RENDERER_WEBGL", persona.WebGlRenderer);
             writer.WriteEndObject();
-            writer.WriteStartObject("webgpu");
-            writer.WriteString("vendor", persona.WebGpuVendor);
-            writer.WriteString("architecture", persona.WebGpuArchitecture);
-            writer.WriteString("description", persona.WebGpuDescription);
-            writer.WriteEndObject();
+            if (persona.NoWebGpuAdapter)
+            {
+                writer.WriteBoolean("noWebgpuAdapter", true);
+            }
+            else
+            {
+                writer.WriteStartObject("webgpu");
+                writer.WriteString("vendor", persona.WebGpuVendor ?? string.Empty);
+                writer.WriteString("architecture", persona.WebGpuArchitecture ?? string.Empty);
+                if (!string.IsNullOrEmpty(persona.WebGpuDescription))
+                {
+                    writer.WriteString("description", persona.WebGpuDescription);
+                }
+
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
 
             writer.WriteStartObject("speech");
@@ -382,7 +563,7 @@ public static class FingerprintPersonaGenerator
             writer.WriteEndObject();
 
             writer.WriteStartObject("netinfo");
-            writer.WriteString("effectiveType", "4g");
+            writer.WriteString("effectiveType", persona.NetEffectiveType);
             writer.WriteNumber("rtt", 50);
             writer.WriteNumber("downlink", 10.0);
             writer.WriteBoolean("saveData", false);
@@ -542,6 +723,22 @@ public static class FingerprintPersonaGenerator
             {
                 error = $"locale.timezone '{timezone}' is not a valid IANA timezone identifier.";
                 return false;
+            }
+
+            if (!IsValidLocaleTag(locale))
+            {
+                error = $"locale.locale '{locale}' is not a valid BCP-47/ICU4X language identifier.";
+                return false;
+            }
+
+            foreach (var langItem in leaves["navigator.languages"].EnumerateArray())
+            {
+                var langTag = langItem.GetString();
+                if (!IsValidLocaleTag(langTag))
+                {
+                    error = $"navigator.languages contains invalid BCP-47/ICU4X language tag '{langTag}'.";
+                    return false;
+                }
             }
 
             if (!InRange(leaves["geolocation.latitude"].GetDouble(), -90, 90) ||
@@ -1007,6 +1204,103 @@ public static class FingerprintPersonaGenerator
         var lat = egress?.Latitude is double dLat && double.IsFinite(dLat) && dLat is >= -90 and <= 90 ? dLat : defaultLat;
         var lon = egress?.Longitude is double dLon && double.IsFinite(dLon) && dLon is >= -180 and <= 180 ? dLon : defaultLon;
         return (locale, languages, timezone, lat, lon, voices, isZhCn);
+    }
+
+    /// <summary>
+    /// 在保留地区备用语言列表的前提下，将显式自定义 Locale（及其主语言前缀）置顶并去重。
+    /// </summary>
+    /// <param name="primaryLocale">显式自定义 Locale 标签。</param>
+    /// <param name="fallbackLanguages">地区预设备用语言列表。</param>
+    /// <returns>去重后的有序语言偏好列表。</returns>
+    private static List<string> BuildLanguagesWithPrimary(string primaryLocale, IReadOnlyList<string> fallbackLanguages)
+    {
+        var result = new List<string> { primaryLocale };
+        var dash = primaryLocale.IndexOf('-', StringComparison.Ordinal);
+        if (dash > 0)
+        {
+            var baseLang = primaryLocale[..dash];
+            if (!result.Contains(baseLang, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(baseLang);
+            }
+        }
+
+        foreach (var lang in fallbackLanguages)
+        {
+            if (!result.Contains(lang, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(lang);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>判断字符串是否完全由 ASCII 字母组成。</summary>
+    /// <param name="value">待检测子标签。</param>
+    /// <returns>全部为 ASCII 字母返回 <see langword="true"/>。</returns>
+    private static bool IsAllAsciiLetters(string value)
+    {
+        if (value.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (var ch in value)
+        {
+            if (!char.IsAsciiLetter(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>判断子标签是否为合法的 ISO 3166-1 alpha-2 或 UN M.49 3 位数字地区码。</summary>
+    /// <param name="subtag">候选地区子标签。</param>
+    /// <returns>合法返回 <see langword="true"/>。</returns>
+    private static bool IsValidLocaleRegionSubtag(string subtag)
+    {
+        if (subtag.Length == 2)
+        {
+            return char.IsAsciiLetter(subtag[0]) && char.IsAsciiLetter(subtag[1]);
+        }
+
+        if (subtag.Length == 3)
+        {
+            return char.IsAsciiDigit(subtag[0]) && char.IsAsciiDigit(subtag[1]) && char.IsAsciiDigit(subtag[2]);
+        }
+
+        return false;
+    }
+
+    /// <summary>判断子标签是否为合法的 UTS #35 variant 子标签（5..8 位 ASCII 字母数字，或 1 位 ASCII 数字 + 3 位字母数字）。</summary>
+    /// <param name="subtag">候选变体子标签。</param>
+    /// <returns>合法返回 <see langword="true"/>。</returns>
+    private static bool IsValidLocaleVariantSubtag(string subtag)
+    {
+        if (subtag.Length is >= 5 and <= 8)
+        {
+            foreach (var ch in subtag)
+            {
+                if (!char.IsAsciiLetterOrDigit(ch))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (subtag.Length == 4 && char.IsAsciiDigit(subtag[0]))
+        {
+            return char.IsAsciiLetterOrDigit(subtag[1]) &&
+                   char.IsAsciiLetterOrDigit(subtag[2]) &&
+                   char.IsAsciiLetterOrDigit(subtag[3]);
+        }
+
+        return false;
     }
 
     /// <summary>

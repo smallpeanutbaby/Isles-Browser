@@ -58,6 +58,11 @@ public sealed record ProxyDraft(
             throw new ArgumentOutOfRangeException(nameof(Protocol), Protocol, $"Unsupported proxy protocol value '{(int)Protocol}'.");
         }
 
+        if (Host is not null && Host.Any(char.IsControl))
+        {
+            throw new ArgumentException("Proxy host must not contain control characters.", nameof(Host));
+        }
+
         var host = (Host ?? string.Empty).Trim();
         if (host.Contains('[', StringComparison.Ordinal) || host.Contains(']', StringComparison.Ordinal))
         {
@@ -80,7 +85,7 @@ public sealed record ProxyDraft(
 
         if (host.Contains("://", StringComparison.Ordinal) || host.Contains('/', StringComparison.Ordinal) || host.Any(char.IsWhiteSpace))
         {
-            throw new ArgumentException("Proxy host must be a bare hostname or IP address without scheme or whitespace.", nameof(Host));
+            throw new ArgumentException("Proxy host must be a bare hostname or IP address without scheme, whitespace, or control characters.", nameof(Host));
         }
 
         if (!IPAddress.TryParse(host, out _) && Uri.CheckHostName(host) == UriHostNameType.Unknown)
@@ -93,14 +98,34 @@ public sealed record ProxyDraft(
             throw new ArgumentOutOfRangeException(nameof(Port), Port, "Proxy port must be between 1 and 65535.");
         }
 
+        if (Name is not null && Name.Any(char.IsControl))
+        {
+            throw new ArgumentException("Proxy name must not contain control characters.", nameof(Name));
+        }
+
         var name = string.IsNullOrWhiteSpace(Name) ? $"{host}:{Port}" : Name.Trim();
         if (name.Length > MaxNameLength)
         {
             throw new ArgumentException($"Proxy name cannot exceed {MaxNameLength} characters.", nameof(Name));
         }
 
+        if (Username is not null && Username.Any(char.IsControl))
+        {
+            throw new ArgumentException("Proxy username must not contain control characters.", nameof(Username));
+        }
+
+        if (Password is not null && Password.Any(char.IsControl))
+        {
+            throw new ArgumentException("Proxy password must not contain control characters.", nameof(Password));
+        }
+
         var username = string.IsNullOrWhiteSpace(Username) ? null : Username.Trim();
         var password = string.IsNullOrEmpty(Password) ? null : Password;
+        if (password is not null && username is null)
+        {
+            throw new ArgumentException("Proxy password requires a non-empty username.", nameof(Username));
+        }
+
         var notes = string.IsNullOrWhiteSpace(Notes) ? null : Notes.Trim();
 
         return new ProxyDraft(name, Protocol, host, Port, username, password, notes);

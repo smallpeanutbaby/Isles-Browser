@@ -1,6 +1,7 @@
 using System.Globalization;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
@@ -248,6 +249,121 @@ public sealed class WorkspaceController
     }
 
     /// <summary>
+    /// 预检并持久化指定浏览器环境的基础信息与细粒度自定义指纹覆写，返回更新后的记录与最新环境列表。
+    /// 保存前会使用完整 <see cref="FingerprintPersonaGenerator.ValidateKernelJson"/> 执行 C++ 规则镜像预检，
+    /// 并通过可选 <paramref name="expectedUpdatedAt"/> 乐观并发令牌防止旧编辑草稿静默覆盖较新的 API/跨进程修改。
+    /// </summary>
+    /// <param name="profileId">
+    /// 目标环境唯一标识。
+    /// </param>
+    /// <param name="draft">
+    /// 包含最新基础字段与可选 <see cref="FingerprintOverrides"/> 的环境草稿。
+    /// </param>
+    /// <param name="kernelVersion">
+    /// 可选当前已定位内核版本号（用于镜像预检）。
+    /// </param>
+    /// <param name="expectedUpdatedAt">
+    /// 可选乐观并发版本令牌（原记录的 <see cref="BrowserProfile.UpdatedAt"/>）。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 更新后的环境记录及刷新后的完整环境列表。
+    /// </returns>
+    public async Task<(BrowserProfile Updated, IReadOnlyList<BrowserProfile> Profiles)> UpdateProfileAsync(
+        Guid profileId,
+        ProfileDraft draft,
+        string? kernelVersion = null,
+        DateTimeOffset? expectedUpdatedAt = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        var clean = draft.NormalizeAndValidate();
+
+        var gate = _operationGate.GetLock(profileId);
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var existing = await _profiles.GetByIdAsync(profileId, cancellationToken).ConfigureAwait(false)
+                ?? throw new KeyNotFoundException($"Profile '{profileId}' was not found.");
+
+            if (expectedUpdatedAt.HasValue && existing.UpdatedAt != expectedUpdatedAt.Value)
+            {
+                throw new ProfileConcurrencyException(profileId, expectedUpdatedAt.Value, existing.UpdatedAt);
+            }
+
+            var candidateProfile = existing with
+            {
+                Name = clean.Name,
+                GroupName = clean.GroupName,
+                ProxyId = clean.ProxyId,
+                Notes = clean.Notes,
+                FingerprintOverrides = clean.FingerprintOverrides,
+            };
+
+            var persona = FingerprintPersonaGenerator.Generate(candidateProfile, kernelVersion ?? "159.0.8154.59");
+            var kernelJson = FingerprintPersonaGenerator.ToKernelJson(persona);
+            if (!FingerprintPersonaGenerator.ValidateKernelJson(kernelJson, out var validationError))
+            {
+                throw new ArgumentException(validationError ?? "Custom fingerprint failed kernel validation.", nameof(draft));
+            }
+
+            var saved = await _profiles.UpdateAsync(profileId, clean, expectedUpdatedAt, cancellationToken).ConfigureAwait(false);
+            var list = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+            DesktopLog.ProfileUpdated(_logger, saved.Id, saved.FingerprintOverrides is { IsEmpty: false });
+            return (saved, list);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 在不修改数据库的前提下，实时生成并按内核规则预检候选自定义指纹覆写的最终生效人格摘要。
+    /// </summary>
+    /// <param name="profile">
+    /// 目标浏览器环境。
+    /// </param>
+    /// <param name="form">
+    /// 当前编辑中的表单状态。
+    /// </param>
+    /// <param name="kernelVersion">
+    /// 可选当前内核版本号。
+    /// </param>
+    /// <returns>
+    /// 通过校验时返回有效人格与 <see langword="null"/> 错误，否则返回 <see langword="null"/> 人格与具体错误信息。
+    /// </returns>
+    public static (FingerprintPersona? Persona, string? Error) PreviewEffectivePersona(
+        BrowserProfile profile,
+        FingerprintFormState form,
+        string? kernelVersion = null)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(form);
+
+        try
+        {
+            var overrides = form.BuildOverrides();
+            var previewProfile = profile with
+            {
+                Name = string.IsNullOrWhiteSpace(form.Name) ? profile.Name : form.Name.Trim(),
+                FingerprintOverrides = overrides,
+            };
+            var persona = FingerprintPersonaGenerator.Generate(previewProfile, kernelVersion ?? "159.0.8154.59");
+            var json = FingerprintPersonaGenerator.ToKernelJson(persona);
+            return FingerprintPersonaGenerator.ValidateKernelJson(json, out var err)
+                ? (persona, null)
+                : (null, err);
+        }
+        catch (ArgumentException ex)
+        {
+            return (null, ex.Message);
+        }
+    }
+
+    /// <summary>
     /// 安全删除指定浏览器环境：与启动流程共享按环境 ID 的互斥区，拦截运行中或启动中的环境，
     /// 删除数据库记录并同步清理本地 <c>profiles/&lt;guid&gt;/</c> 目录；若磁盘清理失败则明确回传错误供界面告警。
     /// </summary>
@@ -400,6 +516,56 @@ public sealed class WorkspaceController
         var updatedProfiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
         DesktopLog.ProxyDeleted(_logger, proxyId);
         return (updatedProxies, updatedProfiles);
+    }
+
+    /// <summary>
+    /// 从持久化存储读取当前直接绑定指定代理的全部环境标识（用于在打开删除确认弹窗前获取最新绑定范围）。
+    /// </summary>
+    /// <param name="proxyId">
+    /// 代理唯一标识。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 按稳定顺序排列的绑定环境唯一标识列表。
+    /// </returns>
+    public Task<IReadOnlyList<Guid>> GetBoundProfileIdsAsync(
+        Guid proxyId,
+        CancellationToken cancellationToken = default) =>
+        _proxies.ListBoundProfileIdsAsync(proxyId, cancellationToken);
+
+    /// <summary>
+    /// 在单个写事务内核对目标代理当前绑定环境集合与确认快照完全一致后再执行删除；
+    /// 若期间其他客户端变更了绑定则中止删除并返回最新绑定集合与工作区列表，供界面要求用户重新确认。
+    /// </summary>
+    /// <param name="proxyId">
+    /// 代理唯一标识。
+    /// </param>
+    /// <param name="expectedBoundProfileIds">
+    /// 用户在确认弹窗中所看到的绑定环境标识集合。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 包含执行状态、最新绑定集合及刷新后列表的 <see cref="ProxyDeleteResult"/>。
+    /// </returns>
+    public async Task<ProxyDeleteResult> DeleteProxyIfBindingsMatchAsync(
+        Guid proxyId,
+        IReadOnlyCollection<Guid> expectedBoundProfileIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedBoundProfileIds);
+        var check = await _proxies.DeleteIfBindingsMatchAsync(proxyId, expectedBoundProfileIds, cancellationToken).ConfigureAwait(false);
+        var updatedProxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
+        var updatedProfiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        if (check.Status == ProxyDeleteStatus.Deleted)
+        {
+            DesktopLog.ProxyDeleted(_logger, proxyId);
+        }
+
+        return new ProxyDeleteResult(check.Status, check.CurrentBoundProfileIds, updatedProxies, updatedProfiles);
     }
 
     /// <summary>
@@ -782,6 +948,21 @@ public sealed class WorkspaceController
     /// </returns>
     public Task<bool> StopProfileAsync(Guid profileId, CancellationToken cancellationToken = default) =>
         _launcher.StopAsync(profileId, cancellationToken);
+
+    /// <summary>
+    /// 停止运行中的单个浏览器环境，并返回区分“已停止 / 未运行 / 停机失败”的详细状态结果。
+    /// </summary>
+    /// <param name="profileId">
+    /// 环境唯一标识。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 详细停机结果枚举值。
+    /// </returns>
+    public Task<ProfileStopOutcome> StopProfileWithOutcomeAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+        _launcher.StopWithOutcomeAsync(profileId, expectedSessionId: null, cancellationToken);
 
     /// <summary>
     /// 在客户端主窗口关闭时，限时优雅关闭全部受管浏览器窗口及本地代理中继。

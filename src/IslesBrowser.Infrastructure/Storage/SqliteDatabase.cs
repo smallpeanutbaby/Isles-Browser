@@ -9,9 +9,9 @@ namespace IslesBrowser.Infrastructure.Storage;
 public sealed class SqliteDatabase : IWorkspaceInitializer
 {
     /// <summary>
-    /// 当前支持的最新本地数据库结构版本号。
+    /// 当前支持的最新本地数据库结构版本号（v2 新增 <c>profiles.fingerprint_overrides</c> 细粒度指纹覆写列）。
     /// </summary>
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     private const int BusyTimeoutMilliseconds = 5000;
 
@@ -87,6 +87,11 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
         {
             await ApplyMigrationV1Async(conn, cancellationToken).ConfigureAwait(false);
         }
+
+        if (version < 2)
+        {
+            await ApplyMigrationV2Async(conn, cancellationToken).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -156,6 +161,53 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
             PRAGMA user_version = 1;
             """;
         await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 在单个事务中执行 v2 结构迁移：为 <c>profiles</c> 表幂等添加 <c>fingerprint_overrides</c> 列并写入 <c>user_version = 2</c>。
+    /// </summary>
+    /// <param name="conn">
+    /// 已打开的 SQLite 连接。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 迁移完成后的异步任务。
+    /// </returns>
+    private static async Task ApplyMigrationV2Async(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var hasColumn = false;
+        await using (var infoCmd = conn.CreateCommand())
+        {
+            infoCmd.Transaction = tx;
+            infoCmd.CommandText = "PRAGMA table_info(profiles);";
+            await using var reader = await infoCmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (string.Equals(reader.GetString(1), "fingerprint_overrides", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasColumn = true;
+                    break;
+                }
+            }
+        }
+
+        await using (var alterCmd = conn.CreateCommand())
+        {
+            alterCmd.Transaction = tx;
+            alterCmd.CommandText = hasColumn
+                ? "PRAGMA user_version = 2;"
+                : """
+                  ALTER TABLE profiles ADD COLUMN fingerprint_overrides TEXT NULL;
+                  PRAGMA user_version = 2;
+                  """;
+            await alterCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 }

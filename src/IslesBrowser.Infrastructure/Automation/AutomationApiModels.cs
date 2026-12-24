@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 
@@ -82,6 +83,14 @@ public static class AutomationApiModels
         /// <summary>可选备注说明。</summary>
         [JsonPropertyName("notes")]
         public string? Notes { get; init; }
+
+        /// <summary>可选细粒度指纹覆写配置。</summary>
+        [JsonPropertyName("fingerprintOverrides")]
+        public FingerprintOverrides? FingerprintOverrides { get; init; }
+
+        /// <summary>可选乐观并发版本令牌（仅 <c>PUT /api/v1/profiles/{id}</c> 生效，不匹配时返回 <c>409 Conflict</c>）。</summary>
+        [JsonPropertyName("expectedUpdatedAt")]
+        public DateTimeOffset? ExpectedUpdatedAt { get; init; }
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using System.Text;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Infrastructure.Security;
 using IslesBrowser.Infrastructure.Storage;
@@ -86,6 +87,153 @@ public sealed class SqliteRepositoryTests : IDisposable
         }
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => db.InitializeAsync(ct));
+    }
+
+    /// <summary>
+    /// 验证面对旧版 v1 数据库（不含 <c>fingerprint_overrides</c> 列且 <c>user_version = 1</c>）时，
+    /// 初始化能够无损原子迁移至 v2，保留旧环境记录并支持持久化与读取细粒度指纹覆写。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task InitializeAsync_MigratesLegacyV1DatabaseToV2AndPersistsFingerprintOverrides()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_tempDir);
+        var db = new SqliteDatabase(paths);
+        var legacyId = Guid.NewGuid();
+        var createdAt = DateTimeOffset.UtcNow.ToString("O");
+
+        // 手工构造纯 v1 旧库结构并写入一条历史环境记录。
+        await using (var conn = await db.OpenConnectionAsync(ct))
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                CREATE TABLE proxies (
+                    id                 TEXT PRIMARY KEY,
+                    name               TEXT NOT NULL,
+                    protocol           INTEGER NOT NULL,
+                    host               TEXT NOT NULL,
+                    port               INTEGER NOT NULL,
+                    username           TEXT NULL,
+                    password_protected BLOB NULL,
+                    notes              TEXT NULL,
+                    created_at         TEXT NOT NULL,
+                    updated_at         TEXT NOT NULL
+                );
+                CREATE TABLE profiles (
+                    id          TEXT PRIMARY KEY,
+                    name        TEXT NOT NULL,
+                    group_name  TEXT NULL,
+                    proxy_id    TEXT NULL REFERENCES proxies(id) ON DELETE SET NULL,
+                    notes       TEXT NULL,
+                    created_at  TEXT NOT NULL,
+                    updated_at  TEXT NOT NULL
+                );
+                INSERT INTO profiles (id, name, group_name, proxy_id, notes, created_at, updated_at)
+                VALUES ($id, 'Legacy-V1', 'OldGroup', NULL, 'from-v1', $ts, $ts);
+                PRAGMA user_version = 1;
+                """;
+            cmd.Parameters.AddWithValue("$id", legacyId.ToString("D"));
+            cmd.Parameters.AddWithValue("$ts", createdAt);
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await db.InitializeAsync(ct);
+
+        await using (var conn = await db.OpenConnectionAsync(ct))
+        {
+            Assert.Equal(2, await SqliteDatabase.ReadSchemaVersionAsync(conn, ct));
+        }
+
+        var repo = new SqliteProfileRepository(db);
+        var migrated = await repo.GetByIdAsync(legacyId, ct);
+        Assert.NotNull(migrated);
+        Assert.Equal("Legacy-V1", migrated.Name);
+        Assert.Null(migrated.FingerprintOverrides);
+
+        var overrides = new FingerprintOverrides
+        {
+            GpuPresetId = "rtx-4070",
+            NoWebGpuAdapter = true,
+            HardwareConcurrency = 8,
+            DeviceMemory = 16,
+            Timezone = "Asia/Tokyo",
+            CanvasSeed = 998877,
+        };
+        var updated = await repo.UpdateAsync(
+            legacyId,
+            new ProfileDraft("Legacy-V1", "OldGroup", null, "from-v1", overrides),
+            ct);
+
+        Assert.NotNull(updated.FingerprintOverrides);
+        Assert.Equal("rtx-4070", updated.FingerprintOverrides.GpuPresetId);
+        Assert.True(updated.FingerprintOverrides.NoWebGpuAdapter);
+        Assert.Equal("Asia/Tokyo", updated.FingerprintOverrides.Timezone);
+        Assert.Equal(998877, updated.FingerprintOverrides.CanvasSeed);
+
+        var reloaded = await repo.GetByIdAsync(legacyId, ct);
+        Assert.Equal(updated.FingerprintOverrides, reloaded?.FingerprintOverrides);
+    }
+
+    /// <summary>
+    /// 回归测试（P1-3 / P1-4）：验证单条条件更新在 <c>expectedUpdatedAt</c> 过期时抛出 <see cref="ProfileConcurrencyException"/>
+    /// 且不覆盖较新修改，已删除行准确抛出 <see cref="KeyNotFoundException"/>，并把并发缺失的代理外键映射为 <see cref="ProxyReferenceNotFoundException"/>。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task UpdateAndCreate_EnforcesOptimisticConcurrencyAndMapsMissingProxyReference()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_tempDir);
+        var db = new SqliteDatabase(paths);
+        await db.InitializeAsync(ct);
+
+        var profiles = new SqliteProfileRepository(db);
+        var proxies = new SqliteProxyRepository(db, new StubSecretProtector());
+
+        var proxy = await proxies.CreateAsync(new ProxyDraft("Race-Proxy", ProxyProtocol.Socks5, "198.51.100.10", 1080), ct);
+        var created = await profiles.CreateAsync(new ProfileDraft("Initial", ProxyId: proxy.Id), ct);
+
+        // 模拟 API 端率先改名并写入自定义指纹覆写。
+        var apiOverrides = new FingerprintOverrides { HardwareConcurrency = 12, MaxTouchPoints = 4 };
+        var newer = await profiles.UpdateAsync(
+            created.Id,
+            new ProfileDraft("Renamed-By-API", "G1", proxy.Id, "api", apiOverrides),
+            created.UpdatedAt,
+            ct);
+        Assert.True(newer.UpdatedAt > created.UpdatedAt);
+
+        // 旧 UI 草稿携带过期的 created.UpdatedAt 试图只改备注：必须拒绝并完整保留 API 写入的名称与覆写。
+        await Assert.ThrowsAsync<ProfileConcurrencyException>(() => profiles.UpdateAsync(
+            created.Id,
+            new ProfileDraft("Initial", null, proxy.Id, "stale-ui-note"),
+            created.UpdatedAt,
+            ct));
+
+        var current = await profiles.GetByIdAsync(created.Id, ct);
+        Assert.NotNull(current);
+        Assert.Equal("Renamed-By-API", current.Name);
+        Assert.Equal(apiOverrides, current.FingerprintOverrides);
+
+        // 删除代理后，新建或更新绑定该已删代理 ID 必须抛出领域异常 ProxyReferenceNotFoundException（而非裸 SqliteException）。
+        Assert.True(await proxies.DeleteAsync(proxy.Id, ct));
+        await Assert.ThrowsAsync<ProxyReferenceNotFoundException>(() => profiles.CreateAsync(
+            new ProfileDraft("Dangling-Create", ProxyId: proxy.Id),
+            ct));
+        await Assert.ThrowsAsync<ProxyReferenceNotFoundException>(() => profiles.UpdateAsync(
+            created.Id,
+            new ProfileDraft("Dangling-Update", ProxyId: proxy.Id),
+            newer.UpdatedAt,
+            ct));
+
+        // 删除环境后，携带旧版本更新必须区分报 KeyNotFoundException，且不得复活行。
+        Assert.True(await profiles.DeleteAsync(created.Id, ct));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => profiles.UpdateAsync(
+            created.Id,
+            new ProfileDraft("Ghost"),
+            newer.UpdatedAt,
+            ct));
+        Assert.Null(await profiles.GetByIdAsync(created.Id, ct));
     }
 
     /// <summary>

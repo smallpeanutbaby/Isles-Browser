@@ -40,11 +40,14 @@ public sealed class MainShellView : Component, IDisposable
     private readonly State<string> _newProfileProxyId = new(CreateProfileDialogView.DirectProxyOptionValue);
     private readonly State<string> _newProfileNotes = new(string.Empty);
     private readonly State<string?> _profileDialogError = new((string?)null);
+    private readonly State<bool> _createProfileBusy = new(false);
 
     private readonly State<bool> _showCreateProxyDialog = new(false);
     private readonly State<string> _newProxyRaw = new(string.Empty);
     private readonly State<string> _newProxyName = new(string.Empty);
     private readonly State<string?> _proxyDialogError = new((string?)null);
+    private readonly State<bool> _createProxyBusy = new(false);
+    private bool _returnToCreateProfileAfterProxy;
 
     private readonly State<bool> _showBatchProxyDialog = new(false);
     private readonly State<string> _batchProxyRaw = new(string.Empty);
@@ -59,7 +62,14 @@ public sealed class MainShellView : Component, IDisposable
     private readonly State<string?> _backupDialogError = new((string?)null);
     private readonly State<bool> _backupBusy = new(false);
     private readonly State<(Guid Id, string Name)?> _pendingDeleteProfile = new(((Guid Id, string Name)?)null);
+    private readonly State<(Guid Id, string Name, IReadOnlyList<Guid> BoundProfileIds, string? Notice, long Generation)?> _pendingDeleteProxy = new(((Guid Id, string Name, IReadOnlyList<Guid> BoundProfileIds, string? Notice, long Generation)?)null);
+    private readonly State<bool> _deleteProxyBusy = new(false);
+    private readonly Ref<Element> _deleteProxyCancelRef = new();
     private readonly State<(Guid Id, string Name)?> _pendingDiskCleanup = new(((Guid Id, string Name)?)null);
+    private readonly State<BrowserProfile?> _editingFingerprintProfile = new((BrowserProfile?)null);
+    private readonly State<FingerprintFormState> _fingerprintForm = new(new FingerprintFormState());
+    private readonly State<string?> _fingerprintDialogError = new((string?)null);
+    private readonly State<bool> _fingerprintDialogBusy = new(false);
 
     private readonly State<string> _kernelPathInput = new(string.Empty);
     private readonly State<string> _ipLookupInput = new(AppSettings.DefaultIpLookupUrl);
@@ -67,6 +77,8 @@ public sealed class MainShellView : Component, IDisposable
     private readonly State<bool> _enableAutomationApi = new(false);
     private readonly State<string> _automationApiPortInput = new("0");
     private readonly State<string?> _automationApiBaseUrl = new((string?)null);
+    private readonly State<bool> _savingKernelSettings = new(false);
+    private readonly State<bool> _savingAutomationSettings = new(false);
     private readonly State<KernelInfo?> _kernelInfo = new((KernelInfo?)null);
     private readonly State<bool> _darkTheme;
     private readonly State<bool> _isMaximized = new(false);
@@ -74,9 +86,15 @@ public sealed class MainShellView : Component, IDisposable
     private readonly State<string?> _statusMessage = new((string?)null);
     private readonly State<AlertTone> _statusTone = new(AlertTone.Info);
     private CancellationTokenSource? _lifecycleCts;
+    private UIHost? _observedHost;
     private int _closing;
+    private long _createProfileOpSeq;
+    private long _createProxyOpSeq;
+    private long _deleteProxyOpSeq;
+    private long _deleteProxyConfirmGen;
     private long _batchProxyOpSeq;
     private long _backupOpSeq;
+    private long _fingerprintOpSeq;
 
     /// <summary>
     /// 初始化桌面端主壳子视图。
@@ -126,6 +144,12 @@ public sealed class MainShellView : Component, IDisposable
     public void Dispose()
     {
         _controller.SessionsChanged -= OnLauncherSessionsChanged;
+        var host = Interlocked.Exchange(ref _observedHost, null);
+        if (host is not null)
+        {
+            host.WindowStateChanged -= OnHostWindowStateChanged;
+        }
+
         var cts = Interlocked.Exchange(ref _lifecycleCts, null);
         if (cts is not null)
         {
@@ -142,7 +166,7 @@ public sealed class MainShellView : Component, IDisposable
     }
 
     /// <summary>
-    /// 组件挂载时绑定 Arc 主题、订阅会话状态事件并异步加载工作区初始数据。
+    /// 组件挂载时绑定 Arc 主题、订阅会话与窗口状态事件并异步加载工作区初始数据。
     /// </summary>
     protected override void OnMount()
     {
@@ -154,6 +178,19 @@ public sealed class MainShellView : Component, IDisposable
         if (Root is not null)
         {
             ArcTheme.Attach(Root);
+        }
+
+        var host = Root?.Host;
+        var prevHost = Interlocked.Exchange(ref _observedHost, host);
+        if (prevHost is not null)
+        {
+            prevHost.WindowStateChanged -= OnHostWindowStateChanged;
+        }
+
+        if (host is not null)
+        {
+            host.WindowStateChanged += OnHostWindowStateChanged;
+            _isMaximized.Value = host.Window.WindowState == AwAUI.Platform.WindowState.Maximized;
         }
 
         _controller.SessionsChanged -= OnLauncherSessionsChanged;
@@ -229,12 +266,23 @@ public sealed class MainShellView : Component, IDisposable
             });
         }
 
+        var profilesSnapshot = _profileItems.Value;
+        var proxiesSnapshot = _proxyItems.Value;
+        var boundProfileCounts = new Dictionary<Guid, int>();
+        foreach (var profile in profilesSnapshot)
+        {
+            if (profile.ProxyId is Guid boundProxyId)
+            {
+                boundProfileCounts[boundProxyId] = boundProfileCounts.GetValueOrDefault(boundProxyId) + 1;
+            }
+        }
+
         mainChildren.Add(section switch
         {
             NavSection.Profiles => ProfilesPageView.Build(
                 locale,
-                _profileItems.Value,
-                _proxyItems.Value,
+                profilesSnapshot,
+                proxiesSnapshot,
                 _runningSessions.Value,
                 _launchingIds.Value,
                 kernel is not null,
@@ -245,17 +293,19 @@ public sealed class MainShellView : Component, IDisposable
                 OpenCreateProfileDialog,
                 p => { _ = LaunchProfileAsync(p); },
                 p => { _ = LaunchProfileCheckupAsync(p); },
+                OpenFingerprintEditor,
                 (id, name) => { _ = StopProfileAsync(id, name); },
                 RequestDeleteProfile),
             NavSection.Proxies => ProxiesPageView.Build(
                 locale,
-                _proxyItems.Value,
+                proxiesSnapshot,
+                boundProfileCounts,
                 _proxySearch.Value,
                 v => _proxySearch.Value = v,
                 () => { _ = RefreshListsAsync(); },
                 OpenBatchProxyDialog,
                 OpenCreateProxyDialog,
-                (id, name) => { _ = DeleteProxyAsync(id, name); }),
+                RequestDeleteProxy),
             NavSection.Settings => SettingsPageView.Build(
                 locale,
                 _languagePreference.Value,
@@ -269,6 +319,8 @@ public sealed class MainShellView : Component, IDisposable
                 _automationApiBaseUrl.Value,
                 _controller.AutomationDiscoveryPath,
                 _controller.DataDirectory,
+                _savingKernelSettings.Value,
+                _savingAutomationSettings.Value,
                 OnLanguageChanged,
                 OnThemeToggled,
                 v => _kernelPathInput.Value = v,
@@ -284,17 +336,67 @@ public sealed class MainShellView : Component, IDisposable
         mainChildren.Add(CreateProfileDialogView.Build(
             locale,
             _showCreateProfileDialog.Value,
-            _proxyItems.Value,
+            proxiesSnapshot,
             _newProfileName.Value,
             _newProfileGroup.Value,
             _newProfileProxyId.Value,
             _newProfileNotes.Value,
             _profileDialogError.Value,
-            open => _showCreateProfileDialog.Value = open,
-            v => _newProfileName.Value = v,
-            v => _newProfileGroup.Value = v,
-            v => _newProfileProxyId.Value = v,
-            v => _newProfileNotes.Value = v,
+            _createProfileBusy.Value,
+            open =>
+            {
+                if (!open)
+                {
+                    Interlocked.Increment(ref _createProfileOpSeq);
+                    Reactive.Batch(() =>
+                    {
+                        _showCreateProfileDialog.Value = false;
+                        _createProfileBusy.Value = false;
+                        _newProfileName.Value = string.Empty;
+                        _newProfileGroup.Value = string.Empty;
+                        _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
+                        _newProfileNotes.Value = string.Empty;
+                        _profileDialogError.Value = null;
+                    });
+                }
+                else
+                {
+                    _showCreateProfileDialog.Value = true;
+                }
+            },
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _newProfileName.Value = v;
+                    _profileDialogError.Value = null;
+                });
+            },
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _newProfileGroup.Value = v;
+                    _profileDialogError.Value = null;
+                });
+            },
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _newProfileProxyId.Value = v;
+                    _profileDialogError.Value = null;
+                });
+            },
+            OpenQuickCreateProxyFromProfile,
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _newProfileNotes.Value = v;
+                    _profileDialogError.Value = null;
+                });
+            },
             () => { _ = CreateProfileAsync(); }));
 
         mainChildren.Add(CreateProxyDialogView.Build(
@@ -303,9 +405,48 @@ public sealed class MainShellView : Component, IDisposable
             _newProxyRaw.Value,
             _newProxyName.Value,
             _proxyDialogError.Value,
-            open => _showCreateProxyDialog.Value = open,
-            v => _newProxyRaw.Value = v,
-            v => _newProxyName.Value = v,
+            _createProxyBusy.Value,
+            open =>
+            {
+                if (!open)
+                {
+                    Interlocked.Increment(ref _createProxyOpSeq);
+                    var shouldReturn = _returnToCreateProfileAfterProxy;
+                    _returnToCreateProfileAfterProxy = false;
+                    Reactive.Batch(() =>
+                    {
+                        _showCreateProxyDialog.Value = false;
+                        _createProxyBusy.Value = false;
+                        _newProxyRaw.Value = string.Empty;
+                        _newProxyName.Value = string.Empty;
+                        _proxyDialogError.Value = null;
+                        if (shouldReturn)
+                        {
+                            _showCreateProfileDialog.Value = true;
+                        }
+                    });
+                }
+                else
+                {
+                    _showCreateProxyDialog.Value = true;
+                }
+            },
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _newProxyRaw.Value = v;
+                    _proxyDialogError.Value = null;
+                });
+            },
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _newProxyName.Value = v;
+                    _proxyDialogError.Value = null;
+                });
+            },
             () => { _ = CreateProxyAsync(); }));
 
         mainChildren.Add(BatchProxyImportDialogView.Build(
@@ -323,6 +464,7 @@ public sealed class MainShellView : Component, IDisposable
                     {
                         _showBatchProxyDialog.Value = false;
                         _batchProxyBusy.Value = false;
+                        _batchProxyRaw.Value = string.Empty;
                         _batchProxyError.Value = null;
                     });
                 }
@@ -331,7 +473,14 @@ public sealed class MainShellView : Component, IDisposable
                     _showBatchProxyDialog.Value = true;
                 }
             },
-            v => _batchProxyRaw.Value = v,
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _batchProxyRaw.Value = v;
+                    _batchProxyError.Value = null;
+                });
+            },
             () => { _ = ImportBatchProxiesAsync(); }));
 
         mainChildren.Add(WorkspaceBackupDialogView.Build(
@@ -366,10 +515,57 @@ public sealed class MainShellView : Component, IDisposable
                 _backupImportMode.Value = importMode;
                 _backupDialogError.Value = null;
             },
-            v => _backupFilePath.Value = v,
-            v => _backupPassphrase.Value = v,
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _backupFilePath.Value = v;
+                    _backupDialogError.Value = null;
+                });
+            },
+            v =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _backupPassphrase.Value = v;
+                    _backupDialogError.Value = null;
+                });
+            },
             v => _backupIncludePasswords.Value = v,
             () => { _ = ExecuteBackupActionAsync(); }));
+
+        var editingProfile = _editingFingerprintProfile.Value;
+        mainChildren.Add(FingerprintEditorDialogView.Build(
+            locale,
+            editingProfile,
+            _fingerprintForm.Value,
+            proxiesSnapshot,
+            kernel?.Version,
+            editingProfile is not null && _runningSessions.Value.ContainsKey(editingProfile.Id),
+            _fingerprintDialogError.Value,
+            _fingerprintDialogBusy.Value,
+            open =>
+            {
+                if (!open)
+                {
+                    Interlocked.Increment(ref _fingerprintOpSeq);
+                    Reactive.Batch(() =>
+                    {
+                        _editingFingerprintProfile.Value = null;
+                        _fingerprintDialogError.Value = null;
+                        _fingerprintDialogBusy.Value = false;
+                    });
+                }
+            },
+            updatedForm =>
+            {
+                Reactive.Batch(() =>
+                {
+                    _fingerprintForm.Value = updatedForm;
+                    _fingerprintDialogError.Value = null;
+                });
+            },
+            () => { _ = SaveFingerprintEditorAsync(); }));
 
         var pendingDelete = _pendingDeleteProfile.Value;
         mainChildren.Add(DeleteProfileDialogView.Build(
@@ -389,6 +585,39 @@ public sealed class MainShellView : Component, IDisposable
                 {
                     _pendingDeleteProfile.Value = null;
                     _ = DeleteProfileAsync(target.Id, target.Name);
+                }
+            }));
+
+        var pendingProxyDelete = _pendingDeleteProxy.Value;
+        var renderedProxyDelete = pendingProxyDelete;
+        mainChildren.Add(DeleteProxyDialogView.Build(
+            locale,
+            renderedProxyDelete.HasValue,
+            renderedProxyDelete?.Name ?? string.Empty,
+            renderedProxyDelete?.BoundProfileIds.Count ?? 0,
+            renderedProxyDelete?.Notice,
+            _deleteProxyBusy.Value,
+            renderedProxyDelete?.Generation ?? 0,
+            _deleteProxyCancelRef,
+            open =>
+            {
+                if (!open)
+                {
+                    Interlocked.Increment(ref _deleteProxyOpSeq);
+                    Interlocked.Increment(ref _deleteProxyConfirmGen);
+                    Reactive.Batch(() =>
+                    {
+                        _pendingDeleteProxy.Value = null;
+                        _deleteProxyBusy.Value = false;
+                    });
+                }
+            },
+            () =>
+            {
+                // 严格按当前已渲染快照代次提交确认，拒绝陈旧按钮回调或同帧未重绘的重复触发冒用新快照。
+                if (renderedProxyDelete is { } snapshot)
+                {
+                    _ = ConfirmDeleteProxyAsync(snapshot.Id, snapshot.Name, snapshot.BoundProfileIds, snapshot.Generation);
                 }
             }));
 
@@ -453,6 +682,8 @@ public sealed class MainShellView : Component, IDisposable
     /// </summary>
     private void OpenCreateProfileDialog()
     {
+        Interlocked.Increment(ref _createProfileOpSeq);
+        _returnToCreateProfileAfterProxy = false;
         Reactive.Batch(() =>
         {
             _newProfileName.Value = string.Empty;
@@ -460,6 +691,7 @@ public sealed class MainShellView : Component, IDisposable
             _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
             _newProfileNotes.Value = string.Empty;
             _profileDialogError.Value = null;
+            _createProfileBusy.Value = false;
             _showCreateProfileDialog.Value = true;
         });
     }
@@ -469,11 +701,32 @@ public sealed class MainShellView : Component, IDisposable
     /// </summary>
     private void OpenCreateProxyDialog()
     {
+        Interlocked.Increment(ref _createProxyOpSeq);
+        _returnToCreateProfileAfterProxy = false;
         Reactive.Batch(() =>
         {
             _newProxyRaw.Value = string.Empty;
             _newProxyName.Value = string.Empty;
             _proxyDialogError.Value = null;
+            _createProxyBusy.Value = false;
+            _showCreateProxyDialog.Value = true;
+        });
+    }
+
+    /// <summary>
+    /// 从“创建浏览器环境”弹窗内快捷唤起“添加上游代理”弹窗，保留当前草稿并在保存后自动选中新建代理。
+    /// </summary>
+    private void OpenQuickCreateProxyFromProfile()
+    {
+        Interlocked.Increment(ref _createProxyOpSeq);
+        _returnToCreateProfileAfterProxy = true;
+        Reactive.Batch(() =>
+        {
+            _showCreateProfileDialog.Value = false;
+            _newProxyRaw.Value = string.Empty;
+            _newProxyName.Value = string.Empty;
+            _proxyDialogError.Value = null;
+            _createProxyBusy.Value = false;
             _showCreateProxyDialog.Value = true;
         });
     }
@@ -595,6 +848,155 @@ public sealed class MainShellView : Component, IDisposable
     }
 
     /// <summary>
+    /// 打开指定环境的“自定义指纹细粒度微调”弹窗并载入当前配置。
+    /// </summary>
+    /// <param name="profile">目标浏览器环境。</param>
+    private void OpenFingerprintEditor(BrowserProfile profile)
+    {
+        Interlocked.Increment(ref _fingerprintOpSeq);
+        Reactive.Batch(() =>
+        {
+            _editingFingerprintProfile.Value = profile;
+            _fingerprintForm.Value = FingerprintFormState.FromProfile(profile);
+            _fingerprintDialogError.Value = null;
+            _fingerprintDialogBusy.Value = false;
+        });
+    }
+
+    /// <summary>
+    /// 校验并持久化自定义指纹细粒度微调结果，刷新环境列表并通知用户。
+    /// </summary>
+    /// <returns>保存完成后的异步任务。</returns>
+    private async Task SaveFingerprintEditorAsync()
+    {
+        var target = _editingFingerprintProfile.Peek();
+        if (target is null || _fingerprintDialogBusy.Peek())
+        {
+            return;
+        }
+
+        ProfileDraft draft;
+        try
+        {
+            draft = _fingerprintForm.Peek().BuildDraft();
+        }
+        catch (ArgumentException ex)
+        {
+            _fingerprintDialogError.Value = ex.Message;
+            return;
+        }
+
+        var opSeq = Interlocked.Increment(ref _fingerprintOpSeq);
+        _fingerprintDialogBusy.Value = true;
+        _fingerprintDialogError.Value = null;
+        var ct = GetLifecycleToken();
+        try
+        {
+            var kernelVersion = _kernelInfo.Peek()?.Version;
+            var (saved, updatedList) = await _controller.UpdateProfileAsync(
+                target.Id,
+                draft,
+                kernelVersion,
+                expectedUpdatedAt: target.UpdatedAt,
+                cancellationToken: ct).ConfigureAwait(false);
+            var isRunning = _runningSessions.Peek().ContainsKey(saved.Id);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                if (Volatile.Read(ref _fingerprintOpSeq) != opSeq)
+                {
+                    _profileItems.Value = updatedList;
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _editingFingerprintProfile.Value = null;
+                    _fingerprintDialogBusy.Value = false;
+                    _fingerprintDialogError.Value = null;
+                    _profileItems.Value = updatedList;
+                    _statusTone.Value = AlertTone.Success;
+                    _statusMessage.Value = isRunning
+                        ? ShellLocalization.Tf(ActiveLocale, "profiles.fingerprintSavedRunning", saved.Name)
+                        : ShellLocalization.Tf(ActiveLocale, "profiles.fingerprintSaved", saved.Name);
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is ProfileConcurrencyException or KeyNotFoundException)
+        {
+            try
+            {
+                var (latestProfiles, latestProxies) = await _controller.RefreshListsAsync(ct).ConfigureAwait(false);
+                var reloaded = latestProfiles.FirstOrDefault(p => p.Id == target.Id);
+                RunOnUi(() =>
+                {
+                    if (!IsMounted || Volatile.Read(ref _fingerprintOpSeq) != opSeq)
+                    {
+                        return;
+                    }
+
+                    Reactive.Batch(() =>
+                    {
+                        _profileItems.Value = latestProfiles;
+                        _proxyItems.Value = latestProxies;
+                        _fingerprintDialogBusy.Value = false;
+                        if (reloaded is not null)
+                        {
+                            _editingFingerprintProfile.Value = reloaded;
+                            _fingerprintForm.Value = FingerprintFormState.FromProfile(reloaded);
+                            _fingerprintDialogError.Value = ShellLocalization.T(ActiveLocale, "dialog.fp.concurrencyConflict");
+                        }
+                        else
+                        {
+                            _editingFingerprintProfile.Value = null;
+                            _fingerprintDialogError.Value = null;
+                            _statusTone.Value = AlertTone.Warning;
+                            _statusMessage.Value = ShellLocalization.T(ActiveLocale, "dialog.fp.deletedConcurrently");
+                        }
+                    });
+                });
+            }
+            catch (Exception reloadEx) when (IsRecoverableUiException(reloadEx))
+            {
+                DesktopLog.UpdateProfileUiFailed(_logger, reloadEx, target.Id);
+                RunOnUi(() =>
+                {
+                    if (IsMounted && Volatile.Read(ref _fingerprintOpSeq) == opSeq)
+                    {
+                        Reactive.Batch(() =>
+                        {
+                            _fingerprintDialogBusy.Value = false;
+                            _fingerprintDialogError.Value = ShellLocalization.T(ActiveLocale, "dialog.fp.concurrencyReloadFailed");
+                        });
+                    }
+                });
+            }
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.UpdateProfileUiFailed(_logger, ex, target.Id);
+            RunOnUi(() =>
+            {
+                if (IsMounted && Volatile.Read(ref _fingerprintOpSeq) == opSeq)
+                {
+                    Reactive.Batch(() =>
+                    {
+                        _fingerprintDialogBusy.Value = false;
+                        _fingerprintDialogError.Value = ex.Message;
+                    });
+                }
+            });
+        }
+    }
+
+    /// <summary>
     /// 创建新浏览器环境并更新界面。
     /// </summary>
     /// <returns>
@@ -602,6 +1004,11 @@ public sealed class MainShellView : Component, IDisposable
     /// </returns>
     private async Task CreateProfileAsync()
     {
+        if (_createProfileBusy.Peek())
+        {
+            return;
+        }
+
         var ct = GetLifecycleToken();
         var rawName = _newProfileName.Peek();
         if (string.IsNullOrWhiteSpace(rawName))
@@ -610,6 +1017,9 @@ public sealed class MainShellView : Component, IDisposable
             return;
         }
 
+        var opSeq = Interlocked.Increment(ref _createProfileOpSeq);
+        _createProfileBusy.Value = true;
+        _profileDialogError.Value = null;
         try
         {
             var selectedProxy = _newProfileProxyId.Peek();
@@ -623,9 +1033,20 @@ public sealed class MainShellView : Component, IDisposable
                     return;
                 }
 
+                if (Volatile.Read(ref _createProfileOpSeq) != opSeq)
+                {
+                    _profileItems.Value = updated;
+                    return;
+                }
+
                 Reactive.Batch(() =>
                 {
+                    _createProfileBusy.Value = false;
                     _showCreateProfileDialog.Value = false;
+                    _newProfileName.Value = string.Empty;
+                    _newProfileGroup.Value = string.Empty;
+                    _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
+                    _newProfileNotes.Value = string.Empty;
                     _profileDialogError.Value = null;
                     _profileItems.Value = updated;
                     _statusTone.Value = AlertTone.Success;
@@ -641,9 +1062,13 @@ public sealed class MainShellView : Component, IDisposable
             DesktopLog.CreateProfileUiFailed(_logger, ex);
             RunOnUi(() =>
             {
-                if (IsMounted)
+                if (IsMounted && Volatile.Read(ref _createProfileOpSeq) == opSeq)
                 {
-                    _profileDialogError.Value = ex.Message;
+                    Reactive.Batch(() =>
+                    {
+                        _createProfileBusy.Value = false;
+                        _profileDialogError.Value = ex.Message;
+                    });
                 }
             });
         }
@@ -796,11 +1221,16 @@ public sealed class MainShellView : Component, IDisposable
     }
 
     /// <summary>
-    /// 解析并新增单条上游代理。
+    /// 解析并新增单条上游代理（防双击重复提交，且支持从创建环境弹窗快捷返回并自动选中）。
     /// </summary>
     /// <returns>添加完成后的异步任务。</returns>
     private async Task CreateProxyAsync()
     {
+        if (_createProxyBusy.Peek())
+        {
+            return;
+        }
+
         var ct = GetLifecycleToken();
         if (!ProxyParser.TryParse(_newProxyRaw.Peek(), out var draft, out var error) || draft is null)
         {
@@ -817,6 +1247,9 @@ public sealed class MainShellView : Component, IDisposable
             draft = draft with { Name = customName };
         }
 
+        var opSeq = Interlocked.Increment(ref _createProxyOpSeq);
+        _createProxyBusy.Value = true;
+        _proxyDialogError.Value = null;
         try
         {
             var (created, updated) = await _controller.CreateProxyAsync(draft, ct).ConfigureAwait(false);
@@ -827,11 +1260,29 @@ public sealed class MainShellView : Component, IDisposable
                     return;
                 }
 
+                if (Volatile.Read(ref _createProxyOpSeq) != opSeq)
+                {
+                    _proxyItems.Value = updated;
+                    return;
+                }
+
+                var shouldReturn = _returnToCreateProfileAfterProxy;
+                _returnToCreateProfileAfterProxy = false;
+
                 Reactive.Batch(() =>
                 {
+                    _createProxyBusy.Value = false;
                     _showCreateProxyDialog.Value = false;
+                    _newProxyRaw.Value = string.Empty;
+                    _newProxyName.Value = string.Empty;
                     _proxyDialogError.Value = null;
                     _proxyItems.Value = updated;
+                    if (shouldReturn)
+                    {
+                        _newProfileProxyId.Value = created.Id.ToString("D");
+                        _showCreateProfileDialog.Value = true;
+                    }
+
                     _statusTone.Value = AlertTone.Success;
                     _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "proxies.created", created.Name);
                 });
@@ -845,39 +1296,68 @@ public sealed class MainShellView : Component, IDisposable
             DesktopLog.CreateProxyUiFailed(_logger, ex);
             RunOnUi(() =>
             {
-                if (IsMounted)
+                if (IsMounted && Volatile.Read(ref _createProxyOpSeq) == opSeq)
                 {
-                    _proxyDialogError.Value = ex.Message;
+                    Reactive.Batch(() =>
+                    {
+                        _createProxyBusy.Value = false;
+                        _proxyDialogError.Value = ex.Message;
+                    });
                 }
             });
         }
     }
 
     /// <summary>
-    /// 删除上游代理并同步刷新代理池与环境列表。
+    /// 触发“删除上游代理”前的最新绑定查询并打开二次确认对话框。
     /// </summary>
     /// <param name="id">代理唯一标识。</param>
     /// <param name="name">代理显示名称。</param>
-    /// <returns>删除完成后的异步任务。</returns>
-    private async Task DeleteProxyAsync(Guid id, string name)
+    /// <param name="cachedBoundCount">列表缓存中的绑定计数（仅作占位，打开前以数据库实时查询为准）。</param>
+    private void RequestDeleteProxy(Guid id, string name, int cachedBoundCount)
+    {
+        _ = cachedBoundCount;
+        _ = OpenDeleteProxyDialogAsync(id, name);
+    }
+
+    /// <summary>
+    /// 从本地 SQLite 读取该代理的最新绑定环境集合后打开删除确认弹窗，杜绝使用过期界面缓存。
+    /// </summary>
+    /// <param name="id">代理唯一标识。</param>
+    /// <param name="name">代理显示名称。</param>
+    /// <returns>弹窗准备完成后的异步任务。</returns>
+    private async Task OpenDeleteProxyDialogAsync(Guid id, string name)
     {
         var ct = GetLifecycleToken();
+        var opSeq = Interlocked.Increment(ref _deleteProxyOpSeq);
         try
         {
-            var (updatedProxies, updatedProfiles) = await _controller.DeleteProxyAsync(id, ct).ConfigureAwait(false);
+            var boundIds = await _controller.GetBoundProfileIdsAsync(id, ct).ConfigureAwait(false);
+            var (profiles, proxies) = await _controller.RefreshListsAsync(ct).ConfigureAwait(false);
+            var existing = proxies.FirstOrDefault(p => p.Id == id);
             RunOnUi(() =>
             {
-                if (ct.IsCancellationRequested || !IsMounted)
+                if (ct.IsCancellationRequested || !IsMounted || Volatile.Read(ref _deleteProxyOpSeq) != opSeq)
                 {
                     return;
                 }
 
                 Reactive.Batch(() =>
                 {
-                    _proxyItems.Value = updatedProxies;
-                    _profileItems.Value = updatedProfiles;
-                    _statusTone.Value = AlertTone.Info;
-                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "proxies.deleted", name);
+                    _profileItems.Value = profiles;
+                    _proxyItems.Value = proxies;
+                    _deleteProxyBusy.Value = false;
+                    if (existing is null)
+                    {
+                        _pendingDeleteProxy.Value = null;
+                        _statusTone.Value = AlertTone.Info;
+                        _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "proxies.alreadyDeleted", name);
+                    }
+                    else
+                    {
+                        var confirmGen = Interlocked.Increment(ref _deleteProxyConfirmGen);
+                        _pendingDeleteProxy.Value = (id, existing.Name, boundIds, null, confirmGen);
+                    }
                 });
             });
         }
@@ -892,12 +1372,140 @@ public sealed class MainShellView : Component, IDisposable
     }
 
     /// <summary>
+    /// 在单个写事务内校验代理绑定集合与确认快照完全一致后再执行删除；若并发期间绑定已变则推进确认代次、
+    /// 将键盘焦点移回安全的取消按钮并刷新最新绑定提示，要求用户执行一次新的明确确认。
+    /// </summary>
+    /// <param name="id">代理唯一标识。</param>
+    /// <param name="name">代理显示名称。</param>
+    /// <param name="expectedBoundProfileIds">用户确认时看到的绑定环境标识快照。</param>
+    /// <param name="expectedGeneration">触发按钮所属的已渲染确认快照代次。</param>
+    /// <returns>删除校验或提交完成后的异步任务。</returns>
+    private async Task ConfirmDeleteProxyAsync(
+        Guid id,
+        string name,
+        IReadOnlyList<Guid> expectedBoundProfileIds,
+        long expectedGeneration)
+    {
+        if (_deleteProxyBusy.Peek())
+        {
+            return;
+        }
+
+        if (_pendingDeleteProxy.Peek() is not { } activeTarget ||
+            activeTarget.Id != id ||
+            activeTarget.Generation != expectedGeneration)
+        {
+            return;
+        }
+
+        var ct = GetLifecycleToken();
+        var opSeq = Interlocked.Increment(ref _deleteProxyOpSeq);
+        _deleteProxyBusy.Value = true;
+        try
+        {
+            var result = await _controller.DeleteProxyIfBindingsMatchAsync(id, expectedBoundProfileIds, ct).ConfigureAwait(false);
+            var deletedIdText = id.ToString("D");
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                if (Volatile.Read(ref _deleteProxyOpSeq) != opSeq)
+                {
+                    if (result.UpdatedProxies is not null)
+                    {
+                        _proxyItems.Value = result.UpdatedProxies;
+                    }
+
+                    if (result.UpdatedProfiles is not null)
+                    {
+                        _profileItems.Value = result.UpdatedProfiles;
+                    }
+
+                    return;
+                }
+
+                long? conflictNextGen = null;
+                Reactive.Batch(() =>
+                {
+                    _deleteProxyBusy.Value = false;
+                    if (result.UpdatedProxies is not null)
+                    {
+                        _proxyItems.Value = result.UpdatedProxies;
+                    }
+
+                    if (result.UpdatedProfiles is not null)
+                    {
+                        _profileItems.Value = result.UpdatedProfiles;
+                    }
+
+                    if (result.Status == ProxyDeleteStatus.BindingsChanged)
+                    {
+                        var nextGen = Interlocked.Increment(ref _deleteProxyConfirmGen);
+                        conflictNextGen = nextGen;
+                        var notice = ShellLocalization.Tf(ActiveLocale, "dialog.deleteProxy.bindingsChanged", result.CurrentBoundProfileIds.Count);
+                        _pendingDeleteProxy.Value = (id, name, result.CurrentBoundProfileIds, notice, nextGen);
+                        return;
+                    }
+
+                    _pendingDeleteProxy.Value = null;
+                    if (string.Equals(_newProfileProxyId.Peek(), deletedIdText, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
+                    }
+
+                    _statusTone.Value = AlertTone.Info;
+                    _statusMessage.Value = result.Status == ProxyDeleteStatus.Deleted
+                        ? ShellLocalization.Tf(ActiveLocale, "proxies.deleted", name)
+                        : ShellLocalization.Tf(ActiveLocale, "proxies.alreadyDeleted", name);
+                });
+
+                if (conflictNextGen is { } expectedConflictGen)
+                {
+                    // 立即将焦点移至安全的“取消”按钮并在布局完成后复核，防止长按 Enter 自动重复或残留焦点误删新绑定集合。
+                    _deleteProxyCancelRef.Current?.Focus();
+                    Root?.RequestAfterLayout(() =>
+                    {
+                        if (IsMounted && _pendingDeleteProxy.Peek() is { } current && current.Generation == expectedConflictGen)
+                        {
+                            _deleteProxyCancelRef.Current?.Focus();
+                        }
+                    });
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.DeleteProxyUiFailed(_logger, ex, id);
+            RunOnUi(() =>
+            {
+                if (IsMounted && Volatile.Read(ref _deleteProxyOpSeq) == opSeq)
+                {
+                    _deleteProxyBusy.Value = false;
+                }
+            });
+            Notify(AlertTone.Danger, ex.Message);
+        }
+    }
+
+    /// <summary>
     /// 原子保存内核路径与出口 IP 查询接口并重新探测可用内核。
     /// </summary>
     /// <returns>保存与检测完成后的异步任务。</returns>
     private async Task SaveSettingsAsync()
     {
+        if (_savingKernelSettings.Peek())
+        {
+            return;
+        }
+
         var ct = GetLifecycleToken();
+        _savingKernelSettings.Value = true;
         try
         {
             var detected = await _controller.SaveKernelAndLookupSettingsAsync(
@@ -931,6 +1539,16 @@ public sealed class MainShellView : Component, IDisposable
             DesktopLog.SaveSettingsFailed(_logger, ex);
             Notify(AlertTone.Danger, ShellLocalization.Tf(ActiveLocale, "error.saveSettingsFailed", ex.Message));
         }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _savingKernelSettings.Value = false;
+                }
+            });
+        }
     }
 
     /// <summary>
@@ -939,6 +1557,11 @@ public sealed class MainShellView : Component, IDisposable
     /// <returns>保存与应用完成后的异步任务。</returns>
     private async Task SaveAutomationSettingsAsync()
     {
+        if (_savingAutomationSettings.Peek())
+        {
+            return;
+        }
+
         var ct = GetLifecycleToken();
         var rawPort = _automationApiPortInput.Peek().Trim();
         var parsedPort = 0;
@@ -950,6 +1573,7 @@ public sealed class MainShellView : Component, IDisposable
             return;
         }
 
+        _savingAutomationSettings.Value = true;
         try
         {
             var enableCdp = _enableRemoteDebugging.Peek();
@@ -967,6 +1591,7 @@ public sealed class MainShellView : Component, IDisposable
                 var locale = ActiveLocale;
                 Reactive.Batch(() =>
                 {
+                    _automationApiPortInput.Value = parsedPort.ToString(CultureInfo.InvariantCulture);
                     _automationApiBaseUrl.Value = baseUrl;
                     _statusTone.Value = AlertTone.Success;
                     _statusMessage.Value = !string.IsNullOrWhiteSpace(baseUrl)
@@ -995,6 +1620,16 @@ public sealed class MainShellView : Component, IDisposable
                     _statusTone.Value = AlertTone.Danger;
                     _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "error.saveSettingsFailed", ex.Message);
                 });
+            });
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _savingAutomationSettings.Value = false;
+                }
             });
         }
     }
@@ -1077,6 +1712,7 @@ public sealed class MainShellView : Component, IDisposable
                 {
                     _batchProxyBusy.Value = false;
                     _showBatchProxyDialog.Value = false;
+                    _batchProxyRaw.Value = string.Empty;
                     _batchProxyError.Value = null;
                     _proxyItems.Value = updatedProxies;
                     _statusTone.Value = outcome.Errors.Count == 0 ? AlertTone.Success : AlertTone.Warning;
@@ -1338,7 +1974,7 @@ public sealed class MainShellView : Component, IDisposable
     }
 
     /// <summary>
-    /// 停止运行中的指定浏览器环境。
+    /// 停止运行中的指定浏览器环境，并对停机成功、已停止与停机失败分别给出明确界面提示。
     /// </summary>
     /// <param name="profileId">环境唯一标识。</param>
     /// <param name="profileName">环境显示名称。</param>
@@ -1348,9 +1984,20 @@ public sealed class MainShellView : Component, IDisposable
         var ct = GetLifecycleToken();
         try
         {
-            if (await _controller.StopProfileAsync(profileId, ct).ConfigureAwait(false))
+            var outcome = await _controller.StopProfileWithOutcomeAsync(profileId, ct).ConfigureAwait(false);
+            switch (outcome)
             {
-                Notify(AlertTone.Info, ShellLocalization.Tf(ActiveLocale, "profiles.stopped", profileName));
+                case ProfileStopOutcome.Stopped:
+                    Notify(AlertTone.Info, ShellLocalization.Tf(ActiveLocale, "profiles.stopped", profileName));
+                    break;
+                case ProfileStopOutcome.NotRunning:
+                    OnLauncherSessionsChanged(this, EventArgs.Empty);
+                    Notify(AlertTone.Info, ShellLocalization.Tf(ActiveLocale, "profiles.alreadyStopped", profileName));
+                    break;
+                default:
+                    OnLauncherSessionsChanged(this, EventArgs.Empty);
+                    Notify(AlertTone.Danger, ShellLocalization.Tf(ActiveLocale, "profiles.stopFailed", profileName));
+                    break;
             }
         }
         catch (OperationCanceledException)
@@ -1361,6 +2008,22 @@ public sealed class MainShellView : Component, IDisposable
             DesktopLog.StopUiFailed(_logger, ex, profileId);
             Notify(AlertTone.Danger, ex.Message);
         }
+    }
+
+    /// <summary>
+    /// 响应宿主窗口状态变化（含双击标题栏与系统快捷键贴靠），同步标题栏最大化/还原图标。
+    /// </summary>
+    /// <param name="state">最新窗口状态。</param>
+    private void OnHostWindowStateChanged(AwAUI.Platform.WindowState state)
+    {
+        var maximized = state == AwAUI.Platform.WindowState.Maximized;
+        RunOnUi(() =>
+        {
+            if (IsMounted && _isMaximized.Peek() != maximized)
+            {
+                _isMaximized.Value = maximized;
+            }
+        });
     }
 
     /// <summary>

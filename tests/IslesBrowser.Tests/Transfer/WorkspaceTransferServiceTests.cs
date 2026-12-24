@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Infrastructure.Security;
 using IslesBrowser.Infrastructure.Storage;
@@ -198,6 +199,52 @@ public sealed class WorkspaceTransferServiceTests : IDisposable
         Assert.Equal(1, outcome.ImportedCount);
         var err = Assert.Single(outcome.Errors);
         Assert.Equal(4, err.LineNumber);
+    }
+
+    /// <summary>
+    /// 验证加密工作区备份导出与跨机恢复完整保留环境的细粒度自定义指纹覆写配置。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task ExportAndImport_PreservesCustomFingerprintOverrides()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var srcDb = new SqliteDatabase(new AppPaths(_sourceDir));
+        await srcDb.InitializeAsync(ct);
+        var srcProtector = new TaggedSecretProtector("M1:");
+        var srcProfiles = new SqliteProfileRepository(srcDb);
+        var srcProxies = new SqliteProxyRepository(srcDb, srcProtector);
+        var srcTransfer = new WorkspaceTransferService(srcDb, srcProtector, srcProfiles, srcProxies);
+
+        var custom = new FingerprintOverrides
+        {
+            GpuPresetId = "iris-xe",
+            HardwareConcurrency = 12,
+            DeviceMemory = 16,
+            ScreenWidth = 2560,
+            ScreenHeight = 1440,
+            DevicePixelRatio = 1.25,
+            RegionCode = "GB",
+            Timezone = "Europe/London",
+            CanvasSeed = 54321,
+        };
+        await srcProfiles.CreateAsync(new ProfileDraft("UK-Custom", "EU", null, "tuned", custom), ct);
+
+        var archive = await srcTransfer.ExportEncryptedBackupAsync("pass-123456", includeProxyPasswords: true, ct);
+
+        var dstDb = new SqliteDatabase(new AppPaths(_destDir));
+        await dstDb.InitializeAsync(ct);
+        var dstProtector = new TaggedSecretProtector("M2:");
+        var dstProfiles = new SqliteProfileRepository(dstDb);
+        var dstProxies = new SqliteProxyRepository(dstDb, dstProtector);
+        var dstTransfer = new WorkspaceTransferService(dstDb, dstProtector, dstProfiles, dstProxies);
+
+        var res = await dstTransfer.ImportEncryptedBackupAsync(archive, "pass-123456", ct);
+        Assert.Equal(1, res.ImportedProfiles);
+
+        var imported = Assert.Single(await dstProfiles.ListAsync(ct));
+        Assert.Equal("UK-Custom", imported.Name);
+        Assert.Equal(custom, imported.FingerprintOverrides);
     }
 
     /// <summary>

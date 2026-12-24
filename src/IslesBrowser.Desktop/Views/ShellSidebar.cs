@@ -2,9 +2,11 @@ using System.Globalization;
 using AwA.Arc;
 using AwAUI.Svg;
 using AwAUI.UI;
+using IslesBrowser.Core;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Desktop.Localization;
 using ArcStatusDot = AwA.Arc.StatusDot;
+using ArcTooltip = AwA.Arc.Tooltip;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -128,27 +130,41 @@ internal static class ShellSidebar
                             Class = "isles-footer-row",
                             Children =
                             [
-                                new Text("v0.1.0 · MIT") { Class = "isles-version-text" },
+                                new Text($"v{ProductVersion.Current} · MIT") { Class = "isles-version-text" },
                                 new Div
                                 {
                                     Class = "isles-footer-actions",
                                     Children =
                                     [
-                                        new Div
+                                        new ArcTooltip
                                         {
-                                            Class = "isles-lang-btn",
-                                            OnClick = _ => onCycleLanguage(AppLocalizer.GetNextLocaleCode(locale)),
+                                            Content = ShellLocalization.T(locale, "sidebar.switchLanguage"),
                                             Children =
                                             [
-                                                new Icon(ArcIcons.Languages) { Size = "13px" },
-                                                new Text(descriptor.ShortLabel),
+                                                new Div
+                                                {
+                                                    Class = "isles-lang-btn",
+                                                    OnClick = _ => onCycleLanguage(AppLocalizer.GetNextLocaleCode(locale)),
+                                                    Children =
+                                                    [
+                                                        new Icon(ArcIcons.Languages) { Size = "13px" },
+                                                        new Text(descriptor.ShortLabel),
+                                                    ],
+                                                },
                                             ],
                                         },
-                                        new Div
+                                        new ArcTooltip
                                         {
-                                            Class = "isles-theme-icon-btn",
-                                            OnClick = _ => onToggleTheme(!isDark),
-                                            Children = [new Icon(isDark ? ArcIcons.Sun : ArcIcons.Moon) { Size = "14px" }],
+                                            Content = ShellLocalization.T(locale, "sidebar.switchTheme"),
+                                            Children =
+                                            [
+                                                new Div
+                                                {
+                                                    Class = "isles-theme-icon-btn",
+                                                    OnClick = _ => onToggleTheme(!isDark),
+                                                    Children = [new Icon(isDark ? ArcIcons.Sun : ArcIcons.Moon) { Size = "14px" }],
+                                                },
+                                            ],
                                         },
                                     ],
                                 },

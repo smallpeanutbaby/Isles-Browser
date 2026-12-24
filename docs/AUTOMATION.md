@@ -1,15 +1,49 @@
-# Isles Browser 自动化开发手册（本地 CDP · CLI · HTTP API · MCP · JS 运行器）
+<a id="top"></a>
 
-**简体中文** · [English](AUTOMATION.en.md) · [返回项目主页](../README.md)
+<div align="center">
+
+# Isles Browser 自动化开发手册
+
+**本地 CDP · 原生 CLI · 认证 HTTP API · stdio MCP · Node.js 运行器**
+
+<p>
+  <img src="https://img.shields.io/badge/Bind-127.0.0.1%20Loopback-18181B?style=flat-square" alt="Loopback Only" />
+  <img src="https://img.shields.io/badge/HTTP%20API-19%20Endpoints-0F766E?style=flat-square" alt="19 HTTP Endpoints" />
+  <img src="https://img.shields.io/badge/CLI-19%20Commands-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="19 CLI Commands" />
+  <img src="https://img.shields.io/badge/MCP-14%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="14 MCP Tools" />
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22+" />
+</p>
+
+**简体中文** · [English](AUTOMATION.en.md) · [← 返回项目主页](../README.md)
+
+</div>
+
+---
 
 Isles Browser 提供完整、**默认关闭（Opt-In）**、严格限定于本机回环地址（`127.0.0.1`）的浏览器自动化体系。在开启自动化控制时，依然完整保留：
 
-- **反检测与指纹一致性**：内核补丁 `fury/0300` 在 CDP 驱动下仍保持 `navigator.webdriver === false`，并保留完整的 Schema v1 指纹注入与只读共享内存映射；
-- **防 DNS 泄露本地中继**：绑定上游代理的环境仍强制走 `127.0.0.1` 随机端口 SOCKS5 中继与 `--host-resolver-rules`；
-- **独立持久化登录态**：每个环境拥有独立 `user-data` 目录与 DPAPI 加密的 32 字节 `os_crypt` 密钥，停机时优先调用浏览器级 CDP `Browser.close` 刷盘退出，确保 Cookie 与登录态跨重启无损保留；
-- **跨进程环境租约锁**：`<dataDir>\locks\<profile-guid>.lock` 协调桌面端、CLI、HTTP API 与 MCP 之间的并发访问，杜绝误删活跃环境或双开破坏资料目录。
-
----
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>🛡️ 反检测与指纹一致性</b><br />
+      内核补丁 <code>fury/0300</code> 在 CDP 驱动下仍保持 <code>navigator.webdriver === false</code>，完整保留 Schema v1 只读共享内存指纹注入。
+    </td>
+    <td width="50%" valign="top">
+      <b>🌐 防 DNS 泄露本地中继</b><br />
+      绑定上游代理的环境仍强制经 <code>127.0.0.1</code> 随机端口 SOCKS5 中继与 <code>--host-resolver-rules</code> 转发，杜绝本机 DNS 泄露。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>🍪 独立持久化登录态</b><br />
+      独立 <code>user-data</code> 与 DPAPI 32B <code>os_crypt</code> 密钥；停机优先经浏览器级 CDP <code>Browser.close</code> 刷盘退出，跨重启无损保留登录态。
+    </td>
+    <td width="50%" valign="top">
+      <b>🔒 跨进程环境租约锁</b><br />
+      <code>&lt;dataDir&gt;\locks\&lt;profile-guid&gt;.lock</code> 协调桌面端、CLI、HTTP API 与 MCP 并发访问，防止双开损坏或误删活跃环境。
+    </td>
+  </tr>
+</table>
 
 ## 目录
 
@@ -47,11 +81,39 @@ isles --help
 dotnet publish src/IslesBrowser.Cli/IslesBrowser.Cli.csproj -c Release -r win-x64 -p:NativeAot=true -p:NuGetLockFilePath="obj\aot.lock.json" -o artifacts/publish-cli-aot
 ```
 
+> [!TIP]
 > 本文后续示例为了简洁使用 `isles ...` 简写，请确保已按方式 B 加入 `PATH`，或替换为 `isles.exe` 的完整路径 / `dotnet run --project src/IslesBrowser.Cli --configuration Release -- ...`。
 
 ---
 
 ## 2. 架构与运行模式选择
+
+```mermaid
+flowchart LR
+    subgraph Clients["自动化调用方"]
+        CLI["isles CLI"]
+        MCP["AI Agent / MCP<br/>(isles mcp)"]
+        RUN["JS Runner / Playwright<br/>(isles run)"]
+        HTTP["自定义 HTTP 客户端"]
+    end
+
+    subgraph Host["本地宿主 (Desktop --enable-api 或 isles serve)"]
+        API["LocalAutomationApiServer<br/>127.0.0.1 · Bearer · Host/Origin 护栏"]
+        MGR["ProfileSessionManager<br/>租约锁 · Win32 匿名管道 · SOCKS5 中继"]
+    end
+
+    subgraph Browser["隔离浏览器环境"]
+        CDP["Isles Chromium 159<br/>127.0.0.1 受控 CDP · webdriver=false"]
+    end
+
+    CLI -->|"Bearer HTTP"| API
+    HTTP -->|"Bearer HTTP"| API
+    MCP -->|"自动发现或进程内托管"| API
+    RUN -->|"自动发现或临时托管"| API
+    RUN -.->|"connectOverCDP / WS"| CDP
+    API --> MGR
+    MGR -->|"Pipe IPC + Loopback Relay"| CDP
+```
 
 Isles Browser 支持两种宿主模式提供自动化控制，并允许 CLI / MCP / JS 脚本自动发现存活宿主：
 
@@ -121,22 +183,25 @@ await browser.close();
 
 由 [LocalAutomationApiServer.cs](../src/IslesBrowser.Infrastructure/Automation/LocalAutomationApiServer.cs) 零依赖实现：
 
-- **监听地址**：严格仅绑定 `127.0.0.1`（`IPAddress.Loopback`）。
-- **DNS Rebinding 防御**：校验 `Host` 头必须匹配 `127.0.0.1:<port>`、`localhost:<port>` 或 `[::1]:<port>`，否则直接返回 `403 Forbidden`。
-- **浏览器跨源拦截**：拒绝**任何**携带 `Origin` 请求头的请求（返回 `403 Forbidden`），防止任意网页脚本调用本机 API。
-- **强制 Bearer 鉴权**：所有 `/api/v1/*` 端点均须携带 `Authorization: Bearer <token>`（服务端使用恒定时间比对，缺失或错误返回 `401 Unauthorized`）。
+> [!IMPORTANT]
+> - **监听地址**：严格仅绑定 `127.0.0.1`（`IPAddress.Loopback`）。
+> - **DNS Rebinding 防御**：校验 `Host` 头必须匹配 `127.0.0.1:<port>`、`localhost:<port>` 或 `[::1]:<port>`，否则直接返回 `403 Forbidden`。
+> - **浏览器跨源拦截**：拒绝**任何**携带 `Origin` 请求头的请求（返回 `403 Forbidden`），防止任意网页脚本调用本机 API。
+> - **强制 Bearer 鉴权**：所有 `/api/v1/*` 端点均须携带 `Authorization: Bearer <token>`（服务端使用恒定时间比对，缺失或错误返回 `401 Unauthorized`）。
+
 - **正文与超时限制**：
   - 不支持 `Transfer-Encoding: chunked`（需带 `Content-Length`，否则返回 `411 Length Required`；支持 `Expect: 100-continue`）。
   - 请求头上限 `8 KB`；请求体上限默认 `256 KB`、`/api/v1/proxies/import` 为 `512 KB`、`/api/v1/sessions/{id}/cookies` 为 `4 MB`（超限返回 `413 Content Too Large`）。
   - 最大并发连接 `32`（超出返回 `503`）；单次服务端请求处理超时 `25 秒`（超时返回 `504 Gateway Timeout`）。
 
-### 全部 18 个 HTTP 端点速查表
+### 全部 19 个 HTTP 端点速查表
 
 | 方法 | 路径 | 用途 | 请求体 | 成功状态码 |
 |---|---|---|---|---|
 | `GET` | `/api/v1/health` | 检查服务、内核与活动会话健康状态 | 无 | `200 OK` |
 | `GET` | `/api/v1/profiles` | 列出全部环境及实时运行/CDP 状态 | 无 | `200 OK` |
-| `POST` | `/api/v1/profiles` | 创建新隔离环境 | `CreateProfileRequest` | `201 Created` |
+| `POST` | `/api/v1/profiles` | 创建新隔离环境（可选 `fingerprintOverrides` 细粒度指纹覆写） | `CreateProfileRequest` | `201 Created` |
+| `PUT` | `/api/v1/profiles/{id}` | **全量替换**指定环境字段与可选 `fingerprintOverrides`（省略 `groupName`/`proxyId`/`notes`/`fingerprintOverrides` 将清空为 `null`；支持可选 `expectedUpdatedAt` 乐观并发令牌，不匹配返回 `409`；经 75 规则镜像预检） | `CreateProfileRequest` | `200 OK` |
 | `DELETE` | `/api/v1/profiles/{id}` | 删除已停止环境并清理本地资料目录 | 无 | `200 OK` |
 | `POST` | `/api/v1/profiles/{id}/launch` | 启动（或复用）隔离环境并可选开启 CDP | `LaunchProfileRequest`（可空） | `200 OK` |
 | `POST` | `/api/v1/profiles/{id}/stop` | 优雅关闭指定环境（支持按 `expectedSessionId` 条件停机） | `StopProfileRequest`（可空） | `200 OK` |
@@ -157,11 +222,11 @@ await browser.close();
 
 | 状态码 | 触发场景 |
 |---|---|
-| `400 Bad Request` | 无效 JSON、缺少必填字段、非法 GUID 或 Cookie 解析全失败 |
+| `400 Bad Request` | 无效 JSON、缺少必填字段、非法 GUID、非法 `fingerprintOverrides`、不存在的 `proxyId` 或 Cookie 解析全失败 |
 | `401 Unauthorized` | 缺失或无效的 `Authorization: Bearer <token>` |
 | `403 Forbidden` | 非回环 `Host` 头，或请求携带了 `Origin` 头 |
 | `404 Not Found` | 未知路由、环境不存在或会话未运行 |
-| `409 Conflict` | 删除运行中/被他进程锁定的环境、会话未开启 CDP、或启动冲突 |
+| `409 Conflict` | 删除运行中/被他进程锁定的环境、`PUT /api/v1/profiles/{id}` 携带的 `expectedUpdatedAt` 乐观并发冲突、会话未开启 CDP、或启动冲突 |
 | `411 Length Required` | 使用了分块传输 `Transfer-Encoding: chunked` |
 | `413 Content Too Large` | 请求体超出对应端点允许上限 |
 | `422 Unprocessable Entity` | 内核拒绝指纹配置（退出码 `78`） |
@@ -385,6 +450,7 @@ export default async function ({ page, context, isles, expect }) {
 
 ### 客户端配置示例（Claude Desktop / Cursor / VS Code / Antigravity / Codex）
 
+> [!TIP]
 > `command` 请填写本机构建或发布后的 `isles.exe` 绝对路径（或确保 `isles.exe` 已加入系统 `PATH`）；如需隔离数据目录，可在 `args` 中附加 `"--data-dir", "D:\\IslesPortable"`。
 
 ```json
@@ -421,12 +487,35 @@ export default async function ({ page, context, isles, expect }) {
 
 ## 9. 安全边界、已知限制与常见问题
 
-1. **为什么 `isles launch` 提示“No running Isles automation daemon found”？**
-   - 不带 `--wait` 的 `isles launch` 需要把浏览器窗口和本地 SOCKS5 中继托管给常驻宿主进程；请先在另一终端运行 `isles serve`（或在桌面端「设置」开启本地自动化 API），或改用 `isles launch <profile> --wait` 前台托管。
-2. **为什么开启自动化 API 时磁盘会出现 `automation-api.json`？**
-   - 该文件用于让同机本用户的 CLI、MCP 与 JS 运行器自动发现随机回环端口与 Bearer 令牌，属于敏感运行期文件；正常停机时会对仍属本进程的文件尽力清理，若宿主被任务管理器强杀或文件被占用可能残留（下次启动时会通过 PID 存活校验自动忽略陈旧文件）。
-3. **当前预编 Chromium 159 内核渲染进程已知限制**
-   - 当内核采用 `is_component_build = false` + `is_component_ffmpeg = true`（`windows-x64-oss.gn` / `windows-x64-full.gn`）且未在内核 `PreSpawnChild` 为 `ffmpeg.dll` 补加 `AllowExtraDll` 时，Windows 渲染进程 CIG 可能以 `0x241` 拒绝加载未签名 `ffmpeg.dll`。
-   - 仓库坚持**不注入 `--no-sandbox`** 以保留 Chromium 完整沙箱安全边界；在此前提下，真实 Chromium 159 端到端测试已验证沙箱浏览器级 CDP 发现、`Browser.close` 刷盘退出、Cookie 跨重启持久化与 `isles run`，页面级 `navigate`/`observe`/`eval`/`screenshot` 链路则通过本地回环 RFC 6455 WebSocket 模拟 CDP 服务端完成离线全链路验证。
-4. **如何让 `isles run` 使用 Playwright 而不是内置零依赖驱动？**
-   - 在运行脚本的工作目录（或其父级 Node 模块解析树）中安装 `playwright` 或 `playwright-core` 即可，`automation/isles-runtime.mjs` 会自动检测并无缝切换，脚本无需改动任何导入代码，可在 `receipt.json` 的 `driver` 字段确认当前为 `"playwright"` 还是 `"cdp-native"`。
+<details open>
+<summary><b>1. 为什么 <code>isles launch</code> 提示 “No running Isles automation daemon found”？</b></summary>
+
+不带 `--wait` 的 `isles launch` 需要把浏览器窗口和本地 SOCKS5 中继托管给常驻宿主进程；请先在另一终端运行 `isles serve`（或在桌面端「设置」开启本地自动化 API），或改用 `isles launch <profile> --wait` 前台托管。
+</details>
+
+<details open>
+<summary><b>2. 为什么开启自动化 API 时磁盘会出现 <code>automation-api.json</code>？</b></summary>
+
+该文件用于让同机本用户的 CLI、MCP 与 JS 运行器自动发现随机回环端口与 Bearer 令牌，属于敏感运行期文件；正常停机时会对仍属本进程的文件尽力清理，若宿主被任务管理器强杀或文件被占用可能残留（下次启动时会通过 PID 存活校验自动忽略陈旧文件）。
+</details>
+
+<details open>
+<summary><b>3. 当前预编 Chromium 159 内核渲染进程已知限制（CIG / <code>ffmpeg.dll</code>）</b></summary>
+
+- 当内核采用 `is_component_build = false` + `is_component_ffmpeg = true`（`windows-x64-oss.gn` / `windows-x64-full.gn`）且未在内核 `PreSpawnChild` 为 `ffmpeg.dll` 补加 `AllowExtraDll` 时，Windows 渲染进程 CIG 可能以 `0x241` 拒绝加载未签名 `ffmpeg.dll`。
+- 仓库坚持**不注入 `--no-sandbox`** 以保留 Chromium 完整沙箱安全边界；在此前提下，真实 Chromium 159 端到端测试已验证沙箱浏览器级 CDP 发现、`Browser.close` 刷盘退出、Cookie 跨重启持久化与 `isles run`，页面级 `navigate`/`observe`/`eval`/`screenshot` 链路则通过本地回环 RFC 6455 WebSocket 模拟 CDP 服务端完成离线全链路验证。
+</details>
+
+<details open>
+<summary><b>4. 如何让 <code>isles run</code> 使用 Playwright 而不是内置零依赖驱动？</b></summary>
+
+在运行脚本的工作目录（或其父级 Node 模块解析树）中安装 `playwright` 或 `playwright-core` 即可，`automation/isles-runtime.mjs` 会自动检测并无缝切换，脚本无需改动任何导入代码，可在 `receipt.json` 的 `driver` 字段确认当前为 `"playwright"` 还是 `"cdp-native"`。
+</details>
+
+<div align="center">
+
+---
+
+<sub>[← 返回项目主页](../README.md) · [English](AUTOMATION.en.md) · <a href="#top">↑ 返回顶部</a></sub>
+
+</div>

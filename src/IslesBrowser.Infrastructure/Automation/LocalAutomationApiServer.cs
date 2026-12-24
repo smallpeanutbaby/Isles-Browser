@@ -7,8 +7,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using IslesBrowser.Core;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
@@ -36,7 +38,6 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
     private const int MaxConcurrentConnections = 32;
     private static readonly TimeSpan DefaultRequestTimeout = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan ErrorWriteTimeout = TimeSpan.FromSeconds(2);
-    private const string ServerVersion = "0.1.0";
     private static readonly TimeSpan ShutdownDrainTimeout = TimeSpan.FromSeconds(3);
 
     private readonly IProfileRepository _profiles;
@@ -767,9 +768,13 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
         {
             await WriteJsonErrorWithGraceAsync(stream, "400 Bad Request", ex.Message, null, shutdownToken).ConfigureAwait(false);
         }
-        catch (JsonException)
+        catch (KeyNotFoundException ex)
         {
-            await WriteJsonErrorWithGraceAsync(stream, "400 Bad Request", "Invalid JSON request body.", null, shutdownToken).ConfigureAwait(false);
+            await WriteJsonErrorWithGraceAsync(stream, "404 Not Found", ex.Message, null, shutdownToken).ConfigureAwait(false);
+        }
+        catch (JsonException ex)
+        {
+            await WriteJsonErrorWithGraceAsync(stream, "400 Bad Request", $"Invalid JSON request body: {ex.Message}", null, shutdownToken).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
         {
@@ -796,7 +801,7 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
 
         var response = new AutomationApiModels.HealthResponse(
             Ok: true,
-            Version: ServerVersion,
+            Version: ProductVersion.Current,
             ProcessId: Environment.ProcessId,
             Mode: mode,
             DataDirectory: _paths.DataDirectory,
@@ -857,9 +862,37 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     return;
                 }
 
-                var created = await _profiles.CreateAsync(
-                    new ProfileDraft(req.Name, req.GroupName, req.ProxyId, req.Notes),
-                    ct).ConfigureAwait(false);
+                var draft = new ProfileDraft(req.Name, req.GroupName, req.ProxyId, req.Notes, req.FingerprintOverrides)
+                    .NormalizeAndValidate();
+
+                if (draft.FingerprintOverrides is { IsEmpty: false })
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    var previewProfile = new BrowserProfile(
+                        Guid.NewGuid(),
+                        draft.Name,
+                        draft.GroupName,
+                        draft.ProxyId,
+                        draft.Notes,
+                        now,
+                        now,
+                        draft.FingerprintOverrides);
+                    var previewPersona = FingerprintPersonaGenerator.Generate(previewProfile, "159.0.8154.59");
+                    var previewJson = FingerprintPersonaGenerator.ToKernelJson(previewPersona);
+                    if (!FingerprintPersonaGenerator.ValidateKernelJson(previewJson, out var validationError))
+                    {
+                        await WriteJsonErrorAsync(
+                            stream,
+                            "400 Bad Request",
+                            validationError ?? "Custom fingerprint failed kernel validation.",
+                            null,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+                }
+
+                // 代理外键存在性由 SqliteProfileRepository 在同一写事务内原子校验并映射为 ProxyReferenceNotFoundException（400）。
+                var created = await _profiles.CreateAsync(draft, ct).ConfigureAwait(false);
 
                 await WriteJsonResponseAsync(
                     stream,
@@ -880,9 +913,75 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
             return;
         }
 
-        // DELETE /api/v1/profiles/{id}
+        // PUT /api/v1/profiles/{id} or DELETE /api/v1/profiles/{id}
         if (segments.Length == 4)
         {
+            if (IsMethod(method, "PUT"))
+            {
+                var req = DeserializeBody(body, AutomationApiJsonContext.Default.CreateProfileRequest);
+                if (req is null || string.IsNullOrWhiteSpace(req.Name))
+                {
+                    await WriteJsonErrorAsync(stream, "400 Bad Request", "Profile 'name' is required.", null, ct)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                var draft = new ProfileDraft(req.Name, req.GroupName, req.ProxyId, req.Notes, req.FingerprintOverrides)
+                    .NormalizeAndValidate();
+
+                var putLock = _operationGate.GetLock(profileId);
+                await putLock.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    var existing = await _profiles.GetByIdAsync(profileId, ct).ConfigureAwait(false);
+                    if (existing is null)
+                    {
+                        await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    var candidate = existing with
+                    {
+                        Name = draft.Name,
+                        GroupName = draft.GroupName,
+                        ProxyId = draft.ProxyId,
+                        Notes = draft.Notes,
+                        FingerprintOverrides = draft.FingerprintOverrides,
+                    };
+                    var candidatePersona = FingerprintPersonaGenerator.Generate(candidate, "159.0.8154.59");
+                    var candidateJson = FingerprintPersonaGenerator.ToKernelJson(candidatePersona);
+                    if (!FingerprintPersonaGenerator.ValidateKernelJson(candidateJson, out var validationError))
+                    {
+                        await WriteJsonErrorAsync(
+                            stream,
+                            "400 Bad Request",
+                            validationError ?? "Custom fingerprint failed kernel validation.",
+                            null,
+                            ct).ConfigureAwait(false);
+                        return;
+                    }
+
+                    // 乐观并发令牌与代理外键均在 SqliteProfileRepository 单写事务内原子校验（冲突->409，缺失代理->400，已删除->404）。
+                    var updated = await _profiles.UpdateAsync(profileId, draft, req.ExpectedUpdatedAt, ct).ConfigureAwait(false);
+                    await WriteJsonResponseAsync(
+                        stream,
+                        "200 OK",
+                        updated,
+                        AutomationApiJsonContext.Default.BrowserProfile,
+                        ct).ConfigureAwait(false);
+                    return;
+                }
+                catch (KeyNotFoundException)
+                {
+                    await WriteJsonErrorAsync(stream, "404 Not Found", "Profile not found.", null, ct).ConfigureAwait(false);
+                    return;
+                }
+                finally
+                {
+                    putLock.Release();
+                }
+            }
+
             if (!IsMethod(method, "DELETE"))
             {
                 await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);

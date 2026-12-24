@@ -17,6 +17,15 @@ internal static partial class DesktopLog
     public static partial void ProfileCreated(ILogger logger, Guid profileId);
 
     /// <summary>
+    /// 记录更新浏览器环境基础信息与自定义指纹微调配置。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="profileId">环境标识。</param>
+    /// <param name="hasCustomFingerprint">是否包含非空自定义指纹覆写。</param>
+    [LoggerMessage(Level = LogLevel.Information, Message = "Updated browser profile {ProfileId} (customFingerprint={HasCustomFingerprint})")]
+    public static partial void ProfileUpdated(ILogger logger, Guid profileId, bool hasCustomFingerprint);
+
+    /// <summary>
     /// 记录删除环境记录后磁盘目录清理失败。
     /// </summary>
     /// <param name="logger">目标日志记录器。</param>
@@ -104,6 +113,15 @@ internal static partial class DesktopLog
     /// <param name="exception">关联异常。</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to create browser profile")]
     public static partial void CreateProfileUiFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录更新环境与自定义指纹表单提交失败。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    /// <param name="profileId">环境标识。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to update browser profile {ProfileId}")]
+    public static partial void UpdateProfileUiFailed(ILogger logger, Exception exception, Guid profileId);
 
     /// <summary>
     /// 记录删除环境失败。

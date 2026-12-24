@@ -1,39 +1,65 @@
+<a id="top"></a>
+<a id="isles-browser"></a>
+
 <div align="center">
 
-# Isles Browser
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
+  <img src="docs/assets/hero-light.svg" alt="Isles Browser — Independent, Local-First Anti-Detect Browser" width="100%" />
+</picture>
+
+<br />
 
 **完全开源、本地优先、壳核分离的现代防检测指纹浏览器**
 
 基于 **.NET 10**、**AwAUI + AwA.Arc**、**SQLite** 与深度加固的 **Chromium 159** 补丁体系构建  
 MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 中英双语实时切换
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-black.svg)](LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4.svg)](https://dotnet.microsoft.com/)
-[![UI](https://img.shields.io/badge/UI-AwAUI%20%2B%20AwA.Arc-18181B.svg)](https://github.com/AwAUI/AwAUI)
-[![Chromium](https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4.svg)](kernel/patches/CHROMIUM_VERSION)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6.svg)](#快速开始)
-[![Tests](https://img.shields.io/badge/Tests-188%20Tests-16A34A.svg)](#工程规范与测试覆盖)
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-18181B?style=flat-square" alt="License: MIT" /></a>
+  <a href="https://dotnet.microsoft.com/"><img src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 10.0" /></a>
+  <a href="https://github.com/AwAUI/AwAUI"><img src="https://img.shields.io/badge/UI-AwAUI%20%2B%20AwA.Arc-27272A?style=flat-square" alt="AwAUI + AwA.Arc" /></a>
+  <a href="kernel/patches/CHROMIUM_VERSION"><img src="https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chromium 159.0.8154.59" /></a>
+  <a href="#56-个补丁全景"><img src="https://img.shields.io/badge/Patches-56%20Hardened-0F766E?style=flat-square&logo=git&logoColor=white" alt="56 Hardened Patches" /></a>
+  <a href="#快速开始"><img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64" /></a>
+  <a href="#工程规范与测试覆盖"><img src="https://img.shields.io/badge/Tests-224%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="224 Tests" /></a>
+  <a href="docs/AUTOMATION.md"><img src="https://img.shields.io/badge/MCP-14%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="MCP 14 Tools" /></a>
+</p>
 
 **简体中文** · [English](README.en.md)
 
-[界面预览](#界面预览) · [为什么选择 Isles Browser](#为什么选择-isles-browser) · [核心原理与特性](#核心原理与特性) · [架构与启动时序](#架构与启动时序) · [快速开始](#快速开始) · [本地 CDP、CLI、HTTP API 与 MCP 自动化](#本地-cdpclihttp-api-与-mcp-自动化) · [内核编译与管理](#内核编译与管理) · [56 个补丁全景](#56-个补丁全景) · [指纹配置 Schema v1](#指纹配置-schema-v1) · [开源许可与合规](#开源许可与合规) · [常见问题 FAQ](#常见问题-faq)
+[界面预览](#界面预览) · [为什么选择](#为什么选择-isles-browser) · [核心特性](#核心原理与特性) · [架构时序](#架构与启动时序) · [快速开始](#快速开始) · [自动化手册](#本地-cdpclihttp-api-与-mcp-自动化) · [内核编译](#内核编译与管理) · [56 个补丁](#56-个补丁全景) · [Schema v1](#指纹配置-schema-v1) · [合规许可](#开源许可与合规) · [FAQ](#常见问题-faq)
 
 </div>
 
 ---
 
+> [!NOTE]
 > **独立开源声明**：Isles Browser 是完全独立的个人开源项目，完整许可证、商标声明与第三方开源归属文本见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+## 文档导航
+
+| 文档 | 内容概览 | 语言 |
+|---|---|---|
+| **[README.md](README.md)** / **[README.en.md](README.en.md)** | 产品全景、架构与启动时序、快速开始、补丁全景、Schema v1 与开源合规 | 中文 · EN |
+| **[docs/AUTOMATION.md](docs/AUTOMATION.md)** / **[docs/AUTOMATION.en.md](docs/AUTOMATION.en.md)** | 本地 CDP、19 个 HTTP API 端点、19 项 CLI 命令、Cookie 迁移、JS 运行器与 14 项 MCP 工具 | 中文 · EN |
+| **[kernel/README.md](kernel/README.md)** | Chromium 159 内核目录结构、双 GN 编译配置、补丁账本校验与一键回滚 | EN |
+| **[CONTRIBUTING.md](CONTRIBUTING.md)** | Fork & PR 流程、编译期质量门禁、NativeAOT 规范与内核补丁红线 | EN |
+| **[SECURITY.md](SECURITY.md)** | 纵深防御安全边界、运行期敏感文件语义与漏洞披露指引 | EN |
+
+---
 
 ## 界面预览
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <b>浅色模式（简体中文 · 内核已就绪）</b><br/><br/>
+      <b>浅色模式（简体中文 · 内核已就绪）</b><br /><br />
       <img src="docs/screenshots/profiles-light.png" alt="Isles Browser Light Mode (zh-CN)" />
     </td>
     <td width="50%" align="center">
-      <b>深色模式（English · 无边框一体化窗口）</b><br/><br/>
+      <b>深色模式（English · 无边框一体化窗口）</b><br /><br />
       <img src="docs/screenshots/profiles-dark.png" alt="Isles Browser Dark Mode (en-US)" />
     </td>
   </tr>
@@ -43,7 +69,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 
 ## 为什么选择 Isles Browser
 
-很多团队和独立开发者在多环境隔离、跨区域合规测试、自动化采集与矩阵运营场景中，通常会面临两个痛点：
+很多团队和独立开发者在多环境隔离、跨区域合规测试、自动化采集与矩阵运营场景中，通常会面临**黑盒不可审计**与**传染性协议受限**两个痛点：
 
 | 对比维度 | 闭源商业指纹浏览器 | 直接衍生 AGPL 开源项目 | **Isles Browser** |
 |---|---|---|---|
@@ -57,6 +83,37 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 ---
 
 ## 核心原理与特性
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>🛡️ Fail-Closed 内核边界</h4>
+      <p>强校验 <b>75 条规则 / 67 个键 / 4 个动态前缀</b>；缺配置或非法配置拒绝启动（退出码 <code>78</code>），非法时区/Locale/密钥直接 <code>LOG(FATAL)</code>，绝不静默回退宿主机。</p>
+    </td>
+    <td width="33%" valign="top">
+      <h4>🔒 Win32 无盘匿名管道</h4>
+      <p>启动时仅经 <code>HANDLE_LIST</code> 继承两条管道读端，指纹 JSON 与 32B <code>os_crypt</code> 密钥<b>不写明文临时文件、不进 <code>argv</code></b>（密钥本体由 DPAPI 加密持久化）。</p>
+    </td>
+    <td width="33%" valign="top">
+      <h4>🌐 防 DNS 泄露本地中继</h4>
+      <p>为每个绑定代理的环境启动独立 <code>127.0.0.1</code> RFC 1928 SOCKS5 中继，支持 SOCKS5 / HTTP / HTTPS 上游并显式拒绝 UDP 绕过。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <h4>🧬 全链路指纹自洽</h4>
+      <p>WebRTC 双重闸门、字形推进量微扰（<code>measureText()</code> 100% 一致）、WebGPU/WebGL 厂商对齐与 Typeface 字体过滤。</p>
+    </td>
+    <td width="33%" valign="top">
+      <h4>🧪 离线自检与加密备份</h4>
+      <p>内置零外网 <code>127.0.0.1</code> 指纹自检页、多行批量代理导入，以及 PBKDF2-SHA256 + AES-256-GCM 跨机加密备份。</p>
+    </td>
+    <td width="33%" valign="top">
+      <h4>🤖 完备本地自动化生态</h4>
+      <p>默认关闭、仅绑回环的受控 CDP、19 端点认证 HTTP API、原生 CLI、JS 运行器与 14 工具 stdio MCP Server。</p>
+    </td>
+  </tr>
+</table>
 
 ### 1. 失败关闭（Fail-Closed）内核安全边界
 - 内核补丁 `isles-0010` / `isles-0011` / `isles-0019` 对收到的指纹配置执行严格白名单与值域校验，覆盖全部 **75 条规则 / 67 个配置键 / 4 个动态前缀**（通过 [check-config-keys.ps1](kernel/scripts/check-config-keys.ps1) 在 CI 中强约束）。
@@ -87,8 +144,11 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 - **WebGPU 与 WebGL 硬件强一致（`isles-0017`）**：强校验 `gpu.webgpu.vendor` 必须与 `gpu.webglParams.UNMASKED_VENDOR_WEBGL` 中的厂商一致，杜绝 WebGL 报 NVIDIA 而 `navigator.gpu` 泄露宿主机 Intel 核显的穿帮问题。
 - **完整语音列表与 Typeface 字体过滤（`isles-0015` / `isles-0016`）**：在渲染器直接按 `speech.voiceList` 构造目标区域完整语音列表，按 DirectWrite Typeface 过滤宿主机中文字体，避免中文 Windows 宿主机暴露 `Huihui`/`Yaoyao` 或 `Microsoft YaHei`。
 
-### 5. 确定性指纹人格引擎与独立 Cookie 加密
+### 5. 确定性指纹人格引擎、细粒度自定义微调与独立 Cookie 加密
 - [FingerprintPersonaGenerator.cs](src/IslesBrowser.Core/Fingerprints/FingerprintPersonaGenerator.cs) 基于 `SHA-256("isles-persona-v1:" + ProfileId)` 为每个环境生成确定性 Canvas / ClientRects / Audio 种子、桌面 GPU、屏幕分辨率与硬件档位，确保**同一环境跨重启指纹完全稳定，不同环境彼此隔离**。
+- **细粒度自定义指纹微调面板（[FingerprintEditorDialogView.cs](src/IslesBrowser.Desktop/Views/FingerprintEditorDialogView.cs) / [FingerprintOverrides.cs](src/IslesBrowser.Core/Fingerprints/FingerprintOverrides.cs)）**：
+  - 点击环境行右侧齿轮按钮即可逐项覆写 CPU 核心数、内存档位、触控点数、屏幕分辨率与 DPR、7 款通过 `isles-0017` 校验的桌面 GPU 预设（或显式禁用 WebGPU 适配器 `noWebgpuAdapter`）、固定区域 / IANA 时区 / BCP-47 语言 / 经纬度、WebRTC 公网 IP、网络有效类型（`slow-2g`..`4g`）、电池状态以及 Canvas / ClientRects / Audio 微扰种子（支持一键重抽种子与一键重置回确定性默认）。
+  - 弹窗顶部实时展示经 `FingerprintPersonaGenerator.ValidateKernelJson` 校验的**离线基线 + 自定义覆写生效人格摘要**（实时预览不发公网出口请求，未锁定的地区/时区/语言仍在实际启动时按出口 IP 自动对齐）；所有覆写以可空 JSON 列持久化于 SQLite `user_version = 2`（保存带乐观并发 `updated_at` 校验防旧表单静默覆盖），并在 `.islesbackup` 口令加密备份与 `POST /api/v1/profiles` / `PUT /api/v1/profiles/{id}` 中完整保留；自定义环境在列表显示 `Custom FP` 标签。
 - 启动前由 [EgressIpLookupService.cs](src/IslesBrowser.Infrastructure/Networking/EgressIpLookupService.cs) 通过本地 SOCKS5 中继按配置的出口 IP 接口（默认 `https://ipwho.is/`）探测出口 IP、国家码、IANA 时区与经纬度（超时 5 秒，离线自动回退；在「设置」中将出口查询接口**留空保存**即可持久化关闭公网出口探测，进入纯离线模式）。
 - [ProfileKeyStore.cs](src/IslesBrowser.Infrastructure/Security/ProfileKeyStore.cs) 为每个环境生成并持久化独立 32 字节加密密钥，使 Chromium 的 `f10` 加密 Cookie 随环境独立保存、跨重启无损读取。
 
@@ -115,7 +175,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 ```mermaid
 flowchart LR
     subgraph Desktop["IslesBrowser.Desktop (AwAUI + AwA.Arc)"]
-        UI["无边框主壳子 MainShellView + 10 个子视图/弹窗<br/>WorkspaceController 应用服务（零 Infrastructure 耦合）"]
+        UI["无边框主壳子 MainShellView + 12 个子视图/弹窗<br/>WorkspaceController 应用服务（零 Infrastructure 耦合）"]
     end
 
     subgraph Cli["IslesBrowser.Cli (IsAotCompatible) + automation/"]
@@ -191,9 +251,11 @@ sequenceDiagram
 
 ### 环境要求
 
-- **操作系统**：Windows 10 / 11 x64（用于 AwAUI 桌面渲染、Win32 匿名管道与 DPAPI 凭据加密）
-- **SDK**：[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（版本由 [global.json](global.json) 锁定）
-- **运行时与工具**：Git、PowerShell 5.1+、**Node.js ≥ 22**（运行完整测试集与 `automation/` 零依赖 JS 运行器所需）
+| 依赖项 | 要求说明 |
+|---|---|
+| **操作系统** | Windows 10 / 11 x64（用于 AwAUI 桌面渲染、Win32 匿名管道与 DPAPI 凭据加密） |
+| **.NET SDK** | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（版本由 [global.json](global.json) 锁定） |
+| **运行时与工具** | Git、PowerShell 5.1+、**Node.js ≥ 22**（运行完整测试集与 `automation/` 零依赖 JS 运行器所需） |
 
 ### 构建、测试与启动客户端
 
@@ -211,15 +273,16 @@ dotnet format IslesBrowser.sln --verify-no-changes --no-restore
 # 3. Release 全量编译（强制 0 警告、开启 StyleCop 文档、AOT 与代码分析器）
 dotnet build IslesBrowser.sln --configuration Release --no-restore
 
-# 4. 运行全部 188 项自动化测试（若本机尚未同步 Chromium 内核，2 项真实内核集成测试会自动跳过：186 通过、2 跳过）
+# 4. 运行全部 224 项自动化测试（若本机尚未同步 Chromium 内核，2 项真实内核集成测试会自动跳过：222 通过、2 跳过）
 dotnet test IslesBrowser.sln --configuration Release --no-build
 
 # 5. 校验内核补丁配置键规则一致性（预期输出: OK: consistent）
 powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\check-config-keys.ps1
 
-# 6. 运行桌面客户端（或可选 win-x64 NativeAOT 原生发布，产出原生可执行文件与 e_sqlite3.dll 等必需运行时文件）
+# 6. 运行桌面客户端，或执行独立 NativeAOT 发布 / 自动化发布脚本打包双变体 ZIP（便携 NativeAOT + 框架依赖）及 SHA256SUMS.txt
 dotnet run --project src/IslesBrowser.Desktop --configuration Release
 # dotnet publish src/IslesBrowser.Desktop/IslesBrowser.Desktop.csproj -c Release -r win-x64 -p:NativeAot=true -p:NuGetLockFilePath="obj\aot.lock.json" -o artifacts/publish-aot
+# powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version 0.2.0 -Flavor all -OutputDir artifacts\release
 ```
 
 ### 启动参数与环境变量
@@ -235,18 +298,20 @@ dotnet run --project src/IslesBrowser.Desktop --configuration Release
 
 ## 本地 CDP、CLI、HTTP API 与 MCP 自动化
 
-> **完整开发与接口手册请见专项文档：[docs/AUTOMATION.md](docs/AUTOMATION.md)（[English](docs/AUTOMATION.en.md)）**，涵盖全部 18 个 HTTP API 端点与状态码、19 项 CLI 子命令、`isles run` 脚本对象 API 与 `receipt.json` 结构、Playwright 接管示例、3 种 Cookie 迁移格式以及全部 14 项 MCP 工具完整参数表。
+> [!TIP]
+> **完整开发与接口手册请见专项文档：[docs/AUTOMATION.md](docs/AUTOMATION.md)（[English](docs/AUTOMATION.en.md)）**，涵盖全部 19 个 HTTP API 端点与状态码、19 项 CLI 子命令、`isles run` 脚本对象 API 与 `receipt.json` 结构、Playwright 接管示例、3 种 Cookie 迁移格式以及全部 14 项 MCP 工具完整参数表。
 
 Isles Browser 提供可选（默认关闭）、严格回环（`127.0.0.1`）的四大自动化接口，全程保持 `navigator.webdriver === false`（`fury/0300`）、独立 `os_crypt` 持久登录态、跨进程租约锁与防 DNS 泄露本地中继：
 
 | 能力 | 入口 | 核心说明 |
 |---|---|---|
 | **受控本地 CDP** | 桌面端「设置」或 `isles launch --cdp` | 仅绑定 `127.0.0.1`，清理并校验 `DevToolsActivePort` + `/json/version`，可直接用 Playwright `chromium.connectOverCDP(...)` 接管 |
-| **本地认证 HTTP API** | 桌面端开关 / `--enable-api` / `isles serve` | 18 个 `/api/v1/*` 端点；校验 `Host` 防 DNS Rebinding、拒绝全部 `Origin` 请求、恒定时间 `Authorization: Bearer <token>` 鉴权（发现文件 `<dataDir>\automation-api.json`） |
+| **本地认证 HTTP API** | 桌面端开关 / `--enable-api` / `isles serve` | 19 个 `/api/v1/*` 端点（含 `PUT /api/v1/profiles/{id}` 自定义指纹覆写）；校验 `Host` 防 DNS Rebinding、拒绝全部 `Origin` 请求、恒定时间 `Authorization: Bearer <token>` 鉴权（发现文件 `<dataDir>\automation-api.json`） |
 | **原生 CLI 与 JS 运行器** | `src/IslesBrowser.Cli`（`isles.exe`）+ `automation/runner.mjs` | 覆盖 `diagnose`、`serve`、`profiles`、`proxies`、`launch`/`stop`、`navigate`/`observe`/`eval`/`screenshot`、`cookies export\|import` 与 `isles run`（Node.js ≥ 22 零依赖驱动，装 Playwright 自动升级并输出 `receipt.json`） |
 | **原生 stdio MCP Server** | `isles mcp` | 零依赖 JSON-RPC 2.0 MCP `2024-11-05` 服务端，暴露 `isles_diagnose` 到 `isles_import_cookies` 共 **14 项工具**，可直接接入 Claude / Cursor / VS Code / Antigravity / Codex |
 
-> 提示：`isles serve` 为前台常驻守护进程（后续命令需另开终端），构建产出的 `isles.exe` 不会自动加入 `PATH`；关于登录态复用规则、Node.js ≥ 22 要求以及预编 Chromium 159 内核渲染进程 CIG 已知限制，详见 [docs/AUTOMATION.md](docs/AUTOMATION.md#9-安全边界已知限制与常见问题)。
+> [!NOTE]
+> `isles serve` 为前台常驻守护进程（后续命令需另开终端），构建产出的 `isles.exe` 不会自动加入 `PATH`；关于登录态复用规则、Node.js ≥ 22 要求以及预编 Chromium 159 内核渲染进程 CIG 已知限制，详见 [docs/AUTOMATION.md](docs/AUTOMATION.md#9-安全边界已知限制与常见问题)。
 
 ### 内核自动探测优先级
 
@@ -281,9 +346,9 @@ Isles Browser 提供可选（默认关闭）、严格回环（`127.0.0.1`）的�
 - **路径要求**：Chromium 源码务必放在短纯 ASCII 路径（如 `D:\chromium`），避免 Windows 路径超长或中文路径导致 `gn` / `ninja` 报错。
 - **磁盘空间**：源码 + `depot_tools` + 单套 Release 构建输出建议预留 **≥ 120 GB** 可用空间。
 - **内存与并发参数 `-Jobs`**：Chromium 使用 `clang-cl` 编译单个 C++ 翻译单元峰值可占 1.5–2.5 GB 内存，满核并发在 32–64 GB 内存机器上容易触发 `clang-cl` OOM 崩溃；建议显式指定 `-Jobs`：
-  - 32 GB 内存：建议 `-Jobs 8`
-  - 64 GB 内存：建议 `-Jobs 14`
-  - 128 GB+ 内存：可不限（`-Jobs 0`）
+  - `32 GB` 内存：建议 `-Jobs 8`
+  - `64 GB` 内存：建议 `-Jobs 14`
+  - `128 GB+` 内存：可不限（`-Jobs 0`）
 
 ### 双 GN 编译配置对比
 
@@ -339,6 +404,9 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 
 ### 2. Isles Browser 独立品牌、图标与加固补丁（`kernel/patches/isles/`）
 
+<details open>
+<summary><b>展开 / 收起全部 15 个 Isles 独立补丁明细</b></summary>
+
 | 补丁文件 | 作用说明 |
 |---|---|
 | `isles-0001-netinfo-fury-config-include.patch` | 补齐 Chromium 159 `network_information` 头文件依赖 |
@@ -357,11 +425,16 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 | `isles-0022-profile-badge-z-order.patch` | 修复 Chromium 159 标签栏环境徽章 Z-Order 绘制层级 |
 | `isles-0023-app-icon.patch` | 替换为 Isles Browser 原创 9 尺寸（16px–256px）几何群岛 Windows `.ico` 图标 |
 
+</details>
+
 ---
 
 ## 指纹配置 Schema v1
 
 内核通过匿名管道接收严格 RFC 8259 JSON（不允许注释和尾随逗号），由 [FingerprintPersonaGenerator.cs](src/IslesBrowser.Core/Fingerprints/FingerprintPersonaGenerator.cs) 自动生成并在发送前完成镜像预检：
+
+<details>
+<summary><b>展开查看完整 Schema v1 JSON 负载示例</b></summary>
 
 ```json
 {
@@ -408,6 +481,8 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 }
 ```
 
+</details>
+
 ---
 
 ## 本地数据存储与隐私
@@ -430,6 +505,7 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
         └── user-data\                    # 该环境完全隔离的 Chromium 用户资料、缓存、扩展与加密 Cookie
 ```
 
+> [!IMPORTANT]
 > **永久删除与窗口关闭语义**：删除已停止环境前会弹出二次确认框，确认后同步删除 SQLite 记录与磁盘 `profiles\<profile-guid>\` 目录（启动中或运行中的环境会被按 ID 互斥锁拦截；若目录被外部占用导致清理失败，界面会保留警告并提供独立「重试清理」入口）。关闭桌面端主窗口时会自动优雅停机全部受管浏览器窗口与本地 SOCKS5 中继。
 
 ---
@@ -452,20 +528,26 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 
 - `TreatWarningsAsErrors = true` + `AnalysisLevel = latest-recommended` + `EnforceCodeStyleInBuild = true` + `dotnet format --verify-no-changes`
 - `StyleCop.Analyzers` 全量中文 XML 文档注释检查与单文件单类型约束（`SA1402` / `SA1649`），全量日志采用 `[LoggerMessage]` 源生成（`CA1848` / `CA1873`）
-- **NativeAOT 兼容与供应链锁定**：全量 JSON 序列化采用 `JsonSerializerContext` 源生成、`Core`/`Infrastructure`/`Cli` 声明 `IsAotCompatible=true`、`global.json` 锁定 SDK、全部 5 个项目随本批次纳入 `packages.lock.json`（CI 强制 `--locked-mode` + Desktop/CLI 独立 `win-x64` NativeAOT 发布验收 + `node --check` + GitHub Actions 完整 40 位 SHA 固定与最小 `contents: read` 权限）
-- **188 项自动化测试**（`tests/IslesBrowser.Tests/`，共 141 个 `Fact` + 47 组 `InlineData`；干净 CI 环境无本地内核时 `RealKernelCdpEndToEndTests` 的 2 项真实内核用例自动跳过，其余 186 项全部运行通过）：
-  - **本地 CDP、自动化 API、CLI、MCP 与 JS 运行器**（`BrowserCookieParserTests`、`LocalAutomationApiServerTests`、`CliAndMcpTests`、`CdpClientAndRunnerIntegrationTests`、`RealKernelCdpEndToEndTests`）：受控回环 CDP 端口与防注入校验、Bearer/Host/Origin 安全护栏、JSON/Playwright/Netscape Cookie 脱敏解析、14 项 MCP 工具、Node.js 运行器与真实 Chromium 159 沙箱跨重启 Cookie 持久化端到端验证
-  - **指纹人格与 C#↔C++ 跨语言契约**（`FingerprintPersonaGeneratorTests`、`KernelPatchContractTests`）：确定性种子、出口地理对齐、直接解析 `kernel/patches/series` 精确重构 75 条唯一 C++ 规则表并镜像校验全部 `CheckValues` 值域及 `gpu.noWebgpuAdapter` 互斥分支
-  - **会话生命周期与并发边界**（`ProfileSessionManagerTests`）：按 ID 串行启动、异常/取消补偿回收、早期退出码 78 诊断、与 `Dispose()` / 重叠 `StopAllAsync` 并发竞争、空停后再启动与连续多轮同步退出回归
-  - **离线自检服务与批量迁移**（`LocalCheckupServerTests`、`BatchProxyParserTests`、`BackupArchiveCryptoTests`、`WorkspaceTransferServiceTests`、`WorkspaceControllerBackupTests`）：回环 CSP 路由、多行解析与凭据脱敏、PBKDF2+AES-GCM 防篡改加解密、单只读事务导出快照、导出失败保留旧备份文件、单事务原子导入与重复 ID / 悬挂引用拒绝、回滚重试
-  - **本地 SOCKS5 中继**（`LocalSocks5RelayTests`）：带 Basic 认证的 HTTP CONNECT 与 RFC 1929 SOCKS5 上游端到端回环转发、CRLF 注入/超大响应头拦截、UDP ASSOCIATE 拒绝校验
-  - **出口地理探测**（`EgressIpLookupTests`）：多格式 JSON 解析与失败/IPv6 回退
-  - **匿名管道命令行**（`Win32PipeProcessLauncherTests`）：Windows `CommandLineToArgvW` 引号与尾随反斜杠转义、句柄开关、防 DNS 泄露规则与零敏感信息验证
-  - **密钥、租约与存储**（`DpapiSecretProtectorTests`、`ProfileKeyStoreTests`、`SqliteRepositoryTests`、`JsonSettingsStoreTests`）：Windows 真实 DPAPI 加解密、32B 密钥并发无覆盖原子落盘、SQLite `user_version` 迁移与外键级联解绑、配置并发原子更新与损坏文件备份
-  - **代理串解析**（`ProxyParserTests`）：多协议 URI / 冒号串 / IPv6 / 显式端口 / 重复凭据边界校验
-  - **内核定位与同步/补丁脚本**（`LocalKernelLocatorTests`、`KernelScriptsTests`）：PE 头与同级文件校验、`ISLES_KERNEL_PATH` 第四顺位、`sync-kernel.ps1` 占用保护/首次与多版本中断恢复/`-Rollback`、真实临时 Git 仓单/多补丁漂移、副本哈希篡改与残缺账本拒绝测试
-  - **多语言、日志与桌面冒烟**（`AppLocalizerTests`、`DesktopShellSmokeTests`）：词条键与占位符一致性、`KernelSourceKind` 双语映射、滚动文件日志落盘、AwAUI + AwA.Arc 与 `WorkspaceController` 装配（含启动/删除互斥与磁盘清理失败重试）
-  - **开源合规守卫**（`RepositoryComplianceTests`）：许可证与第三方声明正文及精确版权核对、GN 去除注释后的有效值验证、禁止旧品牌与硬编码 CDM 密钥
+- **NativeAOT 兼容、供应链锁定与自动化发布资源流程**：全量 JSON 序列化采用 `JsonSerializerContext` 源生成、`Core`/`Infrastructure`/`Cli` 声明 `IsAotCompatible=true`、`global.json` 锁定 SDK、全部 5 个项目纳入 `packages.lock.json`（CI 强制 `--locked-mode` + Desktop/CLI 独立 `win-x64` NativeAOT 发布验收 + `node --check` + GitHub Actions 完整 40 位 SHA 固定与最小 `contents: read` 权限）。[scripts/package-release.ps1](scripts/package-release.ps1) 与 [.github/workflows/release.yml](.github/workflows/release.yml) 支持推送 `v*.*.*` 标签或手动触发自动打包便携 NativeAOT 版（`IslesBrowser-<ver>-win-x64-portable.zip`）与框架依赖版（`IslesBrowser-<ver>-win-x64-framework-dependent.zip`），自动剔除 `.pdb` 与程序集 `.xml` 注释文档、强拦 `widevinecdm*` 与缺失运行/合规文件、对实建归档执行解压后 `isles.exe --help` 冒烟、经同卷批次暂存原子落盘并生成归档内 `RELEASE-MANIFEST.json` 与 `SHA256SUMS.txt`，在独立 Linux 作业核对精确资产集合、`sha256sum -c` 校验和完整性与目标 tag 提交绑定后发布 GitHub Release。
+- **224 项自动化测试**（`tests/IslesBrowser.Tests/`，共 157 个 `Fact` + 67 组 `InlineData`；干净 CI 环境无本地内核时 `RealKernelCdpEndToEndTests` 的 2 项真实内核用例自动跳过，其余 222 项全部运行通过）
+
+<details>
+<summary><b>展开查看全部 224 项自动化测试模块清单</b></summary>
+
+- **本地 CDP、自动化 API、CLI、MCP 与 JS 运行器**（`BrowserCookieParserTests`、`LocalAutomationApiServerTests`、`CliAndMcpTests`、`CdpClientAndRunnerIntegrationTests`、`RealKernelCdpEndToEndTests`）：受控回环 CDP 端口与防注入校验、Bearer/Host/Origin 安全护栏、`POST /api/v1/profiles` 与 `PUT /api/v1/profiles/{id}` 自定义指纹覆写持久化与非法参数/代理引用 400/404 校验、JSON/Playwright/Netscape Cookie 脱敏解析、14 项 MCP 工具、Node.js 运行器与真实 Chromium 159 沙箱跨重启 Cookie 持久化端到端验证
+- **指纹人格、细粒度覆写与 C#↔C++ 跨语言契约**（`FingerprintPersonaGeneratorTests`、`FingerprintOverridesTests`、`KernelPatchContractTests`）：确定性种子、全维度细粒度自定义覆写与 `FingerprintFormState` 往返/重抽/重置、非法覆写 Fail-Closed 拦截、出口地理对齐、直接解析 `kernel/patches/series` 精确重构 75 条唯一 C++ 规则表并镜像校验全部 `CheckValues` 值域及 `gpu.noWebgpuAdapter` 互斥分支
+- **会话生命周期与并发边界**（`ProfileSessionManagerTests`）：按 ID 串行启动、异常/取消补偿回收、早期退出码 78 诊断、与 `Dispose()` / 重叠 `StopAllAsync` 并发竞争、空停后再启动与连续多轮同步退出回归
+- **离线自检服务与批量迁移**（`LocalCheckupServerTests`、`BatchProxyParserTests`、`BackupArchiveCryptoTests`、`WorkspaceTransferServiceTests`、`WorkspaceControllerBackupTests`）：回环 CSP 路由、多行解析与凭据脱敏、PBKDF2+AES-GCM 防篡改加解密、单只读事务导出快照、导出失败保留旧备份文件、单事务原子导入与重复 ID / 悬挂引用拒绝、回滚重试
+- **本地 SOCKS5 中继**（`LocalSocks5RelayTests`）：带 Basic 认证的 HTTP CONNECT 与 RFC 1929 SOCKS5 上游端到端回环转发、CRLF 注入/超大响应头拦截、UDP ASSOCIATE 拒绝校验
+- **出口地理探测**（`EgressIpLookupTests`）：多格式 JSON 解析与失败/IPv6 回退
+- **匿名管道命令行**（`Win32PipeProcessLauncherTests`）：Windows `CommandLineToArgvW` 引号与尾随反斜杠转义、句柄开关、防 DNS 泄露规则与零敏感信息验证
+- **密钥、租约与存储**（`DpapiSecretProtectorTests`、`ProfileKeyStoreTests`、`SqliteRepositoryTests`、`JsonSettingsStoreTests`）：Windows 真实 DPAPI 加解密、32B 密钥并发无覆盖原子落盘、SQLite `user_version` 迁移与外键级联解绑、配置并发原子更新与损坏文件备份
+- **代理串解析**（`ProxyParserTests`）：多协议 URI / 冒号串 / IPv6 / 显式端口 / 重复凭据边界校验
+- **内核定位与同步/补丁脚本**（`LocalKernelLocatorTests`、`KernelScriptsTests`）：PE 头与同级文件校验、`ISLES_KERNEL_PATH` 第四顺位、`sync-kernel.ps1` 占用保护/首次与多版本中断恢复/`-Rollback`、真实临时 Git 仓单/多补丁漂移、副本哈希篡改与残缺账本拒绝测试
+- **多语言、日志与桌面冒烟**（`AppLocalizerTests`、`DesktopShellSmokeTests`）：词条键与占位符一致性、`KernelSourceKind` 双语映射、滚动文件日志落盘、AwAUI + AwA.Arc 与 `WorkspaceController` 装配（含启动/删除互斥与磁盘清理失败重试）
+- **开源合规与自动化发布打包守卫**（`RepositoryComplianceTests`、`ReleasePackagingTests`）：许可证与第三方声明正文及精确版权核对、GN 去除注释后的有效值验证、禁止旧品牌与硬编码 CDM 密钥、`scripts/package-release.ps1` 实测打包/`.pdb` 剔除/`SHA256SUMS.txt` 校验/`widevinecdm` 与缺文件拦截，以及 `.github/workflows/release.yml` 40 位 SHA 与最小权限断言
+
+</details>
 
 ---
 
@@ -517,7 +599,7 @@ Widevine CDM（`widevinecdm.dll`）属于 Google 专有闭源二进制，未经�
 - [x] **第 2 步**：确定性指纹人格引擎与镜像预检、每环境独立 32 字节 `os_crypt` 密钥库、本地防 DNS 泄露 SOCKS5 中继、出口 IP 自动探测、Win32 匿名管道内核启动器与实时会话管理。
 - [x] **第 3 步**：内置离线指纹自检页（Main Frame / Worker / iframe / WebGL / WebGPU / 字体 / WebRTC / Canvas）与环境/代理批量导入导出（含 PBKDF2-SHA256 + AES-256-GCM 口令加密备份包）。
 - [x] **第 4 步（自动化与 CDP 已完成）**：可选受控本地 CDP 远程调试（`127.0.0.1`、`navigator.webdriver === false`）、Bearer 鉴权本地自动化 HTTP API、原生 CLI（`isles`）、原生 stdio MCP Server（`isles mcp`）、CDP Cookie 导入/导出与 JS 自动化运行器（`automation/runner.mjs`，兼容 Playwright 自动升级与零依赖兜底）。
-- [ ] **第 5 步**：自定义指纹细粒度微调面板与自动化 Release 打包流程。
+- [x] **第 5 步（细粒度指纹微调与自动化发布已完成）**：自定义指纹细粒度微调面板（`FingerprintOverrides` + SQLite v2 迁移 + 乐观并发保护 + 离线基线/覆写 75 规则实时预检预览 + 备份与 HTTP API 完整透传）与自动化 Release 打包发布流程（`scripts/package-release.ps1` + `.github/workflows/release.yml`，双变体 ZIP、同卷原子暂存、合规拦截、归档清单、目标 tag 绑定校验与独立 SHA-256 校验和验证）。
 
 ---
 
@@ -525,3 +607,11 @@ Widevine CDM（`widevinecdm.dll`）属于 Google 专有闭源二进制，未经�
 
 - **仓库维护者（管理员）**可直接向 `main` 分支提交推送（已取消强制管理员绕过限制）；**外部社区贡献者**通过 **Fork → 功能分支 → Pull Request → CI 校验与 Code Owner 审查** 合入。提交前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)。
 - 致谢 [Chromium](https://www.chromium.org/)、[AwAUI & AwA.Arc](https://github.com/AwAUI/AwAUI)、[Fury `core/patches/` (BSD-3-Clause)](https://github.com/furyteamtop/fury-antidetect-browser) 与 [Lucide Icons](https://lucide.dev/) 等优秀开源项目。
+
+<div align="center">
+
+---
+
+<sub>MIT Licensed · Local-First · Zero Telemetry · <a href="#top">↑ 返回顶部</a></sub>
+
+</div>

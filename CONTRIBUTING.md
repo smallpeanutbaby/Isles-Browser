@@ -1,8 +1,35 @@
+<a id="top"></a>
+
+<div align="center">
+
 # Contributing to Isles Browser
+
+**Engineering Standards, PR Workflow & Kernel Patch Rules**
+
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-18181B?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 10" />
+  <img src="https://img.shields.io/badge/Warnings-TreatAsErrors-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="Zero Warnings" />
+  <img src="https://img.shields.io/badge/NativeAOT-Compatible-0F766E?style=flat-square" alt="NativeAOT" />
+</p>
+
+[← Back to README](README.en.md) · [简体中文主页](README.md) · [Security Policy](SECURITY.md)
+
+</div>
+
+---
 
 Thank you for your interest in contributing to Isles Browser!
 
 ## Fork & Pull Request Workflow
+
+```mermaid
+flowchart LR
+    FORK["1. Fork Repo"] --> BRANCH["2. Feature Branch"]
+    BRANCH --> VERIFY["3. Local Pre-PR Checks<br/>(restore · format · build · test · keys)"]
+    VERIFY --> PR["4. Open PR → main"]
+    PR --> CI["5. CI build-and-test +<br/>Code Owner Review"]
+```
 
 Repository maintainers (admins) may push directly to `main` after local verification. All external community contributions must go through **Fork + Pull Request**:
 
@@ -15,16 +42,33 @@ Repository maintainers (admins) may push directly to `main` after local verifica
 4. **Push** the branch to your fork and open a **Pull Request** targeting `smallpeanutbaby/Isles-Browser:main`.
 5. Wait for the required GitHub Actions check (`build-and-test`) to pass and for code owner review (`@smallpeanutbaby`) before merging.
 
+---
+
 ## Prerequisites
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (pinned via `global.json`)
-- Windows 10/11 x64 for desktop UI execution and DPAPI secret storage
-- PowerShell 5.1+ and Git (for kernel patch verification scripts)
-- **Node.js ≥ 22** (required for running the full test suite including `CdpClientAndRunnerIntegrationTests` and the CI `node --check` automation runtime check)
+| Requirement | Details |
+|---|---|
+| **.NET SDK** | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (pinned via [global.json](global.json)) |
+| **OS** | Windows 10/11 x64 for desktop UI execution and DPAPI secret storage |
+| **Shell & VCS** | PowerShell 5.1+ and Git (for kernel patch verification scripts) |
+| **Node.js** | **Node.js ≥ 22** (required for running the full test suite including `CdpClientAndRunnerIntegrationTests` and the CI `node --check` automation runtime check) |
+
+---
+
+## Architecture Boundaries
+
+| Project / Directory | Responsibility | Dependency Rules |
+|---|---|---|
+| `src/IslesBrowser.Core` | Pure domain models, validation rules, automation contracts, and interfaces | Zero UI, filesystem, SQLite, or network dependencies (`IsAotCompatible=true`) |
+| `src/IslesBrowser.Infrastructure` | Storage, DPAPI protection, cross-process file leases, kernel discovery, proxy relay, CDP/HTTP automation runtime, rolling logs, OS integrations | Implements `Core` abstractions (`IsAotCompatible=true`) |
+| `src/IslesBrowser.Desktop` | Thin `AwAUI` + `AwA.Arc` presentation shell (`Views/*` + `WorkspaceController`) | `WorkspaceController` depends on `Core` only; only `AppServices` wires `Infrastructure` |
+| `src/IslesBrowser.Cli` & `automation/` | Headless CLI (`isles`), loopback HTTP API daemon (`serve`), stdio MCP server (`mcp`), and Node.js runner (`automation/runner.mjs`) | `IsAotCompatible=true` on `Cli`; zero npm runtime dependency in `automation/` |
+
+---
 
 ## Coding & Documentation Standards
 
-Isles Browser enforces strict engineering checks at build time (`Directory.Build.props`, `.editorconfig`, `stylecop.json`):
+Isles Browser enforces strict engineering checks at build time ([Directory.Build.props](Directory.Build.props), [.editorconfig](.editorconfig), [stylecop.json](stylecop.json)):
 
 1. **Zero Warnings (`TreatWarningsAsErrors=true`)**: All compiler, Roslyn analyzer (`AnalysisLevel=latest-recommended`), and StyleCop warnings fail the build.
 2. **One Type Per File (`SA1402`, `SA1649`)**: Each `.cs` file contains a single top-level type matching the filename.
@@ -33,22 +77,22 @@ Isles Browser enforces strict engineering checks at build time (`Directory.Build
    - Use `[LoggerMessage]` source-generated logging methods (`CA1848`/`CA1873`); never log proxy passwords, bearer tokens, or browsed target hostnames.
    - Use source-generated `JsonSerializerContext` for all JSON serialization (`IsAotCompatible=true` on `Core`, `Infrastructure`, and `Cli`).
    - Keep `packages.lock.json` updated across all 5 projects when NuGet package versions change so CI `--locked-mode` restore stays green.
-5. **Architecture Separation**:
-   - `IslesBrowser.Core`: Pure domain models, validation rules, automation contracts, and interfaces. Zero UI, filesystem, SQLite, or network dependencies.
-   - `IslesBrowser.Infrastructure`: Concrete storage, DPAPI protection, cross-process file leases, kernel discovery, proxy relay, CDP/HTTP automation runtime, rolling file logger, and OS integrations.
-   - `IslesBrowser.Desktop`: Thin `AwAUI` + `AwA.Arc` presentation shell (`Views/*` + Core-only `WorkspaceController`; only `AppServices` wires Infrastructure implementations).
-   - `IslesBrowser.Cli` & `automation/`: Headless CLI (`isles`), loopback HTTP API daemon (`serve`), stdio MCP server (`mcp`), and Node.js runner (`automation/runner.mjs`).
+
+---
 
 ## Kernel Patch Rules
 
-- **Never edit files inside `kernel/patches/fury/`**: Keep upstream Fury BSD-3 patches verbatim so future Chromium upgrades stay clean.
-- **Put new kernel modifications in `kernel/patches/isles/`** and register them in `kernel/patches/series`.
-- **Never re-enable `fury/0900-branding.patch`** or bundle `widevinecdm.dll` (`bundle_widevine_cdm` must stay `false`).
-- **Never commit `alternate_cdm_storage_id_key`** into `.gn` files; `kernel/scripts/build.ps1` injects it dynamically.
+> [!WARNING]
+> - **Never edit files inside `kernel/patches/fury/`**: Keep upstream Fury BSD-3 patches verbatim so future Chromium upgrades stay clean.
+> - **Put new kernel modifications in `kernel/patches/isles/`** and register them in `kernel/patches/series`.
+> - **Never re-enable `fury/0900-branding.patch`** or bundle `widevinecdm.dll` (`bundle_widevine_cdm` must stay `false`).
+> - **Never commit `alternate_cdm_storage_id_key`** into `.gn` files; `kernel/scripts/build.ps1` injects it dynamically.
+
+---
 
 ## Pre-PR Verification
 
-Run the following core verification subset locally before opening a pull request (CI in `.github/workflows/ci.yml` additionally verifies Desktop + CLI standard and `win-x64` NativeAOT publishes, PowerShell script AST syntax, and `node --check` on `automation/**/*.mjs`):
+Run the following core verification subset locally before opening a pull request (CI in [.github/workflows/ci.yml](.github/workflows/ci.yml) additionally verifies Desktop + CLI standard and `win-x64` NativeAOT publishes, PowerShell script AST syntax, and `node --check` on `automation/**/*.mjs`):
 
 ```powershell
 dotnet restore IslesBrowser.sln --locked-mode
@@ -57,3 +101,11 @@ dotnet build IslesBrowser.sln --configuration Release --no-restore
 dotnet test IslesBrowser.sln --configuration Release --no-build
 powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\check-config-keys.ps1
 ```
+
+<div align="center">
+
+---
+
+<sub>[← Back to README](README.en.md) · [简体中文主页](README.md) · <a href="#top">↑ Back to top</a></sub>
+
+</div>

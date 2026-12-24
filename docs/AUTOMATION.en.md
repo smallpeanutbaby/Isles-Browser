@@ -1,15 +1,49 @@
-# Isles Browser Automation Guide (Local CDP · CLI · HTTP API · MCP · JS Runner)
+<a id="top"></a>
 
-[简体中文](AUTOMATION.md) · **English** · [Back to README](../README.en.md)
+<div align="center">
+
+# Isles Browser Automation Guide
+
+**Local CDP · Native CLI · Authenticated HTTP API · stdio MCP · Node.js Runner**
+
+<p>
+  <img src="https://img.shields.io/badge/Bind-127.0.0.1%20Loopback-18181B?style=flat-square" alt="Loopback Only" />
+  <img src="https://img.shields.io/badge/HTTP%20API-19%20Endpoints-0F766E?style=flat-square" alt="19 HTTP Endpoints" />
+  <img src="https://img.shields.io/badge/CLI-19%20Commands-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="19 CLI Commands" />
+  <img src="https://img.shields.io/badge/MCP-14%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="14 MCP Tools" />
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22+" />
+</p>
+
+[简体中文](AUTOMATION.md) · **English** · [← Back to README](../README.en.md)
+
+</div>
+
+---
 
 Isles Browser ships an **opt-in (disabled by default)**, strictly **loopback-only (`127.0.0.1`)** automation stack that keeps every anti-detect and isolation guarantee intact:
 
-- **Fingerprint & Anti-Detect Parity**: Kernel patch `fury/0300` keeps `navigator.webdriver === false` even when driven over CDP, alongside the full Schema v1 read-only shared-memory fingerprint pipeline.
-- **Anti-DNS-Leak Proxy Relays**: Profiles bound to upstream proxies still route exclusively through their ephemeral `127.0.0.1` SOCKS5 relay with `--host-resolver-rules`.
-- **Persistent Per-Profile Login State**: Each profile keeps its own isolated `user-data` directory and DPAPI-protected 32-byte `os_crypt` key; shutdown prefers browser-level CDP `Browser.close` so cookies and session storage flush cleanly across restarts.
-- **Cross-Process Exclusive Leases**: `<dataDir>\locks\<profile-guid>.lock` coordinates Desktop, CLI, HTTP API, and MCP processes so active profiles cannot be corrupted or deleted concurrently.
-
----
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <b>🛡️ Fingerprint &amp; Anti-Detect Parity</b><br />
+      Kernel patch <code>fury/0300</code> keeps <code>navigator.webdriver === false</code> even over CDP, alongside the full Schema v1 read-only shared-memory fingerprint pipeline.
+    </td>
+    <td width="50%" valign="top">
+      <b>🌐 Anti-DNS-Leak Proxy Relays</b><br />
+      Profiles bound to upstream proxies still route exclusively through their ephemeral <code>127.0.0.1</code> SOCKS5 relay with <code>--host-resolver-rules</code>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <b>🍪 Persistent Per-Profile Login State</b><br />
+      Isolated <code>user-data</code> + DPAPI 32-byte <code>os_crypt</code> key; shutdown prefers browser-level CDP <code>Browser.close</code> so cookies and sessions flush cleanly across restarts.
+    </td>
+    <td width="50%" valign="top">
+      <b>🔒 Cross-Process Exclusive Leases</b><br />
+      <code>&lt;dataDir&gt;\locks\&lt;profile-guid&gt;.lock</code> coordinates Desktop, CLI, HTTP API, and MCP processes so active profiles cannot be corrupted or deleted concurrently.
+    </td>
+  </tr>
+</table>
 
 ## Table of Contents
 
@@ -45,11 +79,39 @@ isles --help
 dotnet publish src/IslesBrowser.Cli/IslesBrowser.Cli.csproj -c Release -r win-x64 -p:NativeAot=true -p:NuGetLockFilePath="obj\aot.lock.json" -o artifacts/publish-cli-aot
 ```
 
+> [!TIP]
 > Shorthand `isles ...` examples below assume `isles.exe` is on your `PATH`; otherwise substitute the full executable path or `dotnet run --project src/IslesBrowser.Cli --configuration Release -- ...`.
 
 ---
 
 ## 2. Hosting Modes & Discovery Files
+
+```mermaid
+flowchart LR
+    subgraph Clients["Automation Clients"]
+        CLI["isles CLI"]
+        MCP["AI Agent / MCP<br/>(isles mcp)"]
+        RUN["JS Runner / Playwright<br/>(isles run)"]
+        HTTP["Custom HTTP Client"]
+    end
+
+    subgraph Host["Local Host (Desktop --enable-api or isles serve)"]
+        API["LocalAutomationApiServer<br/>127.0.0.1 · Bearer · Host/Origin Guards"]
+        MGR["ProfileSessionManager<br/>Lease Lock · Win32 Pipes · SOCKS5 Relay"]
+    end
+
+    subgraph Browser["Isolated Profile"]
+        CDP["Isles Chromium 159<br/>127.0.0.1 Loopback CDP · webdriver=false"]
+    end
+
+    CLI -->|"Bearer HTTP"| API
+    HTTP -->|"Bearer HTTP"| API
+    MCP -->|"Auto-discover or in-process"| API
+    RUN -->|"Auto-discover or ephemeral"| API
+    RUN -.->|"connectOverCDP / WS"| CDP
+    API --> MGR
+    MGR -->|"Pipe IPC + Loopback Relay"| CDP
+```
 
 | Scenario | Recommended Mode | Behavior |
 |---|---|---|
@@ -105,22 +167,25 @@ await browser.close();
 
 Implemented without external HTTP frameworks in [LocalAutomationApiServer.cs](../src/IslesBrowser.Infrastructure/Automation/LocalAutomationApiServer.cs):
 
-- **Loopback Binding**: Strictly binds `127.0.0.1` (`IPAddress.Loopback`).
-- **DNS Rebinding Guard**: `Host` must match `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>` (`403 Forbidden` otherwise).
-- **Cross-Origin Rejection**: Rejects **every** request carrying an `Origin` header (`403 Forbidden`).
-- **Constant-Time Bearer Auth**: Every `/api/v1/*` route requires `Authorization: Bearer <token>` (`401 Unauthorized` otherwise).
+> [!IMPORTANT]
+> - **Loopback Binding**: Strictly binds `127.0.0.1` (`IPAddress.Loopback`).
+> - **DNS Rebinding Guard**: `Host` must match `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>` (`403 Forbidden` otherwise).
+> - **Cross-Origin Rejection**: Rejects **every** request carrying an `Origin` header (`403 Forbidden`).
+> - **Constant-Time Bearer Auth**: Every `/api/v1/*` route requires `Authorization: Bearer <token>` (`401 Unauthorized` otherwise).
+
 - **Framing & Limits**:
   - `Transfer-Encoding: chunked` is rejected (`411 Length Required`; send `Content-Length`; `Expect: 100-continue` is supported).
   - Max headers: `8 KB`; max body: `256 KB` default, `512 KB` for `/api/v1/proxies/import`, `4 MB` for `/api/v1/sessions/{id}/cookies` (`413 Content Too Large`).
   - Max concurrent connections: `32` (`503`); per-request server timeout: `25s` (`504 Gateway Timeout`).
 
-### All 18 HTTP Endpoints
+### All 19 HTTP Endpoints
 
 | Method | Path | Purpose | Body | Success |
 |---|---|---|---|---|
 | `GET` | `/api/v1/health` | Server, kernel, and active-session health | None | `200 OK` |
 | `GET` | `/api/v1/profiles` | List profiles with live running/CDP state | None | `200 OK` |
-| `POST` | `/api/v1/profiles` | Create an isolated profile | `CreateProfileRequest` | `201 Created` |
+| `POST` | `/api/v1/profiles` | Create an isolated profile (optional `fingerprintOverrides`) | `CreateProfileRequest` | `201 Created` |
+| `PUT` | `/api/v1/profiles/{id}` | **Full replacement** of profile fields and optional `fingerprintOverrides` (omitting `groupName`, `proxyId`, `notes`, or `fingerprintOverrides` clears them to `null`; supports optional `expectedUpdatedAt` optimistic concurrency guard returning `409 Conflict`; 75-rule pre-flight validated) | `CreateProfileRequest` | `200 OK` |
 | `DELETE` | `/api/v1/profiles/{id}` | Delete a stopped profile and its local folder | None | `200 OK` |
 | `POST` | `/api/v1/profiles/{id}/launch` | Launch (or reuse) a profile with optional CDP | `LaunchProfileRequest` (optional) | `200 OK` |
 | `POST` | `/api/v1/profiles/{id}/stop` | Gracefully stop a profile (optional `expectedSessionId`) | `StopProfileRequest` (optional) | `200 OK` |
@@ -136,6 +201,22 @@ Implemented without external HTTP frameworks in [LocalAutomationApiServer.cs](..
 | `POST` | `/api/v1/sessions/{id}/eval` | Evaluate JavaScript expression and return JSON value | `EvalRequest` | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/screenshot` | Capture PNG screenshot (Base64) | `ScreenshotRequest` (optional) | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/cdp` | Raw CDP command passthrough (`browser` or `page` scope) | `CdpCommandRequest` | `200 OK` |
+
+### Common Error Status Codes
+
+| Status Code | When Returned |
+|---|---|
+| `400 Bad Request` | Invalid JSON, missing required fields, malformed GUID, invalid `fingerprintOverrides`, unknown `proxyId`, or all cookie records failed to parse |
+| `401 Unauthorized` | Missing or invalid `Authorization: Bearer <token>` header |
+| `403 Forbidden` | Non-loopback `Host` header, or any request carrying an `Origin` header |
+| `404 Not Found` | Unknown route, profile not found, or session not running |
+| `409 Conflict` | Deleting a running/externally leased profile, `expectedUpdatedAt` optimistic concurrency mismatch on `PUT /api/v1/profiles/{id}`, session launched without CDP, or launch conflict |
+| `411 Length Required` | Request uses `Transfer-Encoding: chunked` instead of `Content-Length` |
+| `413 Content Too Large` | Request body exceeds the route's size limit |
+| `422 Unprocessable Entity` | Kernel rejected the fingerprint payload (exit code `78`) |
+| `502 Bad Gateway` | Loopback CDP HTTP/WebSocket transport or CDP command execution failed |
+| `503 Service Unavailable` | No valid kernel detected, or concurrent connection limit (`32`) reached |
+| `504 Gateway Timeout` | Local operation or CDP response timed out (`25s` default) |
 
 ### PowerShell Quick Example
 
@@ -206,6 +287,7 @@ isles cookies export US-Research-01 --out .\us-cookies.json
 isles cookies import US-Backup-02 --in .\us-cookies.json
 ```
 
+> [!NOTE]
 > Due to Chromium App-Bound Encryption (`v20`) and anti-correlation isolation boundaries, hot-attaching to a host Chrome/Edge profile directory is intentionally unsupported; migrate cookies explicitly via export/import instead.
 
 ---
@@ -266,6 +348,28 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 
 ## 9. Security Boundaries, Known Limits & FAQ
 
-- **Foreground Daemon (`isles serve`)**: `isles serve` blocks in the foreground until cancelled (`Ctrl+C`); run subsequent `isles` commands in a second terminal (or enable Local Automation API in Desktop Settings).
-- **Discovery File Lifecycle**: `<dataDir>\automation-api.json` holds the active Bearer token while the API is running and is best-effort deleted on clean shutdown if still owned by the exiting process; stale files left after a hard crash are ignored once PID liveness checks fail.
-- **Known Prebuilt Chromium 159 Renderer CIG Note**: Because `windows-x64-oss.gn` / `windows-x64-full.gn` combine `is_component_build = false` with `is_component_ffmpeg = true`, Chromium 159's Windows renderer startup CIG (`PreSpawnChild`) can reject unsigned `ffmpeg.dll` with `0x241` unless a kernel patch adds `AllowExtraDll` for `ffmpeg.dll`. Keeping Chromium's full sandbox intact (never passing `--no-sandbox`), real Chromium 159 end-to-end tests verify sandboxed browser-level CDP discovery, `Browser.close` graceful flush, cross-restart cookie persistence, and `isles run`, while page-level `navigate`/`observe`/`eval`/`screenshot` pipelines are verified offline against a loopback RFC 6455 WebSocket mock CDP server.
+<details open>
+<summary><b>1. Foreground Daemon (<code>isles serve</code>)</b></summary>
+
+`isles serve` blocks in the foreground until cancelled (`Ctrl+C`); run subsequent `isles` commands in a second terminal (or enable Local Automation API in Desktop Settings).
+</details>
+
+<details open>
+<summary><b>2. Discovery File Lifecycle (<code>automation-api.json</code>)</b></summary>
+
+`<dataDir>\automation-api.json` holds the active Bearer token while the API is running and is best-effort deleted on clean shutdown if still owned by the exiting process; stale files left after a hard crash are ignored once PID liveness checks fail.
+</details>
+
+<details open>
+<summary><b>3. Known Prebuilt Chromium 159 Renderer CIG Note</b></summary>
+
+Because `windows-x64-oss.gn` / `windows-x64-full.gn` combine `is_component_build = false` with `is_component_ffmpeg = true`, Chromium 159's Windows renderer startup CIG (`PreSpawnChild`) can reject unsigned `ffmpeg.dll` with `0x241` unless a kernel patch adds `AllowExtraDll` for `ffmpeg.dll`. Keeping Chromium's full sandbox intact (never passing `--no-sandbox`), real Chromium 159 end-to-end tests verify sandboxed browser-level CDP discovery, `Browser.close` graceful flush, cross-restart cookie persistence, and `isles run`, while page-level `navigate`/`observe`/`eval`/`screenshot` pipelines are verified offline against a loopback RFC 6455 WebSocket mock CDP server.
+</details>
+
+<div align="center">
+
+---
+
+<sub>[← Back to README](../README.en.md) · [简体中文](AUTOMATION.md) · <a href="#top">↑ Back to top</a></sub>
+
+</div>

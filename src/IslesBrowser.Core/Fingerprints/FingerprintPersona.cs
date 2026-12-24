@@ -146,19 +146,24 @@ public sealed record FingerprintPersona
     public required string WebGlRenderer { get; init; }
 
     /// <summary>
-    /// WebGPU 适配器厂商名（须与 <see cref="WebGlVendor"/> 括号内厂商一致，满足 <c>isles-0017</c>）。
+    /// 是否显式禁用 WebGPU 适配器（为 <see langword="true"/> 时输出 <c>gpu.noWebgpuAdapter = true</c> 且不输出 <c>gpu.webgpu.*</c>）。
     /// </summary>
-    public required string WebGpuVendor { get; init; }
+    public bool NoWebGpuAdapter { get; init; }
+
+    /// <summary>
+    /// WebGPU 适配器厂商名（<see cref="NoWebGpuAdapter"/> 为 <see langword="false"/> 时必填且须与 <see cref="WebGlVendor"/> 括号内厂商一致，满足 <c>isles-0017</c>）。
+    /// </summary>
+    public string? WebGpuVendor { get; init; }
 
     /// <summary>
     /// WebGPU 适配器架构名（如 <c>ada-lovelace</c>、<c>ampere</c>、<c>gen-12lp</c>）。
     /// </summary>
-    public required string WebGpuArchitecture { get; init; }
+    public string? WebGpuArchitecture { get; init; }
 
     /// <summary>
     /// WebGPU 适配器描述文本。
     /// </summary>
-    public required string WebGpuDescription { get; init; }
+    public string? WebGpuDescription { get; init; }
 
     /// <summary>
     /// 人格语音合成列表（每项严格符合 <c>name|lang|local</c> 或 <c>name|lang|remote</c>，满足 <c>isles-0016</c>）。
@@ -214,6 +219,11 @@ public sealed record FingerprintPersona
     /// 电池电量比例（<c>0..1</c>）。
     /// </summary>
     public double BatteryLevel { get; init; } = 1.0;
+
+    /// <summary>
+    /// 网络有效类型（<c>slow-2g</c>、<c>2g</c>、<c>3g</c> 或 <c>4g</c>）。
+    /// </summary>
+    public string NetEffectiveType { get; init; } = "4g";
 
     /// <summary>
     /// 窗口标题栏、任务栏与环境徽章显示的环境名称（由补丁 0904/0905 读取）。

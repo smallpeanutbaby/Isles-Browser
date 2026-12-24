@@ -351,19 +351,22 @@ internal static class ShellStyles
             align-items: center;
             justify-content: flex-end;
             gap: 8px;
-            width: 176px;
-            min-width: 176px;
+            width: 216px;
+            min-width: 216px;
+            flex-shrink: 0;
         }
         .isles-col-actions-header {
             display: flex;
             justify-content: flex-end;
-            width: 176px;
-            min-width: 176px;
+            width: 216px;
+            min-width: 216px;
+            flex-shrink: 0;
         }
         .isles-row-title-line {
             display: flex;
             flex-direction: row;
             align-items: center;
+            flex-wrap: wrap;
             gap: 8px;
         }
         .isles-row-title {
@@ -475,6 +478,46 @@ internal static class ShellStyles
         .isles-form button[data-slot="arc-select-trigger"]:focus-visible {
             border-color: var(--arc-foreground, #18181b);
         }
+        div[data-slot="arc-select-content"] {
+            border-radius: 12px !important;
+            padding: 4px !important;
+        }
+        div[data-slot="arc-select-list"] span[data-slot="arc-list-highlight"] {
+            display: none !important;
+            opacity: 0 !important;
+        }
+        div[data-slot="arc-select-list"] button[data-slot="arc-select-item"] {
+            border-radius: 8px !important;
+            background-color: transparent;
+        }
+        div[data-slot="arc-select-list"] button[data-slot="arc-select-item"]:hover,
+        div[data-slot="arc-select-list"] button[data-slot="arc-select-item"][data-highlighted="true"] {
+            background-color: var(--arc-surface-muted, #f4f4f5);
+        }
+        .isles-field-label-row {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .isles-link-btn {
+            display: inline-flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 4px;
+            min-height: 22px;
+            padding: 2px 6px;
+            border-radius: 5px;
+            font-size: 12px;
+            font-weight: 500;
+            color: var(--arc-text-secondary, #52525b);
+            cursor: pointer;
+        }
+        .isles-link-btn:hover {
+            background-color: var(--arc-surface-muted, #f4f4f5);
+            color: var(--arc-foreground, #111113);
+        }
         .isles-form div[data-slot="arc-textarea-wrapper"] {
             box-sizing: border-box;
             width: 100%;
@@ -534,6 +577,35 @@ internal static class ShellStyles
         .isles-field-hint {
             font-size: 12px;
             color: var(--arc-text-muted, #71717a);
+        }
+        .isles-dialog-body-scroll {
+            max-height: 520px;
+            overflow-y: auto;
+            scrollbar-width: thin;
+            scrollbar-color: var(--arc-border, #d4d4d8) transparent;
+        }
+        .isles-fp-section-title {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--arc-foreground, #111113);
+            padding-top: 8px;
+            border-top: 1px solid var(--arc-border-subtle, #e4e4e7);
+        }
+        .isles-fp-preview {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--arc-border-subtle, #e4e4e7);
+            background-color: var(--arc-surface-subtle, #f4f4f5);
+        }
+        .isles-fp-seed-actions {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 8px;
+            padding-top: 4px;
         }
         .isles-settings-stack {
             display: flex;

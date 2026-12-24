@@ -98,6 +98,25 @@ public sealed class AutomationApiClient : IDisposable
             cancellationToken);
 
     /// <summary>
+    /// 更新指定浏览器隔离环境的基础信息与可选细粒度自定义指纹覆写。
+    /// </summary>
+    /// <param name="profileId">环境标识。</param>
+    /// <param name="request">更新请求参数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>更新后的环境记录。</returns>
+    public Task<BrowserProfile> UpdateProfileAsync(
+        Guid profileId,
+        AutomationApiModels.CreateProfileRequest request,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Put,
+            $"/api/v1/profiles/{profileId:D}",
+            request,
+            AutomationApiJsonContext.Default.CreateProfileRequest,
+            AutomationApiJsonContext.Default.BrowserProfile,
+            cancellationToken);
+
+    /// <summary>
     /// 删除已停止的隔离环境。
     /// </summary>
     /// <param name="profileId">环境标识。</param>

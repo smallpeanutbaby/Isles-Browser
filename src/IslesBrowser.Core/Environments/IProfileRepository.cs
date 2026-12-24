@@ -62,6 +62,31 @@ public interface IProfileRepository
     Task<BrowserProfile> UpdateAsync(Guid id, ProfileDraft draft, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// 使用可选乐观并发令牌更新指定浏览器环境的基础信息与自定义指纹覆写；
+    /// 当 <paramref name="expectedUpdatedAt"/> 非空且与数据库当前 <c>updated_at</c> 不匹配时抛出 <see cref="ProfileConcurrencyException"/>。
+    /// </summary>
+    /// <param name="id">
+    /// 要更新的环境唯一标识。
+    /// </param>
+    /// <param name="draft">
+    /// 新的环境字段。
+    /// </param>
+    /// <param name="expectedUpdatedAt">
+    /// 可选乐观并发版本令牌（原记录的 <see cref="BrowserProfile.UpdatedAt"/>）。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 更新后的环境对象。
+    /// </returns>
+    Task<BrowserProfile> UpdateAsync(
+        Guid id,
+        ProfileDraft draft,
+        DateTimeOffset? expectedUpdatedAt,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// 删除指定浏览器环境。
     /// </summary>
     /// <param name="id">

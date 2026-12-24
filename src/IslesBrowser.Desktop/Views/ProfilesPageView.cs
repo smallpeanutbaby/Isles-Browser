@@ -7,6 +7,7 @@ using IslesBrowser.Core.Runtime;
 using ArcButton = AwA.Arc.Button;
 using ArcInput = AwA.Arc.Input;
 using ArcStatusDot = AwA.Arc.StatusDot;
+using ArcTooltip = AwA.Arc.Tooltip;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -57,6 +58,9 @@ internal static class ProfilesPageView
     /// <param name="onLaunchCheckup">
     /// 启动离线指纹自检回调。
     /// </param>
+    /// <param name="onEditFingerprint">
+    /// 打开细粒度自定义指纹微调弹窗回调。
+    /// </param>
     /// <param name="onStop">
     /// 停止运行中环境回调。
     /// </param>
@@ -80,6 +84,7 @@ internal static class ProfilesPageView
         Action onOpenCreate,
         Action<BrowserProfile> onLaunch,
         Action<BrowserProfile> onLaunchCheckup,
+        Action<BrowserProfile> onEditFingerprint,
         Action<Guid, string> onStop,
         Action<Guid, string> onDelete)
     {
@@ -90,11 +95,14 @@ internal static class ProfilesPageView
             : profiles.Where(p =>
                 p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                 (p.GroupName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (p.Notes?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false)).ToList();
+                (p.Notes?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (p.ProxyId is Guid pid && proxyLookup.TryGetValue(pid, out var bound) &&
+                    (bound.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                     bound.EndpointDisplay.Contains(query, StringComparison.OrdinalIgnoreCase)))).ToList();
 
         Node contentNode = filtered.Count == 0
             ? BuildEmptyState(locale, profiles.Count == 0, onOpenCreate)
-            : BuildTable(locale, filtered, proxyLookup, runningSessions, launchingIds, hasKernel, onLaunch, onLaunchCheckup, onStop, onDelete);
+            : BuildTable(locale, filtered, proxyLookup, runningSessions, launchingIds, hasKernel, onLaunch, onLaunchCheckup, onEditFingerprint, onStop, onDelete);
 
         return new Div
         {
@@ -285,6 +293,9 @@ internal static class ProfilesPageView
     /// <param name="onLaunchCheckup">
     /// 离线自检回调。
     /// </param>
+    /// <param name="onEditFingerprint">
+    /// 打开细粒度自定义指纹微调弹窗回调。
+    /// </param>
     /// <param name="onStop">
     /// 停止回调。
     /// </param>
@@ -303,6 +314,7 @@ internal static class ProfilesPageView
         bool hasKernel,
         Action<BrowserProfile> onLaunch,
         Action<BrowserProfile> onLaunchCheckup,
+        Action<BrowserProfile> onEditFingerprint,
         Action<Guid, string> onStop,
         Action<Guid, string> onDelete)
     {
@@ -317,6 +329,11 @@ internal static class ProfilesPageView
             if (!string.IsNullOrWhiteSpace(p.GroupName))
             {
                 titleChildren.Add(new Text(p.GroupName) { Class = "isles-inline-tag" });
+            }
+
+            if (p.FingerprintOverrides is { IsEmpty: false })
+            {
+                titleChildren.Add(new Text(ShellLocalization.T(locale, "profiles.badge.customFp")) { Class = "isles-inline-tag" });
             }
 
             if (isRunning && activeSession is not null)
@@ -374,11 +391,31 @@ internal static class ProfilesPageView
                         Class = "isles-col-actions",
                         Children =
                         [
-                            new Div
+                            new ArcTooltip
                             {
-                                Class = "isles-icon-btn",
-                                OnClick = _ => onLaunchCheckup(p),
-                                Children = [new Icon(ArcIcons.ShieldCheck) { Size = "15px" }],
+                                Content = ShellLocalization.T(locale, "profiles.action.editFp"),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-icon-btn",
+                                        OnClick = _ => onEditFingerprint(p),
+                                        Children = [new Icon(ArcIcons.Settings) { Size = "15px" }],
+                                    },
+                                ],
+                            },
+                            new ArcTooltip
+                            {
+                                Content = ShellLocalization.T(locale, "profiles.action.checkup"),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-icon-btn",
+                                        OnClick = _ => onLaunchCheckup(p),
+                                        Children = [new Icon(ArcIcons.ShieldCheck) { Size = "15px" }],
+                                    },
+                                ],
                             },
                             isRunning
                                 ? new ArcButton
@@ -396,11 +433,18 @@ internal static class ProfilesPageView
                                     OnClick = _ => onLaunch(p),
                                     Children = [new Text(isLaunching ? ShellLocalization.T(locale, "common.launching") : ShellLocalization.T(locale, "common.open"))],
                                 },
-                            new Div
+                            new ArcTooltip
                             {
-                                Class = "isles-icon-danger",
-                                OnClick = _ => onDelete(p.Id, p.Name),
-                                Children = [new Icon(ArcIcons.Trash2) { Size = "15px" }],
+                                Content = ShellLocalization.T(locale, "profiles.action.delete"),
+                                Children =
+                                [
+                                    new Div
+                                    {
+                                        Class = "isles-icon-danger",
+                                        OnClick = _ => onDelete(p.Id, p.Name),
+                                        Children = [new Icon(ArcIcons.Trash2) { Size = "15px" }],
+                                    },
+                                ],
                             },
                         ],
                     },

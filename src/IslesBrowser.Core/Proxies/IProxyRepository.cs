@@ -71,4 +71,39 @@ public interface IProxyRepository
     /// 存在并删除成功返回 <see langword="true"/>，否则返回 <see langword="false"/>。
     /// </returns>
     Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 查询当前直接绑定到指定代理的全部浏览器环境标识（从持久化存储读取最新状态）。
+    /// </summary>
+    /// <param name="proxyId">
+    /// 代理唯一标识。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 按稳定顺序排列的绑定环境标识列表。
+    /// </returns>
+    Task<IReadOnlyList<Guid>> ListBoundProfileIdsAsync(Guid proxyId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在单个写事务内校验当前绑定到该代理的环境集合与调用方确认的快照完全一致后才执行删除；
+    /// 若期间被其他客户端新增或调整了绑定，则中止删除并返回最新绑定集合。
+    /// </summary>
+    /// <param name="proxyId">
+    /// 待删除的代理唯一标识。
+    /// </param>
+    /// <param name="expectedBoundProfileIds">
+    /// 用户确认删除时看到的绑定环境标识集合。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 条件删除执行结果与事务内最新绑定环境快照。
+    /// </returns>
+    Task<ProxyDeleteCheckResult> DeleteIfBindingsMatchAsync(
+        Guid proxyId,
+        IReadOnlyCollection<Guid> expectedBoundProfileIds,
+        CancellationToken cancellationToken = default);
 }

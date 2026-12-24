@@ -24,6 +24,7 @@ internal static class CreateProxyDialogView
     /// <param name="rawInput">用户粘贴的原始代理字符串。</param>
     /// <param name="customName">可选自定义备注名。</param>
     /// <param name="error">校验或保存错误信息。</param>
+    /// <param name="busy">是否正在保存代理。</param>
     /// <param name="onOpenChanged">弹窗开关状态变化回调。</param>
     /// <param name="onRawInputChanged">代理字符串变更回调。</param>
     /// <param name="onCustomNameChanged">自定义名称变更回调。</param>
@@ -35,6 +36,7 @@ internal static class CreateProxyDialogView
         string rawInput,
         string customName,
         string? error,
+        bool busy,
         Action<bool> onOpenChanged,
         Action<string> onRawInputChanged,
         Action<string> onCustomNameChanged,
@@ -95,6 +97,7 @@ internal static class CreateProxyDialogView
                 [
                     new Text(ShellLocalization.T(locale, "dialog.proxy.formatsLabel")) { Class = "isles-field-hint" },
                     new Text("socks5://user:pass@host:port") { Class = "isles-format-chip" },
+                    new Text("socks5://host:port:user:pass") { Class = "isles-format-chip" },
                     new Text("http://host:port") { Class = "isles-format-chip" },
                     new Text("host:port:user:pass") { Class = "isles-format-chip" },
                 ],
@@ -169,6 +172,7 @@ internal static class CreateProxyDialogView
                                 {
                                     Variant = ButtonVariant.Primary,
                                     Size = ControlSize.Small,
+                                    Disabled = busy,
                                     OnClick = _ => onSubmit(),
                                     Children = [new Text(ShellLocalization.T(locale, "dialog.proxy.submit"))],
                                 },

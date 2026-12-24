@@ -73,6 +73,43 @@ public sealed class ProxyParserTests
     }
 
     /// <summary>
+    /// 验证带协议前缀的四段冒号格式（如 <c>socks5://host:port:user:pass</c>、<c>http://host:port:user:pass</c>、
+    /// <c>https://host:port:user:pass</c> 与 <c>socks5h://host:port:user:pass</c>）及含 <c>@</c> 密码均能正确解析。
+    /// </summary>
+    /// <param name="input">待测合法代理字符串。</param>
+    /// <param name="expectedProtocol">期望映射的代理协议。</param>
+    /// <param name="expectedHost">期望解析出的主机。</param>
+    /// <param name="expectedPort">期望解析出的端口。</param>
+    /// <param name="expectedUser">期望解析出的用户名。</param>
+    /// <param name="expectedPass">期望解析出的密码。</param>
+    [Theory]
+    [InlineData("socks5://198.51.100.10:45001:demoUser:demoPass", ProxyProtocol.Socks5, "198.51.100.10", 45001, "demoUser", "demoPass")]
+    [InlineData("socks5h://198.51.100.10:45001:demoUser:demoPass", ProxyProtocol.Socks5, "198.51.100.10", 45001, "demoUser", "demoPass")]
+    [InlineData("SOCKS5://proxy.example.com:1080:demoUser:P@ss123", ProxyProtocol.Socks5, "proxy.example.com", 1080, "demoUser", "P@ss123")]
+    [InlineData("http://203.0.113.20:8080:alice:secret99", ProxyProtocol.Http, "203.0.113.20", 8080, "alice", "secret99")]
+    [InlineData("https://proxy.example.com:8443:bob:pw%25raw", ProxyProtocol.Https, "proxy.example.com", 8443, "bob", "pw%25raw")]
+    [InlineData("socks5://[2001:db8::1]:1080:ipv6User:ipv6Pass", ProxyProtocol.Socks5, "2001:db8::1", 1080, "ipv6User", "ipv6Pass")]
+    [InlineData("http://[2001:db8::2]:8080:ipv6User:p@ssword", ProxyProtocol.Http, "2001:db8::2", 8080, "ipv6User", "p@ssword")]
+    public void TryParse_ParsesSchemePrefixedColonDelimitedCredentials(
+        string input,
+        ProxyProtocol expectedProtocol,
+        string expectedHost,
+        int expectedPort,
+        string expectedUser,
+        string expectedPass)
+    {
+        var ok = ProxyParser.TryParse(input, out var draft, out var error);
+
+        Assert.True(ok, error);
+        Assert.NotNull(draft);
+        Assert.Equal(expectedProtocol, draft.Protocol);
+        Assert.Equal(expectedHost, draft.Host);
+        Assert.Equal(expectedPort, draft.Port);
+        Assert.Equal(expectedUser, draft.Username);
+        Assert.Equal(expectedPass, draft.Password);
+    }
+
+    /// <summary>
     /// 验证空串、不支持协议、缺少显式端口（含自定义协议 socks5）、非法方括号主机、重复凭据与多余路径均被拒绝。
     /// </summary>
     /// <param name="input">
@@ -81,10 +118,31 @@ public sealed class ProxyParserTests
     [Theory]
     [InlineData("")]
     [InlineData("ftp://1.2.3.4:21")]
+    [InlineData("ftp://198.51.100.10:21:demoUser:demoPass")]
     [InlineData("http://1.2.3.4")]
     [InlineData("socks5://1.2.3.4")]
     [InlineData("socks5://alice:pw@1.2.3.4")]
+    [InlineData("socks5://@198.51.100.10:1080")]
+    [InlineData("http://@198.51.100.10:8080")]
+    [InlineData("@198.51.100.10:1080")]
+    [InlineData("socks5://:demo@198.51.100.10:1080")]
+    [InlineData("socks5://:@198.51.100.10:1080")]
+    [InlineData("http://demo:fake%0Avalue@198.51.100.10:80")]
+    [InlineData("socks5://demo%0D:pass@198.51.100.10:1080")]
+    [InlineData("198.51.100.10:1080::demoPass")]
+    [InlineData("socks5://user4:MissingAtSecret66:1080")]
+    [InlineData("socks5://198.51.100.10:99999:demoUser:demoPass")]
+    [InlineData("socks5://198.51.100.10:1080::demoPass")]
+    [InlineData("socks5://198.51.100.10:1080:demoUser:pass:extra")]
+    [InlineData("socks5://u1:p1@198.51.100.10:1080:u2:p2")]
+    [InlineData("socks5://u1@198.51.100.10:1080:u2:p2")]
+    [InlineData("socks5://198.51.100.10:1080:demoUser:demoPass/path")]
+    [InlineData("socks5://198.51.100.10:1080:demoUser:demoPass?x=1")]
+    [InlineData("socks5://198.51.100.10:1080:demoUser:demo\nPass")]
+    [InlineData("socks5://[example.com]:1080:demoUser:demoPass")]
+    [InlineData("socks5://[198.51.100.10]:1080:demoUser:demoPass")]
     [InlineData("http://1.2.3.4:8080/path")]
+    [InlineData("http://1.2.3.4:8080/a:b:c")]
     [InlineData("http://1.2.3.4:8080/..")]
     [InlineData("http://1.2.3.4:8080/.")]
     [InlineData("http://1.2.3.4:8080/?")]
@@ -131,5 +189,23 @@ public sealed class ProxyParserTests
         var invalid = new ProxyDraft("bad", ProxyProtocol.Socks5, host, 1080);
 
         Assert.Throws<ArgumentException>(() => invalid.NormalizeAndValidate());
+    }
+
+    /// <summary>
+    /// 验证直接构造 <see cref="ProxyDraft"/> 时同样拒绝“仅密码无用户名”及含控制字符的凭据或名称。
+    /// </summary>
+    [Fact]
+    public void ProxyDraft_RejectsPasswordWithoutUsernameAndControlChars()
+    {
+        Assert.Throws<ArgumentException>(() =>
+            new ProxyDraft("p1", ProxyProtocol.Socks5, "198.51.100.10", 1080, Username: null, Password: "secret").NormalizeAndValidate());
+        Assert.Throws<ArgumentException>(() =>
+            new ProxyDraft("p1", ProxyProtocol.Socks5, "198.51.100.10", 1080, Username: "   ", Password: "secret").NormalizeAndValidate());
+        Assert.Throws<ArgumentException>(() =>
+            new ProxyDraft("p1", ProxyProtocol.Socks5, "198.51.100.10", 1080, Username: "demo", Password: "bad\npass").NormalizeAndValidate());
+        Assert.Throws<ArgumentException>(() =>
+            new ProxyDraft("p1", ProxyProtocol.Socks5, "198.51.100.10", 1080, Username: "de\rmo", Password: "pass").NormalizeAndValidate());
+        Assert.Throws<ArgumentException>(() =>
+            new ProxyDraft("bad\nname", ProxyProtocol.Socks5, "198.51.100.10", 1080).NormalizeAndValidate());
     }
 }

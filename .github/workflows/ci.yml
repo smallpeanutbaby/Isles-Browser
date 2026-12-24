@@ -91,16 +91,18 @@ jobs:
             }
           }
 
-      - name: Verify kernel PowerShell script syntax and config-key consistency
+      - name: Verify PowerShell script syntax and config-key consistency
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($script in Get-ChildItem -Path 'kernel/scripts' -Filter '*.ps1') {
-            $tokens = $null; $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
-            if ($errors.Count -gt 0) {
-              $errors | ForEach-Object { Write-Error "$($script.Name): $($_.Message)" }
-              exit 1
+          foreach ($dir in @('kernel/scripts', 'scripts')) {
+            foreach ($script in Get-ChildItem -Path $dir -Filter '*.ps1') {
+              $tokens = $null; $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+              if ($errors.Count -gt 0) {
+                $errors | ForEach-Object { Write-Error "$($script.Name): $($_.Message)" }
+                exit 1
+              }
             }
           }
           ./kernel/scripts/check-config-keys.ps1

@@ -1,7 +1,9 @@
+using IslesBrowser.Core.Fingerprints;
+
 namespace IslesBrowser.Core.Environments;
 
 /// <summary>
-/// 创建或更新浏览器环境时的输入草稿，提供字段归一化与长度校验。
+/// 创建或更新浏览器环境时的输入草稿，提供字段归一化、长度与细粒度指纹覆写强校验。
 /// </summary>
 /// <param name="Name">
 /// 环境名称（必填，去除首尾空白后最长 120 字符）。
@@ -15,11 +17,15 @@ namespace IslesBrowser.Core.Environments;
 /// <param name="Notes">
 /// 可选备注内容（最长 1000 字符）。
 /// </param>
+/// <param name="FingerprintOverrides">
+/// 可选细粒度指纹覆写配置（为 <see langword="null"/> 或全空时回退至默认确定性指纹）。
+/// </param>
 public sealed record ProfileDraft(
     string Name,
     string? GroupName = null,
     Guid? ProxyId = null,
-    string? Notes = null)
+    string? Notes = null,
+    FingerprintOverrides? FingerprintOverrides = null)
 {
     /// <summary>
     /// 环境名称允许的最大字符数。
@@ -37,7 +43,7 @@ public sealed record ProfileDraft(
     public const int MaxNotesLength = 1000;
 
     /// <summary>
-    /// 去除字段首尾空白并校验必填项与长度上限。
+    /// 去除字段首尾空白并校验必填项、长度上限以及细粒度指纹覆写合法性。
     /// </summary>
     /// <returns>
     /// 归一化且通过校验的 <see cref="ProfileDraft"/> 实例。
@@ -67,6 +73,7 @@ public sealed record ProfileDraft(
             throw new ArgumentException($"Notes cannot exceed {MaxNotesLength} characters.", nameof(Notes));
         }
 
-        return new ProfileDraft(name, group, ProxyId, notes);
+        var overrides = FingerprintOverrides?.NormalizeAndValidate();
+        return new ProfileDraft(name, group, ProxyId, notes, overrides);
     }
 }

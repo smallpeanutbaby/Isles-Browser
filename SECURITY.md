@@ -1,4 +1,35 @@
+<a id="top"></a>
+
+<div align="center">
+
 # Security Policy
+
+**Defense-in-Depth Local Security Model & Vulnerability Disclosure**
+
+<p>
+  <img src="https://img.shields.io/badge/Kernel-Fail--Closed%20(Exit%2078)-18181B?style=flat-square" alt="Fail-Closed" />
+  <img src="https://img.shields.io/badge/IPC-Win32%20Anonymous%20Pipes-0F766E?style=flat-square" alt="Win32 Pipes" />
+  <img src="https://img.shields.io/badge/Secrets-Windows%20DPAPI-512BD4?style=flat-square" alt="Windows DPAPI" />
+  <img src="https://img.shields.io/badge/Automation-127.0.0.1%20Opt--In-16A34A?style=flat-square" alt="Loopback Opt-In" />
+</p>
+
+[← Back to README](README.en.md) · [简体中文主页](README.md) · [Contributing](CONTRIBUTING.md)
+
+</div>
+
+---
+
+## Security Controls at a Glance
+
+| Threat Surface | Defense Mechanism | Enforcement Point |
+|---|---|---|
+| Bare or malformed kernel launch | Fail-closed exit (`78`) or fatal abort (`LOG(FATAL)`) — never falls back to host identity | `isles-0010`, `isles-0011`, `isles-0019` |
+| Process command-line / temp-file snooping | Win32 anonymous pipes with explicit `HANDLE_LIST` inheritance + immediate write-end EOF | `Win32PipeProcessLauncher.cs`, `isles-0013` |
+| Plaintext proxy & cookie secrets on disk | Windows DPAPI (`DataProtectionScope.CurrentUser`) for proxy credentials & 32B `os_crypt` keys | `DpapiSecretProtector.cs`, `ProfileKeyStore.cs` |
+| Cross-origin / DNS-rebinding attacks on local API | Strict `127.0.0.1` bind, `Host` allowlist, total `Origin` rejection, constant-time Bearer auth | `LocalAutomationApiServer.cs` |
+| Concurrent profile corruption / log injection | Cross-process OS lease locks (`locks/*.lock`) & CR/LF-sanitized, secret-free rolling logs | `FileProfileLeaseManager.cs`, `LocalFileLoggerProvider.cs` |
+
+---
 
 ## Scope & Design Principles
 
@@ -7,16 +38,27 @@ Isles Browser follows a defense-in-depth local security model:
 1. **Fail-Closed Kernel Launch**: The hardened Chromium patch series enforces fail-closed startup without ever falling back to the host machine's real fingerprint:
    - Missing configuration, invalid/unknown/out-of-range config keys, or passing the wrong platform's config switch terminates the browser process immediately with exit code `78` (`isles-0010`, `isles-0019`).
    - Invalid ICU timezone IDs, invalid BCP-47 locales, or invalid/short 32-byte `os_crypt` keys trigger an immediate fatal abort (`LOG(FATAL)` in `isles-0011`) rather than reverting to host defaults or deleting encrypted cookies.
-2. **No Fingerprint or Saved Proxy/Cookie Secrets on Command Line or Plaintext Storage**: Fingerprint payloads and 32-byte `os_crypt` keys are passed over Win32 anonymous pipes (`isles-0013`) rather than command-line flags or temp files, and saved proxy passwords are encrypted locally via Windows DPAPI (`DataProtectionScope.CurrentUser`) rather than stored in plaintext.
+2. **No Runtime Fingerprint Payload or Saved Proxy/Cookie Secrets on Command Line or Plaintext Secret Storage**: At launch time, full effective fingerprint payloads and 32-byte `os_crypt` keys are passed over Win32 anonymous pipes (`isles-0013`) rather than command-line flags or temp files, and saved proxy passwords (`proxies.password_protected`) and per-profile 32-byte `os_crypt` keys (`.isles-oscrypt.dpapi`) are encrypted locally via Windows DPAPI (`DataProtectionScope.CurrentUser`) rather than stored in plaintext. Non-secret user-authored profile metadata and optional `fingerprint_overrides` JSON are persisted in plaintext columns inside the local SQLite database (`isles.db`, protected by OS user-profile permissions).
 3. **No Proprietary Binary Redistribution & Reduced Google Background Services**: Widevine CDM binaries are never bundled (`bundle_widevine_cdm = false`), and `fury/0901` / `fury/0907` disable Google Safe Browsing and background extension auto-updates to eliminate unsolicited Google network calls (users should note these default Chromium safety/update features are intentionally turned off in isolated profiles). No product telemetry or auto-update private keys exist in this repository (optional egress IP lookup can be disabled by clearing its URL in Settings).
 4. **Loopback-Only Opt-In Automation & Operational Hygiene**:
    - Local CDP remote debugging and the Automation HTTP API are disabled by default and bind strictly to `127.0.0.1`.
    - The HTTP API validates `Host` headers against DNS rebinding, rejects requests carrying browser `Origin` headers, and enforces constant-time `Authorization: Bearer <token>` checks on every endpoint. While enabled, its runtime port and Bearer token are written to the sensitive local discovery file `<dataDir>/automation-api.json` (coordinated via `<dataDir>/locks/automation-api.lock`) and best-effort removed on clean shutdown when still owned by the exiting process (an abnormal crash or external file lock may leave the file behind).
    - Cross-process exclusive profile leases (`<dataDir>/locks/<profileId>.lock`) guard active profiles across Desktop, CLI, and API processes. Rolling diagnostic logs (`<dataDir>/logs/isles-*.log`) replace CR/LF (`\r`/`\n`) to prevent log injection and omit proxy passwords, Bearer tokens, and browsed target hostnames (while operational entries may record configured proxy endpoints/ports or profile IDs).
 
+---
+
 ## Reporting a Vulnerability
 
-If you discover a security issue (such as fingerprint/IP/DNS leakage, proxy bypass, secret exposure, or unsafe IPC/file handling):
+> [!IMPORTANT]
+> If you discover a security issue (such as fingerprint/IP/DNS leakage, proxy bypass, secret exposure, or unsafe IPC/file handling):
+>
+> - Please **do not** publish exploit details in a public issue before a fix is available.
+> - Open a private **GitHub Security Advisory** on the repository (or contact the maintainers privately) with reproduction steps and affected versions.
 
-- Please avoid publishing exploit details in a public issue before a fix is available.
-- Open a private GitHub Security Advisory on the repository (or contact the maintainers privately) with reproduction steps and affected versions.
+<div align="center">
+
+---
+
+<sub>[← Back to README](README.en.md) · [简体中文主页](README.md) · <a href="#top">↑ Back to top</a></sub>
+
+</div>

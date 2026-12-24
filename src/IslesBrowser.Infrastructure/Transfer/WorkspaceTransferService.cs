@@ -168,7 +168,8 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
                 profile.Name,
                 profile.GroupName,
                 null,
-                profile.Notes).NormalizeAndValidate();
+                profile.Notes,
+                profile.FingerprintOverrides).NormalizeAndValidate();
             validatedProfiles.Add((profile.ProxyId, draft));
         }
 

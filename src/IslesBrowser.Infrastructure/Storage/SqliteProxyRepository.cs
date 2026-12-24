@@ -117,6 +117,95 @@ public sealed class SqliteProxyRepository : IProxyRepository
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<Guid>> ListBoundProfileIdsAsync(Guid proxyId, CancellationToken cancellationToken = default)
+    {
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await ReadBoundProfileIdsAsync(conn, null, proxyId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ProxyDeleteCheckResult> DeleteIfBindingsMatchAsync(
+        Guid proxyId,
+        IReadOnlyCollection<Guid> expectedBoundProfileIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedBoundProfileIds);
+
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            await using var existsCmd = conn.CreateCommand();
+            existsCmd.Transaction = tx;
+            existsCmd.CommandText = "SELECT COUNT(1) FROM proxies WHERE id = $id;";
+            existsCmd.Parameters.AddWithValue("$id", proxyId.ToString("D"));
+            var exists = Convert.ToInt64(await existsCmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture) > 0;
+            if (!exists)
+            {
+                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                return new ProxyDeleteCheckResult(ProxyDeleteStatus.NotFound, []);
+            }
+
+            var currentBoundIds = await ReadBoundProfileIdsAsync(conn, tx, proxyId, cancellationToken).ConfigureAwait(false);
+            var expectedSet = expectedBoundProfileIds.ToHashSet();
+            if (currentBoundIds.Count != expectedSet.Count || !expectedSet.SetEquals(currentBoundIds))
+            {
+                await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                return new ProxyDeleteCheckResult(ProxyDeleteStatus.BindingsChanged, currentBoundIds);
+            }
+
+            await using var deleteCmd = conn.CreateCommand();
+            deleteCmd.Transaction = tx;
+            deleteCmd.CommandText = "DELETE FROM proxies WHERE id = $id;";
+            deleteCmd.Parameters.AddWithValue("$id", proxyId.ToString("D"));
+            var affected = await deleteCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return affected > 0
+                ? new ProxyDeleteCheckResult(ProxyDeleteStatus.Deleted, currentBoundIds)
+                : new ProxyDeleteCheckResult(ProxyDeleteStatus.NotFound, []);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 在给定连接与可选事务上按稳定顺序查询绑定指定代理的环境标识列表。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="transaction">可选活动事务。</param>
+    /// <param name="proxyId">代理唯一标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>绑定环境标识列表。</returns>
+    private static async Task<IReadOnlyList<Guid>> ReadBoundProfileIdsAsync(
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
+        Guid proxyId,
+        CancellationToken cancellationToken)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            SELECT id
+            FROM profiles
+            WHERE proxy_id = $proxy_id
+            ORDER BY id ASC;
+            """;
+        cmd.Parameters.AddWithValue("$proxy_id", proxyId.ToString("D"));
+
+        var result = new List<Guid>();
+        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            result.Add(Guid.Parse(reader.GetString(0)));
+        }
+
+        return result;
+    }
+
     /// <summary>
     /// 在调用方提供的连接与可选事务上插入单条代理记录（供跨仓储原子导入复用）。
     /// </summary>

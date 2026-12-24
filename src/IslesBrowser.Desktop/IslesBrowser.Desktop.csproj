@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <RootNamespace>IslesBrowser.Desktop</RootNamespace>
+    <ApplicationIcon>Assets\isles-browser.ico</ApplicationIcon>
     <AwAUIUseMarkup>false</AwAUIUseMarkup>
     <!-- 仅桌面端支持通过 -p:NativeAot=true 转发启用 NativeAOT，避免透传到类库与测试工程 -->
     <PublishAot Condition="'$(PublishAot)' != 'true' and '$(NativeAot)' == 'true'">true</PublishAot>
@@ -17,6 +18,10 @@
     <PackageReference Include="AwAUI.Arc" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Logging" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="IslesBrowser.Tests" />
   </ItemGroup>
 
   <!-- 内置多语言 JSON 词条资源，编译进程序集，避免单文件或绿色版拷贝漏文件 -->

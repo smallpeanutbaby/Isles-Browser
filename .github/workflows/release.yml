@@ -1,0 +1,257 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release SemVer (e.g. 0.2.0 or v0.2.0-rc.1)"
+        required: true
+        type: string
+      draft:
+        description: "Create as a draft GitHub Release (recommended for dry runs)"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "Mark as pre-release (auto-enabled if version contains '-')"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  # Serialize tag pushes and manual dispatches targeting the same normalized release tag (e.g. v0.2.0 and 0.2.0).
+  group: release-${{ github.event_name == 'push' && github.ref_name || (startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version)) }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-package:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      draft: ${{ steps.meta.outputs.draft }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    env:
+      CI: "true"
+      DOTNET_NOLOGO: "true"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Resolve and validate release metadata
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          CURRENT_SHA: ${{ github.sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EVENT_NAME -eq 'push') {
+            $rawTag = $env:REF_NAME
+            $isDraft = 'false'
+            $forcePre = $false
+          } else {
+            $rawTag = $env:INPUT_VERSION
+            $isDraft = if ($env:INPUT_DRAFT -eq 'true') { 'true' } else { 'false' }
+            $forcePre = ($env:INPUT_PRERELEASE -eq 'true')
+          }
+
+          if ($null -eq $rawTag -or $rawTag.Length -eq 0 -or $rawTag -ne $rawTag.Trim()) {
+            Write-Error "Invalid release tag/version '$rawTag' (must not be empty or contain leading/trailing whitespace)."
+            exit 1
+          }
+          $clean = $rawTag
+          if ($clean.StartsWith('v', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $clean = $clean.Substring(1)
+          }
+          # Strictly enforce ASCII-only SemVer release subset (no +build metadata; [0-9] rejects Unicode full-width digits).
+          if ($clean -notmatch '^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$') {
+            Write-Error "Invalid release tag/version '$rawTag' (expected ASCII SemVer release subset like v0.2.0 or 0.2.0-rc.1 without +build metadata)."
+            exit 1
+          }
+
+          $tag = "v$clean"
+          $isPre = if ($forcePre -or $clean.Contains('-')) { 'true' } else { 'false' }
+
+          # Guard against attaching archives built from another commit/branch onto an already-existing remote tag.
+          $remoteRefs = @(& git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Failed to query remote tag '$tag' via git ls-remote."
+            exit 1
+          }
+          $peeledLine = $remoteRefs | Where-Object { $_ -match "\s+refs/tags/$([regex]::Escape($tag))\^\{\}$" } | Select-Object -First 1
+          $directLine = $remoteRefs | Where-Object { $_ -match "\s+refs/tags/$([regex]::Escape($tag))$" } | Select-Object -First 1
+          $resolvedLine = if ($peeledLine) { $peeledLine } else { $directLine }
+          if ($resolvedLine) {
+            $existingSha = ($resolvedLine -split '\s+')[0].Trim()
+            if ($existingSha -ne $env:CURRENT_SHA) {
+              Write-Error "Refusing release: remote tag '$tag' already points to commit '$existingSha', which differs from checked-out commit '$($env:CURRENT_SHA)'."
+              exit 1
+            }
+          }
+
+          "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "draft=$isDraft" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Resolved release: version=$clean tag=$tag sha=$($env:CURRENT_SHA) draft=$isDraft prerelease=$isPre"
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      - name: Run full release pre-flight verification gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet restore IslesBrowser.sln --locked-mode
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet format IslesBrowser.sln --verify-no-changes --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet build IslesBrowser.sln --configuration Release --no-restore
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet test IslesBrowser.sln --configuration Release --no-build --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($dir in @('kernel/scripts', 'scripts')) {
+            foreach ($script in Get-ChildItem -Path $dir -Filter '*.ps1') {
+              $tokens = $null; $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+              if ($errors.Count -gt 0) {
+                $errors | ForEach-Object { Write-Error "$($script.Name): $($_.Message)" }
+                exit 1
+              }
+            }
+          }
+
+          ./kernel/scripts/check-config-keys.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $nodeVer = (node -v).Trim()
+          Write-Host "Detected Node.js: $nodeVer"
+          if ($nodeVer -match '^v(\d+)\.' -and [int]$Matches[1] -lt 22) {
+            Write-Error "Zero-dependency automation/isles-runtime.mjs requires Node.js >= 22; found $nodeVer"
+            exit 1
+          }
+          foreach ($f in @('automation/isles-runtime.mjs', 'automation/runner.mjs', 'automation/examples/check-fingerprint.mjs')) {
+            node --check $f
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Package portable NativeAOT and framework-dependent archives
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package-release.ps1 `
+            -Version $env:RELEASE_VERSION `
+            -Runtime win-x64 `
+            -Flavor all `
+            -OutputDir artifacts/release
+
+      - name: Upload verified release bundle artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: isles-release-${{ steps.meta.outputs.version }}
+          path: artifacts/release/*
+          retention-days: 30
+
+  publish-release:
+    needs: build-and-package
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-${{ needs.build-and-package.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4.2.1
+        with:
+          name: isles-release-${{ needs.build-and-package.outputs.version }}
+          path: release-assets
+
+      - name: Independently verify exact asset set, SHA256SUMS.txt, and target tag binding
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.build-and-package.outputs.version }}
+          RELEASE_TAG: ${{ needs.build-and-package.outputs.tag }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          ls -la
+
+          expected_std="IslesBrowser-${RELEASE_VERSION}-win-x64-framework-dependent.zip"
+          expected_aot="IslesBrowser-${RELEASE_VERSION}-win-x64-portable.zip"
+          expected_list="$(printf '%s\n%s\n' "$expected_std" "$expected_aot" | sort)"
+          actual_zips="$(find . -maxdepth 1 -type f -name '*.zip' -printf '%f\n' | sort)"
+          listed_zips="$(awk '{print $2}' SHA256SUMS.txt | sort)"
+
+          test "$actual_zips" = "$expected_list"
+          test "$listed_zips" = "$expected_list"
+          test "$(wc -l < SHA256SUMS.txt)" -eq 2
+          sha256sum -c SHA256SUMS.txt
+
+          # Re-check remote tag immediately before publication (handling lightweight, annotated, and prefix-matched tag arrays) so concurrent tag moves cannot bind mismatched archives.
+          http_code="$(curl -sS -o /tmp/tag-ref.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/git/ref/tags/${RELEASE_TAG}")"
+          if [ "$http_code" = "200" ]; then
+            match="$(jq -c --arg r "refs/tags/${RELEASE_TAG}" 'if type == "array" then (map(select(.ref == $r)) | .[0] // empty) elif .ref == $r then . else empty end' /tmp/tag-ref.json)"
+            if [ -n "$match" ]; then
+              obj_type="$(printf '%s' "$match" | jq -r '.object.type')"
+              obj_sha="$(printf '%s' "$match" | jq -r '.object.sha')"
+              if [ "$obj_type" = "tag" ]; then
+                obj_sha="$(curl -fsSL \
+                  -H "Authorization: Bearer ${GH_TOKEN}" \
+                  -H "Accept: application/vnd.github+json" \
+                  "https://api.github.com/repos/${REPO}/git/tags/${obj_sha}" | jq -r '.object.sha')"
+              fi
+              if [ "$obj_sha" != "$EXPECTED_SHA" ]; then
+                echo "ERROR: remote tag '${RELEASE_TAG}' points to '${obj_sha}', expected '${EXPECTED_SHA}'." >&2
+                exit 1
+              fi
+            fi
+          elif [ "$http_code" != "404" ]; then
+            echo "ERROR: unexpected HTTP ${http_code} querying remote tag '${RELEASE_TAG}'." >&2
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        with:
+          tag_name: ${{ needs.build-and-package.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Isles Browser ${{ needs.build-and-package.outputs.tag }}
+          body_path: release-assets/release-notes.md
+          draft: ${{ needs.build-and-package.outputs.draft == 'true' }}
+          prerelease: ${{ needs.build-and-package.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/IslesBrowser-${{ needs.build-and-package.outputs.version }}-win-x64-portable.zip
+            release-assets/IslesBrowser-${{ needs.build-and-package.outputs.version }}-win-x64-framework-dependent.zip
+            release-assets/SHA256SUMS.txt
