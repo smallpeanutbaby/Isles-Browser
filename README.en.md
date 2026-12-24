@@ -29,7 +29,7 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 
 [简体中文](README.md) · **English**
 
-[Screenshots](#screenshots) · [Why Isles](#why-isles-browser) · [Capabilities](#core-capabilities) · [Architecture](#architecture--launch-flow) · [Quick Start](#quick-start) · [Automation](#local-cdp-cli-http-api--mcp-automation) · [Kernel](#building-the-kernel) · [56 Patches](#56-patch-overview) · [Licensing](#licensing--compliance) · [FAQ](#faq)
+[Screenshots](#screenshots) · [Why Isles](#why-isles-browser) · [Capabilities](#core-capabilities) · [Architecture](#architecture--launch-flow) · [Quick Start](#quick-start) · [Automation](#local-cdp-cli-http-api--mcp-automation) · [Kernel](#building-the-kernel) · [56 Patches](#56-patch-overview) · [Licensing](#licensing--compliance) · [FAQ](#faq) · [Roadmap](docs/ROADMAP.en.md)
 
 </div>
 
@@ -44,6 +44,7 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 |---|---|---|
 | **[README.en.md](README.en.md)** / **[README.md](README.md)** | Product overview, architecture, quick start, 56-patch reference, and licensing compliance | EN · 中文 |
 | **[docs/AUTOMATION.en.md](docs/AUTOMATION.en.md)** / **[docs/AUTOMATION.md](docs/AUTOMATION.md)** | Local CDP, 39 HTTP API endpoints ([OpenAPI 3.1](docs/openapi.yaml)), 29 CLI commands (including concurrent `batch run`), TS/Python SDKs, and 20 MCP tools | EN · 中文 |
+| **[docs/ROADMAP.en.md](docs/ROADMAP.en.md)** / **[docs/ROADMAP.md](docs/ROADMAP.md)** | Complete development roadmap, delivered Steps 1–6 milestones (through `v0.2.0`), and future direction | EN · 中文 |
 | **[kernel/README.md](kernel/README.md)** | Chromium 159 patch layout, dual GN configs, patch ledger validation, and rollback workflow | EN |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Fork & PR workflow, build-time quality gates, NativeAOT hygiene, and kernel patch rules | EN |
 | **[SECURITY.md](SECURITY.md)** | Defense-in-depth local security boundaries, runtime secret files, and vulnerability reporting | EN |
@@ -350,12 +351,9 @@ Use `windows-x64-oss` for unrestricted open-source binary distribution (no paten
 
 ## Roadmap
 
-- [x] **Step 1**: Engineering scaffold, MIT/NOTICE/LGPL-FFmpeg compliance gates, 56 kernel patches + original icon, SQLite & DPAPI storage, frameless AwAUI + AwA.Arc shell with live bilingual i18n.
-- [x] **Step 2**: Deterministic fingerprint persona engine & pre-flight validator, per-profile DPAPI 32-byte `os_crypt` key store, anti-DNS-leak local SOCKS5 relay, egress IP lookup, Win32 anonymous-pipe launcher, and live session lifecycle controls.
-- [x] **Step 3**: Built-in offline fingerprint checkup page (Main Frame / Worker / iframe / WebGL / WebGPU / fonts / WebRTC / Canvas) + batch proxy import & PBKDF2-SHA256 + AES-256-GCM encrypted `.islesbackup` workspace backup/restore.
-- [x] **Step 4 (Automation & Local CDP)**: Opt-in loopback-only CDP (`127.0.0.1`, `navigator.webdriver === false`), Bearer-authenticated local Automation HTTP API, native CLI (`isles`), native stdio MCP server (`isles mcp`), CDP cookie import/export (JSON / Playwright `storageState` / Netscape), and zero-dependency JS runner (`automation/runner.mjs`, auto-upgrading to Playwright when present).
-- [x] **Step 5 (Fine-Grained Persona Editor & Automated Release Pipeline)**: Per-profile fine-grained fingerprint tuning modal (`FingerprintOverrides`, SQLite v2 migration, live 75-rule pre-flight preview, `.islesbackup` & HTTP API persistence) and automated GitHub Release packaging workflow (`scripts/package-release.ps1` + `.github/workflows/release.yml`, dual ZIP flavors, compliance gates, per-archive manifests, and independent SHA-256 checksum verification).
-- [x] **Step 6 (Productivity Suite, Multi-Window Sync, SDK Ecosystem & Cross-Platform Foundation)**: Proxy health & latency checker, profile cloning / templates / multi-select bulk ops, one-click window tiling (4 modes), persistent startup URLs & non-destructive preset bookmarks (SQLite v3), controlled-CDP multi-window synchronizer (CSPRNG jitter), 6 new MCP tools (20 total) + concurrent `isles batch run` reports + OpenAPI 3.1 + zero-dependency TypeScript/Python SDKs, 18-GPU / 14-archetype real-world hardware corpus, and Linux/macOS Core/Infrastructure/CLI support with CI matrix.
+Steps 1 through 6 (engineering scaffold, 56 hardened patches, anonymous-pipe IPC, anti-DNS-leak relay, offline checkup, CDP / HTTP API / CLI / MCP, fine-grained persona editor, automated releases, productivity suite, controlled-CDP window sync, TypeScript/Python SDKs, and Linux/macOS cross-platform foundation — culminating in **`v0.2.0`**) are all complete.
+
+> 👉 See the dedicated roadmap document for full milestone details and upcoming plans: **[docs/ROADMAP.en.md](docs/ROADMAP.en.md)** ([简体中文](docs/ROADMAP.md)).
 
 ## Contributing
 

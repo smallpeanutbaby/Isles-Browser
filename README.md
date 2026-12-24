@@ -29,7 +29,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 
 **简体中文** · [English](README.en.md)
 
-[界面预览](#界面预览) · [为什么选择](#为什么选择-isles-browser) · [核心特性](#核心原理与特性) · [架构时序](#架构与启动时序) · [快速开始](#快速开始) · [自动化手册](#本地-cdpclihttp-api-与-mcp-自动化) · [内核编译](#内核编译与管理) · [56 个补丁](#56-个补丁全景) · [Schema v1](#指纹配置-schema-v1) · [合规许可](#开源许可与合规) · [FAQ](#常见问题-faq)
+[界面预览](#界面预览) · [为什么选择](#为什么选择-isles-browser) · [核心特性](#核心原理与特性) · [架构时序](#架构与启动时序) · [快速开始](#快速开始) · [自动化手册](#本地-cdpclihttp-api-与-mcp-自动化) · [内核编译](#内核编译与管理) · [56 个补丁](#56-个补丁全景) · [Schema v1](#指纹配置-schema-v1) · [合规许可](#开源许可与合规) · [FAQ](#常见问题-faq) · [路线图](docs/ROADMAP.md)
 
 </div>
 
@@ -44,6 +44,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 |---|---|---|
 | **[README.md](README.md)** / **[README.en.md](README.en.md)** | 产品全景、架构与启动时序、快速开始、补丁全景、Schema v1 与开源合规 | 中文 · EN |
 | **[docs/AUTOMATION.md](docs/AUTOMATION.md)** / **[docs/AUTOMATION.en.md](docs/AUTOMATION.en.md)** | 本地 CDP、39 个 HTTP API 端点（[OpenAPI 3.1](docs/openapi.yaml)）、29 项 CLI 命令（含并发 `batch run`）、TS/Python SDK 与 20 项 MCP 工具 | 中文 · EN |
+| **[docs/ROADMAP.md](docs/ROADMAP.md)** / **[docs/ROADMAP.en.md](docs/ROADMAP.en.md)** | 完整开发路线图、第 1~6 步已交付里程碑（至 `v0.2.0`）与后续演进规划 | 中文 · EN |
 | **[kernel/README.md](kernel/README.md)** | Chromium 159 内核目录结构、双 GN 编译配置、补丁账本校验与一键回滚 | EN |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Fork & PR 流程、编译期质量门禁、NativeAOT 规范与内核补丁红线 | EN |
 | **[SECURITY.md](SECURITY.md)** | 纵深防御安全边界、运行期敏感文件语义与漏洞披露指引 | EN |
@@ -606,12 +607,9 @@ Widevine CDM（`widevinecdm.dll`）属于 Google 专有闭源二进制，未经�
 
 ## 开发路线图
 
-- [x] **第 1 步**：完整工程化骨架、MIT / NOTICE / LGPL-FFmpeg 合规门禁、独立品牌与原创图标内核补丁、SQLite 与 DPAPI 持久化、无边框 AwAUI + AwA.Arc 桌面端与中英双语实时切换。
-- [x] **第 2 步**：确定性指纹人格引擎与镜像预检、每环境独立 32 字节 `os_crypt` 密钥库、本地防 DNS 泄露 SOCKS5 中继、出口 IP 自动探测、Win32 匿名管道内核启动器与实时会话管理。
-- [x] **第 3 步**：内置离线指纹自检页（Main Frame / Worker / iframe / WebGL / WebGPU / 字体 / WebRTC / Canvas）与环境/代理批量导入导出（含 PBKDF2-SHA256 + AES-256-GCM 口令加密备份包）。
-- [x] **第 4 步（自动化与 CDP 已完成）**：可选受控本地 CDP 远程调试（`127.0.0.1`、`navigator.webdriver === false`）、Bearer 鉴权本地自动化 HTTP API、原生 CLI（`isles`）、原生 stdio MCP Server（`isles mcp`）、CDP Cookie 导入/导出与 JS 自动化运行器（`automation/runner.mjs`，兼容 Playwright 自动升级与零依赖兜底）。
-- [x] **第 5 步（细粒度指纹微调与自动化发布已完成）**：自定义指纹细粒度微调面板（`FingerprintOverrides` + SQLite v2 迁移 + 乐观并发保护 + 离线基线/覆写 75 规则实时预检预览 + 备份与 HTTP API 完整透传）与自动化 Release 打包发布流程（`scripts/package-release.ps1` + `.github/workflows/release.yml`，双变体 ZIP、同卷原子暂存、合规拦截、归档清单、目标 tag 绑定校验与独立 SHA-256 校验和验证）。
-- [x] **第 6 步（效率套件、多窗口协同、SDK 生态与跨平台底座已完成）**：代理测速与健康徽章、环境克隆/模板与多选批量操作、一键窗口平铺（4 种模式）、持久化启动页与非破坏性预置书签（SQLite v3）、受控 CDP 多窗口同步器（CSPRNG 拟人抖动）、6 项新增 MCP 工具（共 20 项）+ `isles batch run` 并发报告 + OpenAPI 3.1 + 零依赖 TypeScript/Python SDK、18-GPU/14-档案真实硬件指纹语料库以及 Linux/macOS 跨平台 Core/Infrastructure/CLI 支持与 CI 矩阵。
+第 1 步至第 6 步核心里程碑（覆盖工程底座、56 个加固补丁、匿名管道、防 DNS 泄露中继、离线自检、CDP / HTTP API / CLI / MCP、细粒度指纹编辑器、自动化发布、效率套件、多窗口协同、TS/Python SDK 与跨平台底座，当前正式版本 **`v0.2.0`**）已全部交付完成。
+
+> 👉 完整里程碑明细与后续演进规划请参阅独立文档：**[docs/ROADMAP.md](docs/ROADMAP.md)**（[English](docs/ROADMAP.en.md)）。
 
 ---
 
