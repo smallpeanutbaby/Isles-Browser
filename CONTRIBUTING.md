@@ -49,9 +49,9 @@ Repository maintainers (admins) may push directly to `main` after local verifica
 | Requirement | Details |
 |---|---|
 | **.NET SDK** | [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (pinned via [global.json](global.json)) |
-| **OS** | Windows 10/11 x64 for desktop UI execution and DPAPI secret storage |
-| **Shell & VCS** | PowerShell 5.1+ and Git (for kernel patch verification scripts) |
-| **Node.js** | **Node.js ≥ 22** (required for running the full test suite including `CdpClientAndRunnerIntegrationTests` and the CI `node --check` automation runtime check) |
+| **OS** | Windows 10/11 x64 for full Desktop UI and DPAPI; `Core`, `Infrastructure`, and `Cli` (HTTP API, MCP, POSIX pipes & AES-256-GCM secret store) also build and pass CI on Linux & macOS |
+| **Shell & VCS** | PowerShell 5.1+ and Git (for kernel patch & release packaging scripts on Windows) |
+| **Node.js & Python** | **Node.js ≥ 22** (required for running the full test suite including `CdpClientAndRunnerIntegrationTests`, TypeScript SDK smoke tests, and `node --check` CI gates); **Python ≥ 3.10** (optional locally, checked in CI via `py_compile` for `sdk/python/`) |
 
 ---
 
@@ -62,7 +62,7 @@ Repository maintainers (admins) may push directly to `main` after local verifica
 | `src/IslesBrowser.Core` | Pure domain models, validation rules, automation contracts, and interfaces | Zero UI, filesystem, SQLite, or network dependencies (`IsAotCompatible=true`) |
 | `src/IslesBrowser.Infrastructure` | Storage, DPAPI protection, cross-process file leases, kernel discovery, proxy relay, CDP/HTTP automation runtime, rolling logs, OS integrations | Implements `Core` abstractions (`IsAotCompatible=true`) |
 | `src/IslesBrowser.Desktop` | Thin `AwAUI` + `AwA.Arc` presentation shell (`Views/*` + `WorkspaceController`) | `WorkspaceController` depends on `Core` only; only `AppServices` wires `Infrastructure` |
-| `src/IslesBrowser.Cli` & `automation/` | Headless CLI (`isles`), loopback HTTP API daemon (`serve`), stdio MCP server (`mcp`), and Node.js runner (`automation/runner.mjs`) | `IsAotCompatible=true` on `Cli`; zero npm runtime dependency in `automation/` |
+| `src/IslesBrowser.Cli`, `automation/` & `sdk/` | Headless CLI (`isles`), loopback HTTP API daemon (`serve`), stdio MCP server (`mcp`, 20 tools), Node.js runner (`automation/runner.mjs`), OpenAPI 3.1 (`docs/openapi.yaml`), and zero-dependency TypeScript & Python SDKs (`sdk/`) | `IsAotCompatible=true` on `Cli`; zero runtime dependencies in `automation/` and `sdk/` |
 
 ---
 
@@ -92,7 +92,7 @@ Isles Browser enforces strict engineering checks at build time ([Directory.Build
 
 ## Pre-PR Verification
 
-Run the following core verification subset locally before opening a pull request (CI in [.github/workflows/ci.yml](.github/workflows/ci.yml) additionally verifies Desktop + CLI standard and `win-x64` NativeAOT publishes, PowerShell script AST syntax, and `node --check` on `automation/**/*.mjs`):
+Run the following core verification subset locally before opening a pull request (CI in [.github/workflows/ci.yml](.github/workflows/ci.yml) additionally runs Desktop + CLI standard and `win-x64` NativeAOT publishes, PowerShell script AST syntax, `node --check` on `automation/` & `sdk/typescript/isles-client.mjs`, `python -m py_compile` on `sdk/python/`, and cross-platform `ubuntu-latest` / `macos-latest` builds & tests):
 
 ```powershell
 dotnet restore IslesBrowser.sln --locked-mode

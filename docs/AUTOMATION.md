@@ -54,7 +54,7 @@ Isles Browser 提供完整、**默认关闭（Opt-In）**、严格限定于本�
 4. [本地认证 HTTP API 完整参考](#4-本地认证-http-api-完整参考)
 5. [原生命令行 `isles` 完整参考](#5-原生命令行-isles-完整参考)
 6. [Cookie 导入导出与登录态迁移](#6-cookie-导入导出与登录态迁移)
-7. [JS 自动化脚本与并发批量运行器（`isles run` / `isles batch run`）](#7-js-自动化脚本运行器isles-run)
+7. [JS 自动化脚本与并发批量运行器（`isles run` / `isles batch run`）](#7-js-自动化脚本与并发批量运行器isles-run--isles-batch-run)
 8. [原生 MCP Server（`isles mcp`）接入指南与 20 项工具参考](#8-原生-mcp-serverisles-mcp接入指南与-20-项工具参考)
 9. [安全边界、已知限制与常见问题](#9-安全边界已知限制与常见问题)
 
@@ -387,7 +387,7 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 
 ---
 
-## 7. JS 自动化脚本运行器（`isles run`）
+## 7. JS 自动化脚本与并发批量运行器（`isles run` / `isles batch run`）
 
 `isles run` 通过 [automation/runner.mjs](../automation/runner.mjs) 与 [automation/isles-runtime.mjs](../automation/isles-runtime.mjs) 驱动隔离环境：
 
@@ -474,6 +474,22 @@ export default async function ({ page, context, isles, expect }) {
 }
 ```
 
+### 并发批量运行与结构化汇总报告（`isles batch run`）
+
+当需要对一组环境并发执行同一 `.mjs` 脚本并产出可审计报告时，使用 `isles batch run`：
+
+```powershell
+# 按分组并发 3 个环境运行，同时输出 JSON 与 Markdown 汇总报告
+isles batch run .\automation\examples\check-fingerprint.mjs `
+  --group Research --concurrency 3 --headless `
+  --report-out .\artifacts\batch-report.json `
+  --markdown-out .\artifacts\batch-report.md
+```
+
+- 目标选择三选一：`--profiles <a,b>`、`--group <g>` 或 `--all`；并发度 `--concurrency` 默认 `3`（范围 `1..16`）。
+- 每个环境写入独立子产物目录 `<artifactsDir>/<profile-guid>/`（含 `stdout.log`、`stderr.log` 与 `receipt.json`）。
+- **取消安全清理**：若中途按 `Ctrl+C` 或外部取消 CLI，运行器会立即强杀整个 Node.js 子进程树（回收持有 `ISLES_API_TOKEN` 与 CDP 端点的子进程）并安全关闭本次拉起的浏览器会话。
+
 ---
 
 ## 8. 原生 MCP Server（`isles mcp`）接入指南与 20 项工具参考
@@ -503,7 +519,7 @@ export default async function ({ page, context, isles, expect }) {
 | `isles_diagnose` | 检查本地内核、SQLite 工作区与自动化守护进程状态 | 无 |
 | `isles_list_profiles` | 列出全部隔离环境及其运行态与 CDP 端点 | 无 |
 | `isles_create_profile` | 创建新的隔离浏览器环境 | `name*` (string), `groupName` (string), `proxyId` (string GUID), `notes` (string) |
-| `isles_update_profile` | 按字段增量更新既有环境的名称、分组、代理、备注、启动页或细粒度指纹覆写（省略字段保持原值，内置乐观并发守卫） | `profile*` (string), `name` (string), `groupName` (string), `proxyId` (string), `notes` (string), `startupUrls` (string), `fingerprintOverrides` (string) |
+| `isles_update_profile` | 按字段增量更新既有环境的名称、分组、代理、备注、启动页或细粒度指纹覆写（省略字段保持原值，内置乐观并发守卫） | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null), `notes` (string / null), `startupUrls` (string / string[] / null), `fingerprintOverrides` (object / JSON string / null) |
 | `isles_delete_profile` | 删除已停止环境并清理本地隔离资料目录 | `profile*` (string: GUID / 唯一前缀 / 名称) |
 | `isles_launch_profile` | 带本地回环 CDP 启动隔离防检测环境 | `profile*` (string), `initialUrl` (string), `cdpPort` (integer, `0`=自动), `headless` (boolean) |
 | `isles_stop_profile` | 优雅关闭运行中环境并释放代理中继 | `profile*` (string) |
@@ -543,6 +559,9 @@ client = IslesClient.discover()  # 自动发现并显式绕过系统代理
 print(client.get_health())
 print(client.check_all_proxies(max_concurrency=4))
 ```
+
+> [!NOTE]
+> **JSON 字段命名约定**：HTTP API 外层包装 DTO（如 `profile`、`running`、`session`、`gpuPresets`）采用 `camelCase`，而嵌入的核心领域记录（如 `BrowserProfile` 的 `Id`/`Name`、`ProfileTemplate`、`ProxyHealthCheckResult`、`WindowArrangeResult`）保持 `PascalCase`；完整精确字段定义以 [docs/openapi.yaml](openapi.yaml) 和 [sdk/typescript/isles-client.d.ts](../sdk/typescript/isles-client.d.ts) 为准。
 
 ---
 

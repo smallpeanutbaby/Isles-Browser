@@ -73,7 +73,11 @@ jobs:
             exit 1
           }
           $clean = $rawTag
-          if ($clean.StartsWith('v', [System.StringComparison]::OrdinalIgnoreCase)) {
+          if ($clean.StartsWith('V', [System.StringComparison]::Ordinal)) {
+            Write-Error "Invalid release tag/version '$rawTag' (use lowercase 'v' prefix such as 'v0.2.0' or bare '0.2.0')."
+            exit 1
+          }
+          if ($clean.StartsWith('v', [System.StringComparison]::Ordinal)) {
             $clean = $clean.Substring(1)
           }
           # Strictly enforce ASCII-only SemVer release subset (no +build metadata; [0-9] rejects Unicode full-width digits).
@@ -151,10 +155,16 @@ jobs:
             Write-Error "Zero-dependency automation/isles-runtime.mjs requires Node.js >= 22; found $nodeVer"
             exit 1
           }
-          foreach ($f in @('automation/isles-runtime.mjs', 'automation/runner.mjs', 'automation/examples/check-fingerprint.mjs')) {
+          foreach ($f in @('automation/isles-runtime.mjs', 'automation/runner.mjs', 'automation/examples/check-fingerprint.mjs', 'sdk/typescript/isles-client.mjs')) {
             node --check $f
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+            Write-Error "Python is required on the release runner to validate sdk/python/."
+            exit 1
+          }
+          python -B -m py_compile sdk/python/isles_browser/__init__.py sdk/python/isles_browser/client.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package portable NativeAOT and framework-dependent archives
         shell: pwsh

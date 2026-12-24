@@ -486,7 +486,7 @@
       "islesbrowser.infrastructure": {
         "type": "Project",
         "dependencies": {
-          "IslesBrowser.Core": "[0.1.0, )",
+          "IslesBrowser.Core": "[0.2.0, )",
           "Microsoft.Data.Sqlite": "[10.0.13, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )",
           "System.Security.Cryptography.ProtectedData": "[10.0.14, )"

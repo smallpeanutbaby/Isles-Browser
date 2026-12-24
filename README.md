@@ -22,8 +22,8 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
   <a href="https://github.com/AwAUI/AwAUI"><img src="https://img.shields.io/badge/UI-AwAUI%20%2B%20AwA.Arc-27272A?style=flat-square" alt="AwAUI + AwA.Arc" /></a>
   <a href="kernel/patches/CHROMIUM_VERSION"><img src="https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chromium 159.0.8154.59" /></a>
   <a href="#56-个补丁全景"><img src="https://img.shields.io/badge/Patches-56%20Hardened-0F766E?style=flat-square&logo=git&logoColor=white" alt="56 Hardened Patches" /></a>
-  <a href="#快速开始"><img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64" /></a>
-  <a href="#工程规范与测试覆盖"><img src="https://img.shields.io/badge/Tests-279%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="279 Tests" /></a>
+  <a href="#快速开始"><img src="https://img.shields.io/badge/Platform-Win%20x64%20%7C%20CLI%20Cross--Platform-0078D6?style=flat-square" alt="Windows x64 Desktop / Cross-Platform CLI" /></a>
+  <a href="#工程规范与测试覆盖"><img src="https://img.shields.io/badge/Tests-280%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="280 Tests" /></a>
   <a href="docs/AUTOMATION.md"><img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="MCP 20 Tools" /></a>
 </p>
 
@@ -179,7 +179,8 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
 ```mermaid
 flowchart LR
     subgraph Desktop["IslesBrowser.Desktop (AwAUI + AwA.Arc)"]
-        UI["无边框主壳子 MainShellView + 13 个子视图/弹窗<br/>WorkspaceController 应用服务（零 Infrastructure 耦合）"]
+        UI["无边框主壳子 MainShellView + 13 个子视图/弹窗<br/>WorkspaceController（仅依赖 Core）"]
+        DI["AppServices（组合根 DI 装配）"]
     end
 
     subgraph Cli["IslesBrowser.Cli (IsAotCompatible) + automation/"]
@@ -192,10 +193,10 @@ flowchart LR
     end
 
     subgraph Infra["IslesBrowser.Infrastructure (IsAotCompatible)"]
-        STORE["SQLite 仓储 + JsonSettingsStore<br/>单事务快照备份 / 并发原子读写"]
-        CRYPTO["DpapiSecretProtector · ProfileKeyStore<br/>FileProfileLeaseManager (跨进程租约锁)"]
-        NET["LocalSocks5Relay (127.0.0.1)<br/>EgressIpLookupService · LocalCheckupServer"]
-        LAUNCH["Win32PipeProcessLauncher · ProfileSessionManager<br/>CdpEndpointResolver · LocalFileLoggerProvider"]
+        STORE["SQLite v3 仓储 + JsonSettingsStore<br/>模板/批量事务/单事务快照备份"]
+        CRYPTO["DPAPI / POSIX AES-256-GCM · ProfileKeyStore<br/>FileProfileLeaseManager (Win/Linux/macOS 租约锁)"]
+        NET["LocalSocks5Relay · ProxyHealthCheckService<br/>EgressIpLookupService · LocalCheckupServer"]
+        LAUNCH["Win32/POSIX 管道启动器 · ProfileSessionManager<br/>Win32WindowLayoutService · CdpWindowSynchronizer<br/>ChromiumBookmarksSeeder · LocalFileLoggerProvider"]
     end
 
     subgraph Kernel["Isles Chromium 159 内核"]
@@ -203,7 +204,8 @@ flowchart LR
     end
 
     UI --> MODEL
-    UI --> LAUNCH
+    DI --> UI
+    DI --> Infra
     CLI --> MODEL
     CLI --> LAUNCH
     LAUNCH --> PERSONA
@@ -277,7 +279,7 @@ dotnet format IslesBrowser.sln --verify-no-changes --no-restore
 # 3. Release 全量编译（强制 0 警告、开启 StyleCop 文档、AOT 与代码分析器）
 dotnet build IslesBrowser.sln --configuration Release --no-restore
 
-# 4. 运行全部 279 项自动化测试（若本机尚未同步 Chromium 内核，2 项真实内核集成测试会自动跳过：277 通过、2 跳过）
+# 4. 运行全部 280 项自动化测试（若本机尚未同步 Chromium 内核，2 项真实内核集成测试会自动跳过：278 通过、2 跳过）
 dotnet test IslesBrowser.sln --configuration Release --no-build
 
 # 5. 校验内核补丁配置键规则一致性（预期输出: OK: consistent）
@@ -333,6 +335,7 @@ Isles Browser 提供可选（默认关闭）、严格回环（`127.0.0.1`）的�
 | 格式类型 | 示例 |
 |---|---|
 | 带认证 URI | `socks5://user:pass@us-west.example.com:1080`、`http://user:pass@1.2.3.4:8080`、`https://user:pass@gw.example.com:8443` |
+| 带协议四段冒号串 | `socks5://198.51.100.10:1080:username:password`、`http://[2001:db8::1]:8080:username:password` |
 | 无认证 URI | `socks5://127.0.0.1:1080`、`http://proxy.example.com:3128` |
 | IPv6 代理 | `socks5://user:pass@[2001:db8::1]:1080`、`[2001:db8::1]:1080` |
 | 四段冒号串（默认 SOCKS5） | `198.51.100.10:1080:username:password` |
@@ -491,22 +494,23 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 
 ## 本地数据存储与隐私
 
-所有数据默认存储在 `%LOCALAPPDATA%\IslesBrowser\`（可通过 `--data-dir` 覆盖），**没有任何远程上报、账户体系或后台遥测**：
+所有数据默认存储在 `%LOCALAPPDATA%\IslesBrowser\`（macOS 默认 `~/Library/Application Support/IslesBrowser/`，Linux 默认 `$XDG_DATA_HOME/isles-browser/` 或 `~/.local/share/isles-browser/`；均可通过 `--data-dir` 覆盖），**没有任何远程上报、账户体系或后台遥测**：
 
 ```text
-%LOCALAPPDATA%\IslesBrowser\
-├── isles.db                              # 本地 SQLite 数据库（WAL 模式 + user_version 迁移守卫；代理密码以 DPAPI 密文 BLOB 存储）
+<dataDir>\  (Windows 默认 %LOCALAPPDATA%\IslesBrowser\)
+├── isles.db                              # 本地 SQLite v3 数据库（WAL 模式 + 迁移守卫；含 profiles/proxies/profile_templates；代理密码密文存储）
 ├── settings.json                         # 界面主题、语言、内核路径、自动化开关与出口查询地址（临时文件原子替换；损坏自动备份 .bad-*）
 ├── automation-api.json                   # 本地回环自动化 API 敏感运行期发现文件（含端口与 Bearer Token；正常停机对本进程文件尽力清理，异常退出可能残留）
+├── .isles-master.key / .isles-master.salt # 仅 Linux/macOS 生成：POSIX AES-256-GCM 密钥文件（0600 权限）或 ISLES_MASTER_PASSPHRASE 盐值
 ├── logs\
 │   └── isles-yyyyMMdd.log                # 零依赖本地按日滚动诊断日志（保留近 7 天，替换 CR/LF 防注入，不记录代理密码、Bearer Token 或浏览目标域名；运维日志可能记录配置的代理端点与环境 ID）
 ├── locks\
 │   ├── automation-api.lock               # 本地自动化 API 守护进程实例协调锁
-│   └── <profile-guid>.lock               # 跨进程独占环境租约锁（独立于 profiles 目录外，防止桌面端与 CLI/API 并发冲突或误删活跃环境）
+│   └── <profile-guid>.lock               # 跨进程独占环境租约锁（支持 Windows Toolhelp32、Linux /proc 与 macOS ps -ww 孤儿探测与安全恢复）
 └── profiles\
     └── <profile-guid>\
-        ├── .isles-oscrypt.dpapi          # 该环境专属 32 字节 os_crypt 密钥（Windows DPAPI CurrentUser 保护，无覆盖原子落盘）
-        └── user-data\                    # 该环境完全隔离的 Chromium 用户资料、缓存、扩展与加密 Cookie
+        ├── .isles-oscrypt.dpapi          # 该环境专属 32 字节 os_crypt 密钥（Windows DPAPI CurrentUser / POSIX AES-256-GCM 保护，无覆盖原子落盘）
+        └── user-data\                    # 该环境完全隔离的 Chromium 用户资料、缓存、扩展、无损预置书签与加密 Cookie
 ```
 
 > [!IMPORTANT]
@@ -532,11 +536,11 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 
 - `TreatWarningsAsErrors = true` + `AnalysisLevel = latest-recommended` + `EnforceCodeStyleInBuild = true` + `dotnet format --verify-no-changes`
 - `StyleCop.Analyzers` 全量中文 XML 文档注释检查与单文件单类型约束（`SA1402` / `SA1649`），全量日志采用 `[LoggerMessage]` 源生成（`CA1848` / `CA1873`）
-- **NativeAOT 兼容、供应链锁定与自动化发布资源流程**：全量 JSON 序列化采用 `JsonSerializerContext` 源生成、`Core`/`Infrastructure`/`Cli` 声明 `IsAotCompatible=true`、`global.json` 锁定 SDK、全部 5 个项目纳入 `packages.lock.json`（CI 强制 `--locked-mode` + Desktop/CLI 独立 `win-x64` NativeAOT 发布验收 + `node --check` + GitHub Actions 完整 40 位 SHA 固定与最小 `contents: read` 权限）。[scripts/package-release.ps1](scripts/package-release.ps1) 与 [.github/workflows/release.yml](.github/workflows/release.yml) 支持推送 `v*.*.*` 标签或手动触发自动打包便携 NativeAOT 版（`IslesBrowser-<ver>-win-x64-portable.zip`）与框架依赖版（`IslesBrowser-<ver>-win-x64-framework-dependent.zip`），自动剔除 `.pdb` 与程序集 `.xml` 注释文档、强拦 `widevinecdm*` 与缺失运行/合规文件、对实建归档执行解压后 `isles.exe --help` 冒烟、经同卷批次暂存原子落盘并生成归档内 `RELEASE-MANIFEST.json` 与 `SHA256SUMS.txt`，在独立 Linux 作业核对精确资产集合、`sha256sum -c` 校验和完整性与目标 tag 提交绑定后发布 GitHub Release。
-- **279 项自动化测试**（`tests/IslesBrowser.Tests/`，共 185 个 `Fact` + 94 组 `InlineData`；Windows CI 无本地内核时 2 项真实内核测试自动跳过、其余 277 项全通；同时在 `ubuntu-latest` 与 `macos-latest` CI 矩阵上验证全量跨平台 Core / Infrastructure / CLI / HTTP API / MCP / SDK 与跨 OS 进程 POSIX 租约恢复测试）
+- **NativeAOT 兼容、供应链锁定与自动化发布资源流程**：全量 JSON 序列化采用 `JsonSerializerContext` 源生成、`Core`/`Infrastructure`/`Cli` 声明 `IsAotCompatible=true`、`global.json` 锁定 SDK、全部 5 个项目纳入 `packages.lock.json`（CI 强制 `--locked-mode` + Desktop/CLI 独立 `win-x64` NativeAOT 发布验收 + `node --check`（含 `sdk/typescript/isles-client.mjs`）+ Python `py_compile` + GitHub Actions 完整 40 位 SHA 固定与最小 `contents: read` 权限）。[scripts/package-release.ps1](scripts/package-release.ps1) 与 [.github/workflows/release.yml](.github/workflows/release.yml) 支持推送 `v*.*.*` 标签或手动触发自动打包便携 NativeAOT 版（`IslesBrowser-<ver>-win-x64-portable.zip`）与框架依赖版（`IslesBrowser-<ver>-win-x64-framework-dependent.zip`），自动附带 `docs/openapi.yaml` 与 `sdk/`（TypeScript / Python SDK）、剔除 `.pdb` 与程序集 `.xml` 注释文档、强拦 `widevinecdm*` 与缺失运行/合规文件、对实建归档执行解压后 `isles.exe --help` 冒烟、经同卷批次暂存原子落盘并生成归档内 `RELEASE-MANIFEST.json` 与 `SHA256SUMS.txt`，在独立 Linux 作业核对精确资产集合、`sha256sum -c` 校验和完整性与目标 tag 提交绑定后发布 GitHub Release。
+- **280 项自动化测试**（`tests/IslesBrowser.Tests/`，共 186 个 `Fact` + 94 组 `InlineData`；Windows CI 无本地内核时 2 项真实内核测试自动跳过、其余 278 项全通；同时在 `ubuntu-latest` 与 `macos-latest` CI 矩阵上验证全量跨平台 Core / Infrastructure / CLI / HTTP API / MCP / SDK 与跨 OS 进程 POSIX 租约恢复测试）
 
 <details>
-<summary><b>展开查看全部 279 项自动化测试模块清单</b></summary>
+<summary><b>展开查看全部 280 项自动化测试模块清单</b></summary>
 
 - **本地 CDP、自动化 API、CLI、MCP、并发批量运行器与 SDK**（`BrowserCookieParserTests`、`LocalAutomationApiServerTests`、`CliAndMcpTests`、`CdpClientAndRunnerIntegrationTests`、`CdpActionsAndWindowSyncTests`、`ExtendedApiCliMcpAndSdkTests`、`RealKernelCdpEndToEndTests`）：受控回环 CDP 端口与交互原语（`click`/`type`/`wait`/`scroll`）、受控 CDP 多窗口同步器、全部 39 个 HTTP API 端点与 OpenAPI 3.1 契约核对、零依赖 TypeScript SDK 实连、20 项 MCP 工具、`isles batch run` JSON/Markdown 汇总报告、Cookie 脱敏解析与真实 Chromium 159 端到端验证
 - **指纹人格、18-GPU/14-档案真实硬件语料库与 C#↔C++ 契约**（`FingerprintPersonaGeneratorTests`、`FingerprintOverridesTests`、`HardwareProfileCorpusTests`、`KernelPatchContractTests`）：确定性种子、18 款 GPU 预设与 14 套市场加权硬件档案（全量通过 `isles-0017` 与 75 规则镜像预检）、`FingerprintFormState` 启动页/书签/硬件抽样往返与非法覆写 Fail-Closed 拦截

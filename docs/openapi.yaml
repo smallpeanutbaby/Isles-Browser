@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Isles Browser Local Automation API
-  version: 0.3.0
+  version: 0.2.0
   description: >
     Loopback-only (`127.0.0.1`) Bearer-authenticated HTTP control plane for Isles Browser.
     Provides profile/proxy/template CRUD, proxy health checks, real-world hardware corpus lookup,

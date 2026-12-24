@@ -69,8 +69,12 @@ public sealed partial class ReleasePackagingTests : IDisposable
             Assert.Contains("automation/isles-runtime.mjs", names);
             Assert.Contains("automation/runner.mjs", names);
             Assert.Contains("docs/AUTOMATION.md", names);
+            Assert.Contains("docs/openapi.yaml", names);
             Assert.Contains("docs/assets/hero-dark.svg", names);
             Assert.Contains("docs/assets/hero-light.svg", names);
+            Assert.Contains("sdk/typescript/isles-client.mjs", names);
+            Assert.Contains("sdk/typescript/isles-client.d.ts", names);
+            Assert.Contains("sdk/python/isles_browser/client.py", names);
             Assert.Contains("RELEASE-MANIFEST.json", names);
             Assert.DoesNotContain(names, n => n.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain("IslesBrowser.Desktop.xml", names);
@@ -190,12 +194,22 @@ public sealed partial class ReleasePackagingTests : IDisposable
         Assert.Empty(Directory.GetDirectories(rollbackOut, ".rollback-*"));
         Assert.Empty(Directory.GetDirectories(rollbackOut, ".staging-*"));
 
-        // 8. 验证预构建模式绝不会误删他人/调用方已有的 obj/aot.lock.json
+        // 8. 验证预构建模式绝不会误删他人/调用方已有的 obj/aot.lock.json（同时补全必需 OpenAPI 与 SDK 契约文件）
         var fakeRepo = Path.Combine(_tempDir, "fake-repo");
         Directory.CreateDirectory(Path.Combine(fakeRepo, "src", "IslesBrowser.Desktop", "obj"));
+        Directory.CreateDirectory(Path.Combine(fakeRepo, "docs"));
+        Directory.CreateDirectory(Path.Combine(fakeRepo, "sdk", "typescript"));
+        Directory.CreateDirectory(Path.Combine(fakeRepo, "sdk", "python", "isles_browser"));
         File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(fakeRepo, "LICENSE"));
         File.Copy(Path.Combine(repoRoot, "NOTICE"), Path.Combine(fakeRepo, "NOTICE"));
         File.Copy(Path.Combine(repoRoot, "THIRD-PARTY-NOTICES.md"), Path.Combine(fakeRepo, "THIRD-PARTY-NOTICES.md"));
+        File.Copy(Path.Combine(repoRoot, "docs", "openapi.yaml"), Path.Combine(fakeRepo, "docs", "openapi.yaml"));
+        File.Copy(Path.Combine(repoRoot, "sdk", "typescript", "isles-client.mjs"), Path.Combine(fakeRepo, "sdk", "typescript", "isles-client.mjs"));
+        File.Copy(Path.Combine(repoRoot, "sdk", "typescript", "isles-client.d.ts"), Path.Combine(fakeRepo, "sdk", "typescript", "isles-client.d.ts"));
+        File.Copy(Path.Combine(repoRoot, "sdk", "typescript", "package.json"), Path.Combine(fakeRepo, "sdk", "typescript", "package.json"));
+        File.Copy(Path.Combine(repoRoot, "sdk", "python", "pyproject.toml"), Path.Combine(fakeRepo, "sdk", "python", "pyproject.toml"));
+        File.Copy(Path.Combine(repoRoot, "sdk", "python", "isles_browser", "__init__.py"), Path.Combine(fakeRepo, "sdk", "python", "isles_browser", "__init__.py"));
+        File.Copy(Path.Combine(repoRoot, "sdk", "python", "isles_browser", "client.py"), Path.Combine(fakeRepo, "sdk", "python", "isles_browser", "client.py"));
         var sentinelLock = Path.Combine(fakeRepo, "src", "IslesBrowser.Desktop", "obj", "aot.lock.json");
         File.WriteAllText(sentinelLock, "{\"sentinel\":true}");
 
@@ -204,6 +218,14 @@ public sealed partial class ReleasePackagingTests : IDisposable
             $"-Version 0.2.0 -Flavor aot -OutputDir \"{Path.Combine(_tempDir, "out-locksafe")}\" -RepoRoot \"{fakeRepo}\" -PrebuiltDesktopAotDir \"{fakeDesktop}\" -PrebuiltCliAotDir \"{fakeCli}\"");
         Assert.True(rcLockSafe == 0, outLockSafe);
         Assert.True(File.Exists(sentinelLock));
+
+        // 9. Fail-Closed 校验：仓库缺失必需 OpenAPI 或 SDK 文件时必须拒绝打包而非静默跳过
+        File.Delete(Path.Combine(fakeRepo, "docs", "openapi.yaml"));
+        var (rcMissingOpenApi, outMissingOpenApi) = RunPowerShell(
+            scriptPath,
+            $"-Version 0.2.0 -Flavor aot -OutputDir \"{Path.Combine(_tempDir, "out-missing-openapi")}\" -RepoRoot \"{fakeRepo}\" -PrebuiltDesktopAotDir \"{fakeDesktop}\" -PrebuiltCliAotDir \"{fakeCli}\"");
+        Assert.NotEqual(0, rcMissingOpenApi);
+        Assert.Contains("openapi.yaml", outMissingOpenApi, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

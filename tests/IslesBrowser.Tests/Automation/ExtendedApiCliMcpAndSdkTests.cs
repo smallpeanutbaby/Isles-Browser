@@ -473,6 +473,76 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
         Assert.Equal(0, gate.ActiveEntryCount);
     }
 
+    /// <summary>
+    /// 回归测试（P1-1）：验证 <c>isles mcp</c> 的 <c>tools/list</c> 为 <c>isles_update_profile</c> 输出与文档及处理器一致的
+    /// JSON Schema <c>oneOf</c> 联合类型（<c>startupUrls</c> 支持 string / string[] / null，<c>fingerprintOverrides</c> 支持 object / string / null），
+    /// 并实测通过数组、对象与 <c>null</c> 调用均被处理器正确接受。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task McpToolsList_UpdateProfileSchemaMatchesUnionHandlerContract()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var sp = BuildTestServices(_tempDir);
+        await sp.GetRequiredService<IWorkspaceInitializer>().InitializeAsync(ct);
+        var created = await sp.GetRequiredService<IProfileRepository>().CreateAsync(new ProfileDraft("Mcp-Union-Schema"), ct);
+
+        var inputLines = string.Join(
+            '\n',
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+            $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"isles_update_profile\",\"arguments\":{{\"profile\":\"{created.Id:D}\",\"startupUrls\":[\"https://one.example.com\",\"https://two.example.com\"],\"fingerprintOverrides\":{{\"hardwareConcurrency\":8}}}}}}}}",
+            $"{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"isles_update_profile\",\"arguments\":{{\"profile\":\"{created.Id:D}\",\"startupUrls\":null,\"fingerprintOverrides\":null,\"groupName\":null}}}}}}");
+
+        using var stdin = new StringReader(inputLines);
+        using var stdout = new StringWriter();
+        var server = new McpServer(sp, stdin, stdout);
+        await server.RunAsync(ct);
+
+        var responses = stdout.ToString()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Assert.Equal(3, responses.Length);
+
+        // 1. 校验 tools/list 的 inputSchema
+        using (var listDoc = JsonDocument.Parse(responses[0]))
+        {
+            var tools = listDoc.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray();
+            var updateTool = tools.Single(t => t.GetProperty("name").GetString() == "isles_update_profile");
+            var props = updateTool.GetProperty("inputSchema").GetProperty("properties");
+
+            var startupOneOf = props.GetProperty("startupUrls").GetProperty("oneOf").EnumerateArray().ToArray();
+            Assert.Contains(startupOneOf, e => e.GetProperty("type").GetString() == "string");
+            Assert.Contains(startupOneOf, e => e.GetProperty("type").GetString() == "array" && e.GetProperty("items").GetProperty("type").GetString() == "string");
+            Assert.Contains(startupOneOf, e => e.GetProperty("type").GetString() == "null");
+
+            var fpOneOf = props.GetProperty("fingerprintOverrides").GetProperty("oneOf").EnumerateArray().ToArray();
+            Assert.Contains(fpOneOf, e => e.GetProperty("type").GetString() == "object");
+            Assert.Contains(fpOneOf, e => e.GetProperty("type").GetString() == "string");
+            Assert.Contains(fpOneOf, e => e.GetProperty("type").GetString() == "null");
+
+            var groupOneOf = props.GetProperty("groupName").GetProperty("oneOf").EnumerateArray().ToArray();
+            Assert.Contains(groupOneOf, e => e.GetProperty("type").GetString() == "string");
+            Assert.Contains(groupOneOf, e => e.GetProperty("type").GetString() == "null");
+        }
+
+        // 2. 校验数组 + 对象赋值成功
+        using (var setDoc = JsonDocument.Parse(responses[1]))
+        {
+            Assert.False(setDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+        }
+
+        // 3. 校验 null 清空成功
+        using (var clearDoc = JsonDocument.Parse(responses[2]))
+        {
+            Assert.False(clearDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+        }
+
+        var reloaded = await sp.GetRequiredService<IProfileRepository>().GetByIdAsync(created.Id, ct);
+        Assert.NotNull(reloaded);
+        Assert.Null(reloaded.StartupUrls);
+        Assert.Null(reloaded.FingerprintOverrides);
+        Assert.Null(reloaded.GroupName);
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {

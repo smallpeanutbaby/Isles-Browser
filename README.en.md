@@ -22,8 +22,8 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
   <a href="https://github.com/AwAUI/AwAUI"><img src="https://img.shields.io/badge/UI-AwAUI%20%2B%20AwA.Arc-27272A?style=flat-square" alt="AwAUI + AwA.Arc" /></a>
   <a href="kernel/patches/CHROMIUM_VERSION"><img src="https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chromium 159.0.8154.59" /></a>
   <a href="#56-patch-overview"><img src="https://img.shields.io/badge/Patches-56%20Hardened-0F766E?style=flat-square&logo=git&logoColor=white" alt="56 Hardened Patches" /></a>
-  <a href="#quick-start"><img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64" /></a>
-  <a href="#engineering-standards--tests"><img src="https://img.shields.io/badge/Tests-279%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="279 Tests" /></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/Platform-Win%20x64%20%7C%20CLI%20Cross--Platform-0078D6?style=flat-square" alt="Windows x64 Desktop / Cross-Platform CLI" /></a>
+  <a href="#engineering-standards--tests"><img src="https://img.shields.io/badge/Tests-280%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="280 Tests" /></a>
   <a href="docs/AUTOMATION.en.md"><img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="MCP 20 Tools" /></a>
 </p>
 
@@ -129,13 +129,15 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 ```mermaid
 flowchart LR
     UI["IslesBrowser.Desktop<br/>MainShellView + 13 Subviews/Dialogs<br/>WorkspaceController (Core-only deps)"]
+    DI["Desktop AppServices<br/>(DI Composition Root)"]
     CLI["IslesBrowser.Cli (IsAotCompatible) + automation/<br/>isles CLI / Loopback HTTP API (serve)<br/>stdio MCP Server (mcp) / runner.mjs"]
     CORE["IslesBrowser.Core (IsAotCompatible)<br/>Domain Models / Persona Generator<br/>Proxy Parser / Automation Contracts"]
-    INFRA["IslesBrowser.Infrastructure (IsAotCompatible)<br/>SQLite / DPAPI Key Store / FileProfileLeaseManager<br/>Local SOCKS5 Relay / Win32 Pipe Launcher / Rolling File Logs"]
+    INFRA["IslesBrowser.Infrastructure (IsAotCompatible)<br/>SQLite v3 / DPAPI & POSIX AES-256-GCM / Cross-OS Leases<br/>SOCKS5 Relay & Proxy Health / Win32 & POSIX Pipes<br/>Window Tiling / CDP Window Sync / Bookmarks Seeder"]
     KERNEL["Isles Chromium 159 Kernel<br/>56 Hardened Patches + Dynamic ffmpeg.dll<br/>Fail-Closed Exit Code 78"]
 
     UI --> CORE
-    UI --> INFRA
+    DI --> UI
+    DI --> INFRA
     CLI --> CORE
     CLI --> INFRA
     INFRA --> CORE
@@ -207,13 +209,14 @@ dotnet run --project src/IslesBrowser.Desktop --configuration Release
 
 ### Local Data Layout & Profile Lifecycle
 
-All state stays locally under `%LOCALAPPDATA%\IslesBrowser\` (overridable via `--data-dir`):
-- `isles.db` (SQLite WAL with `user_version` migration guard; proxy secrets encrypted via Windows DPAPI)
+All state stays locally under `%LOCALAPPDATA%\IslesBrowser\` on Windows (`~/Library/Application Support/IslesBrowser/` on macOS; `$XDG_DATA_HOME/isles-browser/` or `~/.local/share/isles-browser/` on Linux; always overridable via `--data-dir`):
+- `isles.db` (SQLite WAL, `user_version = 3`: `profiles` with overrides/startup URLs/bookmarks, `proxies` with health snapshots & encrypted passwords, `profile_templates`)
 - `settings.json` (atomic temp-file swap; corrupted files backed up as `.bad-*`)
 - `automation-api.json` (sensitive runtime discovery file containing loopback port and Bearer token while the Automation HTTP API is enabled; best-effort removed on clean shutdown if still owned by the current process, though abnormal crashes or external locks may leave it behind)
+- `.isles-master.key` / `.isles-master.salt` (Linux/macOS only: `0600` AES-256-GCM master key file or `ISLES_MASTER_PASSPHRASE` PBKDF2-SHA256 salt)
 - `logs\isles-yyyyMMdd.log` (zero-dependency daily rolling diagnostic logs, 7-day retention, CR/LF-sanitized; omits proxy passwords, Bearer tokens, and browsed target hostnames, while operational entries may record configured proxy endpoints and profile IDs)
-- `locks\automation-api.lock` & `locks\<profile-guid>.lock` (cross-process OS exclusive lease locks for the Automation API daemon and active profiles, kept outside `profiles\` to prevent concurrent conflicts or deleting active profiles across Desktop/CLI/API)
-- `profiles\<profile-guid>\` (`.isles-oscrypt.dpapi` 32-byte key written with non-overwriting atomic move + isolated `user-data\`).
+- `locks\automation-api.lock` & `locks\<profile-guid>.lock` (cross-process OS exclusive lease locks with Windows Toolhelp32, Linux `/proc`, and macOS `ps -ww` fail-closed orphan detection and stale-lease recovery)
+- `profiles\<profile-guid>\` (`.isles-oscrypt.dpapi` 32-byte key written with non-overwriting atomic move + isolated `user-data\` with fail-closed non-destructive preset bookmarks).
 
 > [!IMPORTANT]
 > Deleting a stopped profile requires explicit confirmation and removes both the SQLite record and `profiles\<profile-guid>\` (with a standalone retry button if another process locks the folder); closing the main window gracefully stops all managed browser windows and relays.
@@ -227,7 +230,9 @@ All state stays locally under `%LOCALAPPDATA%\IslesBrowser\` (overridable via `-
 | `--enable-api` / `--api-port <port>` | Start the loopback-only authenticated Automation HTTP API alongside the Desktop UI |
 | `ISLES_KERNEL_PATH` | Environment variable override for locating `chrome.exe` |
 
-Auto-discovery order (with full `PEReader` & Chromium sibling validation): **Settings custom path → `<app>/kernel/` → `<repo>/kernel/current/` → `ISLES_KERNEL_PATH`**.
+Auto-discovery order (with full `PEReader` / ELF / Mach-O & Chromium sibling validation): **Settings custom path → `<app>/kernel/` → `<repo>/kernel/current/` → `ISLES_KERNEL_PATH`**.
+
+Supported proxy paste formats ([ProxyParser.cs](src/IslesBrowser.Core/Proxies/ProxyParser.cs)): `scheme://user:pass@host:port`, `scheme://host:port:user:pass` (including IPv6 `[addr]:port`), `scheme://host:port`, `host:port:user:pass`, and `host:port`.
 
 ---
 
@@ -303,8 +308,8 @@ Ordered in [kernel/patches/series](kernel/patches/series):
 ## Engineering Standards & Tests
 
 - `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, `EnforceCodeStyleInBuild=true`, `dotnet format --verify-no-changes`, full StyleCop XML documentation, `[LoggerMessage]` source-generated logging, and one-type-per-file enforcement.
-- **NativeAOT, Supply-Chain & Automated Release Pipeline**: Source-generated `JsonSerializerContext` across all JSON paths, `IsAotCompatible=true` on `Core`/`Infrastructure`/`Cli`, pinned .NET SDK (`global.json`), `packages.lock.json` across all 5 projects (`--locked-mode` in CI), independent Desktop + CLI `win-x64` NativeAOT CI publish verification, `node --check` automation runtime verification, and 40-char commit-SHA pinned GitHub Actions with minimal `contents: read` permissions. [scripts/package-release.ps1](scripts/package-release.ps1) and [.github/workflows/release.yml](.github/workflows/release.yml) automate tagged (`v*.*.*`) and manual GitHub Releases producing both portable NativeAOT (`IslesBrowser-<ver>-win-x64-portable.zip`) and framework-dependent (`IslesBrowser-<ver>-win-x64-framework-dependent.zip`) archives with `.pdb` stripping, fail-closed `widevinecdm*`/notice compliance gating, embedded `RELEASE-MANIFEST.json`, and independent Linux `sha256sum -c SHA256SUMS.txt` verification.
-- **279 automated xUnit v3 tests** (185 `Fact` + 94 `InlineData`; on a clean Windows CI runner without a synced local Chromium kernel, the 2 real-kernel tests in `RealKernelCdpEndToEndTests` automatically skip while the remaining 277 execute and pass; additionally, `ubuntu-latest` and `macos-latest` CI jobs validate the full cross-platform Core/Infrastructure/CLI/API/MCP/SDK & cross-OS POSIX lease recovery test suite) covering persona generation, 18-GPU/14-archetype real-world hardware corpus, fine-grained `FingerprintOverrides` & `FingerprintFormState` round-trips (including startup URLs & bookmarks), cross-language C#↔C++ `fury_config.cc` 75-rule contract parity, controlled loopback CDP interaction primitives (`click`/`type`/`wait`/`scroll`) & controlled-CDP multi-window synchronizer (including serialized lifecycle concurrency), all 39 Bearer/Host/Origin-hardened HTTP API endpoints & OpenAPI 3.1 contract, live Node.js TypeScript SDK smoke test, 20 MCP tools, `isles batch run` JSON/Markdown report generation & cancellation process-tree cleanup, proxy health checker & deduplicated latency persistence, strict-bounds window layout geometry calculator, fail-closed non-destructive Chromium bookmarks seeding, POSIX AES-256-GCM secret store, `/proc`+`ps` lease recovery & `--fury-fp-fd` launcher arguments, SQLite v1→v2→v3 schema migrations, templates CRUD, atomic bulk updates, and repository license/release-packaging compliance checks.
+- **NativeAOT, Supply-Chain & Automated Release Pipeline**: Source-generated `JsonSerializerContext` across all JSON paths, `IsAotCompatible=true` on `Core`/`Infrastructure`/`Cli`, pinned .NET SDK (`global.json`), `packages.lock.json` across all 5 projects (`--locked-mode` in CI), independent Desktop + CLI `win-x64` NativeAOT CI publish verification, `node --check` (including `sdk/typescript/isles-client.mjs`) + Python `py_compile` verification, and 40-char commit-SHA pinned GitHub Actions with minimal `contents: read` permissions. [scripts/package-release.ps1](scripts/package-release.ps1) and [.github/workflows/release.yml](.github/workflows/release.yml) automate tagged (`v*.*.*`) and manual GitHub Releases producing both portable NativeAOT (`IslesBrowser-<ver>-win-x64-portable.zip`) and framework-dependent (`IslesBrowser-<ver>-win-x64-framework-dependent.zip`) archives bundling `docs/openapi.yaml` and `sdk/` (TypeScript & Python SDKs) with `.pdb` stripping, fail-closed `widevinecdm*`/notice compliance gating, embedded `RELEASE-MANIFEST.json`, and independent Linux `sha256sum -c SHA256SUMS.txt` verification.
+- **280 automated xUnit v3 tests** (186 `Fact` + 94 `InlineData`; on a clean Windows CI runner without a synced local Chromium kernel, the 2 real-kernel tests in `RealKernelCdpEndToEndTests` automatically skip while the remaining 278 execute and pass; additionally, `ubuntu-latest` and `macos-latest` CI jobs validate the full cross-platform Core/Infrastructure/CLI/API/MCP/SDK & cross-OS POSIX lease recovery test suite) covering persona generation, 18-GPU/14-archetype real-world hardware corpus, fine-grained `FingerprintOverrides` & `FingerprintFormState` round-trips (including startup URLs & bookmarks), cross-language C#↔C++ `fury_config.cc` 75-rule contract parity, controlled loopback CDP interaction primitives (`click`/`type`/`wait`/`scroll`) & controlled-CDP multi-window synchronizer (including serialized lifecycle concurrency), all 39 Bearer/Host/Origin-hardened HTTP API endpoints & OpenAPI 3.1 contract, live Node.js TypeScript SDK smoke test, 20 MCP tools, `isles batch run` JSON/Markdown report generation & cancellation process-tree cleanup, proxy health checker & deduplicated latency persistence, strict-bounds window layout geometry calculator, fail-closed non-destructive Chromium bookmarks seeding, POSIX AES-256-GCM secret store, `/proc`+`ps` lease recovery & `--fury-fp-fd` launcher arguments, SQLite v1→v2→v3 schema migrations, templates CRUD, atomic bulk updates, and repository license/release-packaging compliance checks.
 
 ---
 

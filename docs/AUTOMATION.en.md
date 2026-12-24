@@ -54,7 +54,7 @@ Isles Browser ships an **opt-in (disabled by default)**, strictly **loopback-onl
 4. [Authenticated Loopback HTTP API Reference](#4-authenticated-loopback-http-api-reference)
 5. [Native CLI (`isles`) Command Reference](#5-native-cli-isles-command-reference)
 6. [Cookie Export / Import & Session Portability](#6-cookie-export--import--session-portability)
-7. [JS Automation & Batch Runner (`isles run` / `isles batch run`)](#7-js-automation-runner-isles-run)
+7. [JS Automation & Batch Runner (`isles run` / `isles batch run`)](#7-js-automation--batch-runner-isles-run--isles-batch-run)
 8. [Native stdio MCP Server (`isles mcp`) & All 20 Tools](#8-native-stdio-mcp-server-isles-mcp--all-20-tools)
 9. [Security Boundaries, Known Limits & FAQ](#9-security-boundaries-known-limits--faq)
 
@@ -324,7 +324,7 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 
 ---
 
-## 7. JS Automation Runner (`isles run`)
+## 7. JS Automation & Batch Runner (`isles run` / `isles batch run`)
 
 `isles run` invokes [automation/runner.mjs](../automation/runner.mjs) + [automation/isles-runtime.mjs](../automation/isles-runtime.mjs):
 
@@ -337,6 +337,21 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
   - `isles`: `session`, `artifactPath(relativeName)` (traversal-guarded & recorded into `receipt.json`), `observe({ targetId, screenshot })`, `cookies.export()`, `cookies.import(arr)`, `cdp(method, params)`
   - `expect(actual)`: `toBe`, `toEqual`, `toContain`, `toMatch`, `toBeTruthy`, `toBeFalsy`, `toHaveLength`, plus `.not.*`
 - **Structured Receipt**: Writes `receipt.json` (`ok`, `script`, `profileId`, `driver`, `startedAt`, `finishedAt`, `durationMs`, `result`, `artifacts`, `error`) to `--artifacts <dir>` and prints it to stdout. See [automation/examples/check-fingerprint.mjs](../automation/examples/check-fingerprint.mjs).
+
+### Concurrent Batch Execution & Reports (`isles batch run`)
+
+Run the same `.mjs` script concurrently across multiple profiles and emit structured JSON + Markdown summary reports:
+
+```powershell
+isles batch run .\automation\examples\check-fingerprint.mjs `
+  --group Research --concurrency 3 --headless `
+  --report-out .\artifacts\batch-report.json `
+  --markdown-out .\artifacts\batch-report.md
+```
+
+- Target selection (pick one): `--profiles <a,b>`, `--group <g>`, or `--all`; `--concurrency` defaults to `3` (`1..16`).
+- Each profile writes isolated logs and receipts under `<artifactsDir>/<profile-guid>/`.
+- **Cancellation Hygiene**: Cancelling `isles run` or `isles batch run` mid-flight terminates the spawned Node.js runner process tree (preventing orphaned processes carrying `ISLES_API_TOKEN` or CDP endpoints) before gracefully stopping launched profiles.
 
 ---
 
@@ -364,7 +379,7 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 | `isles_diagnose` | Inspect kernel, SQLite workspace, and daemon health | None |
 | `isles_list_profiles` | List all profiles with running session & CDP status | None |
 | `isles_create_profile` | Create a new isolated profile | `name*` (string), `groupName` (string), `proxyId` (string GUID), `notes` (string) |
-| `isles_update_profile` | Incrementally update profile metadata, proxy, startup URLs, or fine-grained fingerprint overrides (omitted fields stay unchanged; uses optimistic concurrency) | `profile*` (string), `name` (string), `groupName` (string), `proxyId` (string), `notes` (string), `startupUrls` (string), `fingerprintOverrides` (string) |
+| `isles_update_profile` | Incrementally update profile metadata, proxy, startup URLs, or fine-grained fingerprint overrides (omitted fields stay unchanged; uses optimistic concurrency) | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null), `notes` (string / null), `startupUrls` (string / string[] / null), `fingerprintOverrides` (object / JSON string / null) |
 | `isles_delete_profile` | Delete a stopped profile and clean up local folder | `profile*` (string: GUID / unique prefix / name) |
 | `isles_launch_profile` | Launch a profile with loopback CDP enabled | `profile*` (string), `initialUrl` (string), `cdpPort` (integer, `0` = auto), `headless` (boolean) |
 | `isles_stop_profile` | Gracefully stop a running profile & proxy relay | `profile*` (string) |
@@ -404,6 +419,9 @@ client = IslesClient.discover()  # bypasses system proxies explicitly for loopba
 print(client.get_health())
 print(client.check_all_proxies(max_concurrency=4))
 ```
+
+> [!NOTE]
+> **Wire JSON Casing**: Wrapper response DTOs (e.g. `profile`, `running`, `session`, `gpuPresets`) use `camelCase`, while embedded core domain records (such as `BrowserProfile` `Id`/`Name`, `ProfileTemplate`, `ProxyHealthCheckResult`, and `WindowArrangeResult`) serialize in `PascalCase`. Refer to [docs/openapi.yaml](openapi.yaml) and [sdk/typescript/isles-client.d.ts](../sdk/typescript/isles-client.d.ts) for exact schemas.
 
 ---
 

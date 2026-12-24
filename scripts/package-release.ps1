@@ -129,6 +129,27 @@ function Copy-RepoReleaseDocs([string]$rootPath, [string]$stageDir) {
       Copy-Item -LiteralPath $src -Destination $dst -Force
     }
   }
+
+  $sdkSrc = Join-Path $rootPath "sdk"
+  $sdkDst = Join-Path $stageDir "sdk"
+  foreach ($relSdk in @(
+    "typescript\isles-client.mjs",
+    "typescript\isles-client.d.ts",
+    "typescript\package.json",
+    "python\pyproject.toml",
+    "python\isles_browser\__init__.py",
+    "python\isles_browser\client.py"
+  )) {
+    $src = Join-Path $sdkSrc $relSdk
+    if (Test-Path -LiteralPath $src -PathType Leaf) {
+      $dst = Join-Path $sdkDst $relSdk
+      $dstParent = Split-Path -Path $dst -Parent
+      if (-not (Test-Path -LiteralPath $dstParent -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $dstParent | Out-Null
+      }
+      Copy-Item -LiteralPath $src -Destination $dst -Force
+    }
+  }
 }
 
 function Assert-ReleaseStageCompliant([string]$stageDir, [string]$flavorName) {
@@ -157,7 +178,14 @@ function Assert-ReleaseStageCompliant([string]$stageDir, [string]$flavorName) {
     "THIRD-PARTY-NOTICES.md",
     "automation\isles-runtime.mjs",
     "automation\runner.mjs",
-    "automation\examples\check-fingerprint.mjs"
+    "automation\examples\check-fingerprint.mjs",
+    "docs\openapi.yaml",
+    "sdk\typescript\isles-client.mjs",
+    "sdk\typescript\isles-client.d.ts",
+    "sdk\typescript\package.json",
+    "sdk\python\pyproject.toml",
+    "sdk\python\isles_browser\__init__.py",
+    "sdk\python\isles_browser\client.py"
   )
   if ($flavorName -eq "aot") {
     $required += "e_sqlite3.dll"
@@ -260,6 +288,7 @@ New-Item -ItemType Directory -Force -Path $batchStage | Out-Null
 
 $producedAssets = @()
 $createdAotLocks = New-Object System.Collections.Generic.List[string]
+$preserveRollbackDir = $false
 $needStandardRestore = ($Flavor -in @("all", "standard")) -and ([string]::IsNullOrWhiteSpace($PrebuiltDesktopStdDir) -or [string]::IsNullOrWhiteSpace($PrebuiltCliStdDir))
 
 try {
@@ -408,7 +437,7 @@ try {
     "",
     "1. Download ``$($recommendedArchive.Name)`` — $($recommendedArchive.Flavor) — and extract it.",
     "2. Build or place your Isles Chromium 159 kernel under ``kernel/`` next to ``IslesBrowser.Desktop.exe`` (or configure the kernel path in Settings / ``ISLES_KERNEL_PATH``).",
-    "3. Run ``IslesBrowser.Desktop.exe`` for the desktop UI, or ``isles.exe --help`` / ``isles.exe serve`` / ``isles.exe mcp`` for local CDP, CLI, HTTP API, and MCP automation (see ``docs/AUTOMATION.md``)."
+    "3. Run ``IslesBrowser.Desktop.exe`` for the desktop UI, or ``isles.exe --help`` / ``isles.exe serve`` / ``isles.exe mcp`` for local CDP, CLI, HTTP API, and MCP automation (see ``docs/AUTOMATION.md``, ``docs/openapi.yaml``, and ``sdk/``)."
   )
   $stagedNotesPath = Join-Path $batchStage "release-notes.md"
   [IO.File]::WriteAllText($stagedNotesPath, (($notesLines -join "`n") + "`n"), $utf8NoBom)
@@ -454,14 +483,28 @@ try {
       $record.MovedNew = $true
     }
   } catch {
+    $originalError = $_
+    $rollbackErrors = New-Object System.Collections.Generic.List[string]
     for ($i = $committedRecords.Count - 1; $i -ge 0; $i--) {
       $rec = $committedRecords[$i]
       if ($rec.MovedNew -and (Test-Path -LiteralPath $rec.FinalPath -PathType Leaf)) {
-        Remove-Item -LiteralPath $rec.FinalPath -Force -ErrorAction SilentlyContinue
+        try {
+          Remove-Item -LiteralPath $rec.FinalPath -Force -ErrorAction Stop
+        } catch {
+          $rollbackErrors.Add("Failed to remove partial file '$($rec.FinalPath)': $($_.Exception.Message)")
+        }
       }
       if ($rec.ExistedBefore -and (Test-Path -LiteralPath $rec.BackupPath -PathType Leaf)) {
-        Move-Item -LiteralPath $rec.BackupPath -Destination $rec.FinalPath -Force -ErrorAction SilentlyContinue
+        try {
+          Move-Item -LiteralPath $rec.BackupPath -Destination $rec.FinalPath -Force -ErrorAction Stop
+        } catch {
+          $rollbackErrors.Add("Failed to restore backup '$($rec.BackupPath)' to '$($rec.FinalPath)': $($_.Exception.Message)")
+        }
       }
+    }
+    if ($rollbackErrors.Count -gt 0) {
+      $preserveRollbackDir = $true
+      throw "Release commit failed ($($originalError.Exception.Message)) AND rollback was incomplete. Backup preserved at '$rollbackDir'. Details: $($rollbackErrors -join '; ')"
     }
     throw
   }
@@ -471,7 +514,7 @@ try {
     Write-Host ("  {0}  ({1:N2} MB)  {2}" -f $asset.Name, ($asset.Bytes / 1MB), $asset.Sha256)
   }
 } finally {
-  if (Test-Path -LiteralPath $rollbackDir) {
+  if ((-not $preserveRollbackDir) -and (Test-Path -LiteralPath $rollbackDir)) {
     Remove-Item -LiteralPath $rollbackDir -Recurse -Force -ErrorAction SilentlyContinue
   }
   if (Test-Path -LiteralPath $batchStage) {

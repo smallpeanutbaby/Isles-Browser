@@ -962,11 +962,11 @@ public sealed class McpServer
             WriteToolDef(writer, "isles_update_profile", "Update an existing browser profile's metadata, proxy binding, startup URLs, or fine-grained fingerprint overrides (omitted fields remain unchanged).", [
                 ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
                 ("name", "string", "Optional new profile name.", false),
-                ("groupName", "string", "Optional new group name (empty string clears group).", false),
-                ("proxyId", "string", "Optional proxy GUID (empty string clears proxy back to direct).", false),
-                ("notes", "string", "Optional updated notes.", false),
-                ("startupUrls", "string", "Optional newline-separated http(s):// startup URLs.", false),
-                ("fingerprintOverrides", "string", "Optional JSON object/string of FingerprintOverrides (null or empty clears overrides).", false),
+                ("groupName", "string|null", "Optional new group name (empty string or null clears group).", false),
+                ("proxyId", "string|null", "Optional proxy GUID (empty string or null clears proxy back to direct).", false),
+                ("notes", "string|null", "Optional updated notes (empty string or null clears notes).", false),
+                ("startupUrls", "string|string[]|null", "Optional startup http(s):// URLs (newline-separated string, string array, or null to clear).", false),
+                ("fingerprintOverrides", "object|string|null", "Optional FingerprintOverrides JSON object, JSON string, or null to clear overrides.", false),
             ]);
             WriteToolDef(writer, "isles_delete_profile", "Delete a stopped browser profile and clean up its isolated local user-data directory.", [
                 ("profile", "string", "Profile GUID, unique short prefix, or name.", true),
@@ -1074,7 +1074,7 @@ public sealed class McpServer
         {
             writer.WritePropertyName(propName);
             writer.WriteStartObject();
-            writer.WriteString("type", propType);
+            WritePropertyTypeSchema(writer, propType);
             writer.WriteString("description", propDesc);
             writer.WriteEndObject();
         }
@@ -1096,6 +1096,43 @@ public sealed class McpServer
 
         writer.WriteEndObject();
         writer.WriteEndObject();
+    }
+
+    /// <summary>
+    /// 写入参数属性类型约束：单一类型输出标准 <c>type</c>，含 <c>|</c> 的联合类型输出 JSON Schema <c>oneOf</c>（支持 <c>string[]</c>、<c>object</c>、<c>null</c>）。
+    /// </summary>
+    /// <param name="writer">JSON 写入器。</param>
+    /// <param name="propType">类型表达式（如 <c>string</c>、<c>string|string[]|null</c>、<c>object|string|null</c>）。</param>
+    private static void WritePropertyTypeSchema(Utf8JsonWriter writer, string propType)
+    {
+        if (!propType.Contains('|', StringComparison.Ordinal))
+        {
+            writer.WriteString("type", propType);
+            return;
+        }
+
+        writer.WritePropertyName("oneOf");
+        writer.WriteStartArray();
+        foreach (var variant in propType.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            writer.WriteStartObject();
+            if (variant.EndsWith("[]", StringComparison.Ordinal))
+            {
+                writer.WriteString("type", "array");
+                writer.WritePropertyName("items");
+                writer.WriteStartObject();
+                writer.WriteString("type", variant[..^2]);
+                writer.WriteEndObject();
+            }
+            else
+            {
+                writer.WriteString("type", variant);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
     }
 
     /// <summary>
