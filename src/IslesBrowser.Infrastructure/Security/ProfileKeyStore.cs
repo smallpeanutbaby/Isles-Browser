@@ -20,6 +20,8 @@ public sealed class ProfileKeyStore : IProfileDataStore
     public const int KeySizeBytes = 32;
 
     private const string KeyFileName = ".isles-oscrypt.dpapi";
+    private const string KeyInitLockFileName = ".isles-oscrypt.lock";
+    private static readonly TimeSpan InitLockTimeout = TimeSpan.FromSeconds(15);
 
     private readonly AppPaths _paths;
     private readonly ISecretProtector _protector;
@@ -75,13 +77,23 @@ public sealed class ProfileKeyStore : IProfileDataStore
                 return await ReadExistingKeyAsync(profileId, keyPath, cancellationToken).ConfigureAwait(false);
             }
 
+            // POSIX rename(2)（File.Move overwrite:false 的底层实现）在并发竞争下会静默覆盖目标文件，
+            // 故在首次初始化路径使用跨进程独占文件锁串行化“检查-落盘-原子移动”，确保同进程多实例与跨进程竞争均获得同一权威密钥。
+            var lockPath = Path.Combine(profileRoot, KeyInitLockFileName);
+            using var initLock = await AcquireInitLockAsync(lockPath, cancellationToken).ConfigureAwait(false);
+
+            if (File.Exists(keyPath))
+            {
+                return await ReadExistingKeyAsync(profileId, keyPath, cancellationToken).ConfigureAwait(false);
+            }
+
             var freshKey = RandomNumberGenerator.GetBytes(KeySizeBytes);
             var protectedBytes = _protector.Protect(Convert.ToBase64String(freshKey));
             var tempPath = $"{keyPath}.{Guid.NewGuid():N}.tmp";
 
             try
             {
-                await File.WriteAllBytesAsync(tempPath, protectedBytes, cancellationToken).ConfigureAwait(false);
+                await WriteProtectedKeyTempFileAsync(tempPath, protectedBytes, cancellationToken).ConfigureAwait(false);
                 File.Move(tempPath, keyPath, overwrite: false);
                 return freshKey;
             }
@@ -175,6 +187,94 @@ public sealed class ProfileKeyStore : IProfileDataStore
         }
 
         return raw;
+    }
+
+    /// <summary>
+    /// 获取跨实例与跨进程独占的密钥初始化锁文件句柄；使用持久锁文件避免 POSIX <c>flock</c> 下删锁导致的 inode 分裂竞态。
+    /// </summary>
+    /// <param name="lockPath">
+    /// 锁文件绝对路径。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 已获取的独占锁文件流。
+    /// </returns>
+    private static async Task<FileStream> AcquireInitLockAsync(string lockPath, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + InitLockTimeout;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    var options = new FileStreamOptions
+                    {
+                        Mode = FileMode.OpenOrCreate,
+                        Access = FileAccess.ReadWrite,
+                        Share = FileShare.None,
+                        BufferSize = 1,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    };
+                    return new FileStream(lockPath, options);
+                }
+
+                return new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    bufferSize: 1,
+                    FileOptions.None);
+            }
+            catch (IOException ex) when (ex is not DirectoryNotFoundException && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 将已保护的密钥密文以安全权限写入临时文件并强制刷盘，确保原子重命名后任意读取者都可见完整内容。
+    /// </summary>
+    /// <param name="tempPath">
+    /// 临时文件绝对路径。
+    /// </param>
+    /// <param name="protectedBytes">
+    /// 密文字节数组。
+    /// </param>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 写入并刷盘完成的异步任务。
+    /// </returns>
+    private static async Task WriteProtectedKeyTempFileAsync(
+        string tempPath,
+        byte[] protectedBytes,
+        CancellationToken cancellationToken)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            using var posixFs = new FileStream(tempPath, options);
+            await posixFs.WriteAsync(protectedBytes, cancellationToken).ConfigureAwait(false);
+            posixFs.Flush(flushToDisk: true);
+            return;
+        }
+
+        using var winFs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        await winFs.WriteAsync(protectedBytes, cancellationToken).ConfigureAwait(false);
+        winFs.Flush(flushToDisk: true);
     }
 
     /// <summary>

@@ -22,6 +22,8 @@ public sealed class PosixSecretProtector : ISecretProtector
     private const int KeySize = 32;
     private const int SaltSize = 16;
     private const int Pbkdf2Iterations = 310_000;
+    private const string MasterSecretLockFileName = "master-secret.lock";
+    private static readonly TimeSpan InitLockTimeout = TimeSpan.FromSeconds(15);
 
     private static readonly byte[] MagicHeader = "ISLSGCM1"u8.ToArray();
     private static readonly byte[] AssociatedData = "IslesBrowser.LocalSecret.v1"u8.ToArray();
@@ -112,10 +114,12 @@ public sealed class PosixSecretProtector : ISecretProtector
             }
 
             _paths.EnsureDirectories();
+            Directory.CreateDirectory(_paths.LocksDirectory);
+            var lockPath = Path.Combine(_paths.LocksDirectory, MasterSecretLockFileName);
             var passphrase = _envReader(MasterPassphraseEnvVar);
             if (!string.IsNullOrEmpty(passphrase))
             {
-                var salt = GetOrCreateAtomicRandomFile(_paths.MasterSaltPath, SaltSize);
+                var salt = GetOrCreateAtomicRandomFile(_paths.MasterSaltPath, lockPath, SaltSize);
                 _cachedKey = Rfc2898DeriveBytes.Pbkdf2(
                     passphrase,
                     salt,
@@ -125,76 +129,156 @@ public sealed class PosixSecretProtector : ISecretProtector
                 return _cachedKey;
             }
 
-            _cachedKey = GetOrCreateAtomicRandomFile(_paths.MasterKeyPath, KeySize);
+            _cachedKey = GetOrCreateAtomicRandomFile(_paths.MasterKeyPath, lockPath, KeySize);
             return _cachedKey;
         }
     }
 
-    /// <summary>检查 POSIX 文件权限掩码是否违反严格 <c>0600</c> 要求（允许组/其他用户访问或执行位均判定不安全）。</summary>
+    /// <summary>检查 POSIX 文件权限掩码是否严格等于 <c>0600</c>（任何放宽或缺失属主读写位均判定不合规）。</summary>
     /// <param name="mode">文件的 POSIX 权限掩码。</param>
-    /// <returns>若存在多余权限位或缺失属主读权限返回 <see langword="true"/>。</returns>
+    /// <returns>若不严格等于 <c>0600</c>（<see cref="UnixFileMode.UserRead"/> | <see cref="UnixFileMode.UserWrite"/>）则返回 <see langword="true"/>。</returns>
     internal static bool HasInsecurePosixPermissions(UnixFileMode mode)
     {
-        const UnixFileMode allowed = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        return (mode & ~allowed) != 0 || (mode & UnixFileMode.UserRead) == 0;
+        const UnixFileMode required = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return mode != required;
     }
 
-    /// <summary>无覆盖原子读取或生成固定长度密码学随机文件，并在 POSIX 上对既有与新建文件均强制校验收紧 <c>0600</c> 权限。</summary>
+    /// <summary>通过跨进程独占锁 + 临时文件刷盘与原子重命名初始化固定长度密码学随机文件，并在 POSIX 上强制校验收紧 <c>0600</c> 权限。</summary>
     /// <param name="filePath">目标文件路径。</param>
+    /// <param name="lockPath">用于串行化首次初始化的独占锁文件路径。</param>
     /// <param name="expectedBytes">期望字节长度。</param>
     /// <returns>读取或新生成的字节数组。</returns>
-    private static byte[] GetOrCreateAtomicRandomFile(string filePath, int expectedBytes)
+    private static byte[] GetOrCreateAtomicRandomFile(string filePath, string lockPath, int expectedBytes)
     {
         if (File.Exists(filePath))
         {
-            EnforceStrictPosixPermissions(filePath);
-            var existing = File.ReadAllBytes(filePath);
-            if (existing.Length != expectedBytes)
-            {
-                throw new CryptographicException($"Secret key/salt file '{Path.GetFileName(filePath)}' has invalid length ({existing.Length} bytes; expected {expectedBytes}).");
-            }
+            return ReadValidatedSecretFile(filePath, expectedBytes);
+        }
 
-            return existing;
+        using var initLock = AcquireInitLock(lockPath);
+        if (File.Exists(filePath))
+        {
+            return ReadValidatedSecretFile(filePath, expectedBytes);
         }
 
         var generated = RandomNumberGenerator.GetBytes(expectedBytes);
+        var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            if (!OperatingSystem.IsWindows())
-            {
-                var opts = new FileStreamOptions
-                {
-                    Mode = FileMode.CreateNew,
-                    Access = FileAccess.Write,
-                    Share = FileShare.None,
-                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                };
-                using var fs = new FileStream(filePath, opts);
-                fs.Write(generated, 0, generated.Length);
-                fs.Flush(flushToDisk: true);
-                EnforceStrictPosixPermissions(filePath);
-            }
-            else
-            {
-                using var fs = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                fs.Write(generated, 0, generated.Length);
-                fs.Flush(flushToDisk: true);
-            }
-
+            WriteSecretTempFile(tempPath, generated);
+            EnforceStrictPosixPermissions(tempPath);
+            File.Move(tempPath, filePath, overwrite: false);
             return generated;
         }
         catch (IOException) when (File.Exists(filePath))
         {
-            // 另一进程并发创建了密钥文件：安全回退读取磁盘上已落盘的权威副本，并复检权限。
+            // 另一进程并发创建了密钥文件：安全清零本地随机数、清理临时文件并回读磁盘权威副本。
             CryptographicOperations.ZeroMemory(generated);
-            EnforceStrictPosixPermissions(filePath);
-            var existing = File.ReadAllBytes(filePath);
-            if (existing.Length != expectedBytes)
-            {
-                throw new CryptographicException($"Concurrent secret key/salt file '{Path.GetFileName(filePath)}' has invalid length.");
-            }
+            TryDeleteTempFile(tempPath);
+            return ReadValidatedSecretFile(filePath, expectedBytes);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(generated);
+            TryDeleteTempFile(tempPath);
+            throw;
+        }
+    }
 
-            return existing;
+    /// <summary>校验权限并读取固定长度的本地主密钥或盐值文件。</summary>
+    /// <param name="filePath">目标文件路径。</param>
+    /// <param name="expectedBytes">期望字节长度。</param>
+    /// <returns>读取到的字节数组。</returns>
+    private static byte[] ReadValidatedSecretFile(string filePath, int expectedBytes)
+    {
+        EnforceStrictPosixPermissions(filePath);
+        var existing = File.ReadAllBytes(filePath);
+        if (existing.Length != expectedBytes)
+        {
+            throw new CryptographicException(
+                $"Secret key/salt file '{Path.GetFileName(filePath)}' has invalid length ({existing.Length} bytes; expected {expectedBytes}).");
+        }
+
+        return existing;
+    }
+
+    /// <summary>获取跨进程独占初始化锁，防止并发首次创建主密钥/盐值时发生覆盖或读取到半写文件。</summary>
+    /// <param name="lockPath">锁文件绝对路径。</param>
+    /// <returns>已获取的独占锁文件流。</returns>
+    private static FileStream AcquireInitLock(string lockPath)
+    {
+        var deadline = DateTime.UtcNow + InitLockTimeout;
+        while (true)
+        {
+            try
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    var options = new FileStreamOptions
+                    {
+                        Mode = FileMode.OpenOrCreate,
+                        Access = FileAccess.ReadWrite,
+                        Share = FileShare.None,
+                        BufferSize = 1,
+                        UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                    };
+                    return new FileStream(lockPath, options);
+                }
+
+                return new FileStream(
+                    lockPath,
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    bufferSize: 1,
+                    FileOptions.None);
+            }
+            catch (IOException ex) when (ex is not DirectoryNotFoundException && DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(10);
+            }
+        }
+    }
+
+    /// <summary>将密码学随机字节写入受限权限临时文件并刷盘，确保原子重命名后不存在 0 字节或半写窗口。</summary>
+    /// <param name="tempPath">临时文件绝对路径。</param>
+    /// <param name="content">待写入字节。</param>
+    private static void WriteSecretTempFile(string tempPath, byte[] content)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            var opts = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            };
+            using var posixFs = new FileStream(tempPath, opts);
+            posixFs.Write(content, 0, content.Length);
+            posixFs.Flush(flushToDisk: true);
+            return;
+        }
+
+        using var winFs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        winFs.Write(content, 0, content.Length);
+        winFs.Flush(flushToDisk: true);
+    }
+
+    /// <summary>尽力删除未提交的临时文件。</summary>
+    /// <param name="tempPath">临时文件路径。</param>
+    private static void TryDeleteTempFile(string tempPath)
+    {
+        try
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 临时清理失败不应覆盖主异常或已成功的回读结果。
         }
     }
 

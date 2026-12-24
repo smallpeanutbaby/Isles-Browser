@@ -35,7 +35,8 @@ public sealed class ProfileKeyStoreTests : IDisposable
     }
 
     /// <summary>
-    /// 并发回归测试：验证多个独立 <see cref="ProfileKeyStore"/> 实例并发首次创建同一环境密钥时，全部返回与落盘文件完全一致的 32 字节密钥。
+    /// 并发回归测试：验证多个独立 <see cref="ProfileKeyStore"/> 实例跨多轮并发首次创建同一环境密钥时，
+    /// 全部返回与落盘文件完全一致的 32 字节密钥（避免 POSIX <c>rename(2)</c> 并发覆盖），且在 POSIX 上严格具备 <c>0600</c> 权限。
     /// </summary>
     /// <returns>异步测试任务。</returns>
     [Fact]
@@ -43,20 +44,31 @@ public sealed class ProfileKeyStoreTests : IDisposable
     {
         var ct = TestContext.Current.CancellationToken;
         var paths = new AppPaths(_tempDir);
-        var profileId = Guid.NewGuid();
         var protector = new FakeSecretProtector();
 
-        // 模拟多实例并发竞争同一未初始化环境。
-        var tasks = Enumerable.Range(0, 12)
-            .Select(_ => Task.Run(
-                () => new ProfileKeyStore(paths, protector).GetOrCreateKeyAsync(profileId, ct),
-                ct))
-            .ToArray();
+        for (var round = 0; round < 5; round++)
+        {
+            var profileId = Guid.NewGuid();
 
-        var keys = await Task.WhenAll(tasks);
-        var authoritative = await new ProfileKeyStore(paths, protector).GetOrCreateKeyAsync(profileId, ct);
+            // 模拟多实例并发竞争同一未初始化环境。
+            var tasks = Enumerable.Range(0, 12)
+                .Select(_ => Task.Run(
+                    () => new ProfileKeyStore(paths, protector).GetOrCreateKeyAsync(profileId, ct),
+                    ct))
+                .ToArray();
 
-        Assert.All(keys, k => Assert.Equal(authoritative, k));
+            var keys = await Task.WhenAll(tasks);
+            var authoritative = await new ProfileKeyStore(paths, protector).GetOrCreateKeyAsync(profileId, ct);
+
+            Assert.All(keys, k => Assert.Equal(authoritative, k));
+
+            if (!OperatingSystem.IsWindows())
+            {
+                var keyPath = Path.Combine(new ProfileKeyStore(paths, protector).GetProfileRootDirectory(profileId), ".isles-oscrypt.dpapi");
+                var mode = File.GetUnixFileMode(keyPath);
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
+            }
+        }
     }
 
     /// <summary>

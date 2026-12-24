@@ -23,7 +23,7 @@ MIT 开源 · 零云端上报 · 零 AGPL 依赖 · 失败关闭安全边界 · 
   <a href="kernel/patches/CHROMIUM_VERSION"><img src="https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chromium 159.0.8154.59" /></a>
   <a href="#57-个补丁全景"><img src="https://img.shields.io/badge/Patches-57%20Hardened-0F766E?style=flat-square&logo=git&logoColor=white" alt="57 Hardened Patches" /></a>
   <a href="#快速开始"><img src="https://img.shields.io/badge/Platform-Win%20x64%20%7C%20CLI%20Cross--Platform-0078D6?style=flat-square" alt="Windows x64 Desktop / Cross-Platform CLI" /></a>
-  <a href="#工程规范与测试覆盖"><img src="https://img.shields.io/badge/Tests-301%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="301 Tests" /></a>
+  <a href="#工程规范与测试覆盖"><img src="https://img.shields.io/badge/Tests-302%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="302 Tests" /></a>
   <a href="docs/AUTOMATION.md"><img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="MCP 20 Tools" /></a>
 </p>
 
@@ -281,7 +281,7 @@ dotnet format IslesBrowser.sln --verify-no-changes --no-restore
 # 3. Release 全量编译（强制 0 警告、开启 StyleCop 文档、AOT 与代码分析器）
 dotnet build IslesBrowser.sln --configuration Release --no-restore
 
-# 4. 运行全部 301 项自动化测试（含可选 XPlat Code Coverage；若本机尚未同步 Chromium 内核，2 项真实内核集成测试会自动跳过：299 通过、2 跳过）
+# 4. 运行全部 302 项自动化测试（含可选 XPlat Code Coverage；若本机尚未同步 Chromium 内核，2 项真实内核集成测试会自动跳过：300 通过、2 跳过）
 dotnet test IslesBrowser.sln --configuration Release --no-build --collect:"XPlat Code Coverage"
 
 # 5. 校验内核补丁配置键规则一致性（预期输出: OK: consistent）
@@ -540,10 +540,10 @@ powershell -ExecutionPolicy Bypass -File kernel\scripts\sync-kernel.ps1 -Rollbac
 - `TreatWarningsAsErrors = true` + `AnalysisLevel = latest-recommended` + `EnforceCodeStyleInBuild = true` + `dotnet format --verify-no-changes`
 - `StyleCop.Analyzers` 全量中文 XML 文档注释检查与单文件单类型约束（`SA1402` / `SA1649`），全量日志采用 `[LoggerMessage]` 源生成（`CA1848` / `CA1873`）
 - **NativeAOT 兼容、供应链锁定与自动化发布资源流程**：全量 JSON 序列化采用 `JsonSerializerContext` 源生成、`Core`/`Infrastructure`/`Cli` 声明 `IsAotCompatible=true`、`global.json` 锁定 SDK、全部 5 个项目纳入 `packages.lock.json`（CI 强制 `--locked-mode` + Desktop/CLI 独立 `win-x64` NativeAOT 发布验收 + `node --check`（含 `sdk/typescript/isles-client.mjs`）+ Python `py_compile` + GitHub Actions 完整 40 位 SHA 固定与最小 `contents: read` 权限）。[scripts/package-release.ps1](scripts/package-release.ps1) 与 [.github/workflows/release.yml](.github/workflows/release.yml) 支持推送 `v*.*.*` 标签或手动触发自动打包便携 NativeAOT 版（`IslesBrowser-<ver>-win-x64-portable.zip`）与框架依赖版（`IslesBrowser-<ver>-win-x64-framework-dependent.zip`），自动附带 `docs/openapi.yaml` 与 `sdk/`（TypeScript / Python SDK）、剔除 `.pdb` 与程序集 `.xml` 注释文档、强拦 `widevinecdm*` 与缺失运行/合规文件、对实建归档执行解压后 `isles.exe --help` 冒烟、经同卷批次暂存原子落盘并生成归档内 `RELEASE-MANIFEST.json` 与 `SHA256SUMS.txt`，在独立 Linux 作业核对精确资产集合、`sha256sum -c` 校验和完整性与目标 tag 提交绑定后发布 GitHub Release。
-- **301 项自动化测试**（`tests/IslesBrowser.Tests/`，共 207 个 `Fact` + 94 组 `InlineData`，集成 Coverlet `XPlat Code Coverage`；Windows CI 无本地内核时 2 项真实内核测试自动跳过、其余 299 项全通；同时在 `ubuntu-latest` 与 `macos-15-intel` CI 矩阵上验证全量跨平台 Core / Infrastructure / CLI / HTTP API / MCP / SDK、POSIX `0600` 密钥权限收紧与跨 OS 进程租约恢复测试）
+- **302 项自动化测试**（`tests/IslesBrowser.Tests/`，共 208 个 `Fact` + 94 组 `InlineData`，集成 Coverlet `XPlat Code Coverage`；Windows CI 无本地内核时 2 项真实内核测试自动跳过、其余 300 项全通；同时在 `ubuntu-latest` 与 `macos-15-intel` CI 矩阵上验证全量跨平台 Core / Infrastructure / CLI / HTTP API / MCP / SDK、POSIX `0600` 密钥权限收紧与跨 OS 进程租约恢复测试）
 
 <details>
-<summary><b>展开查看全部 301 项自动化测试模块清单</b></summary>
+<summary><b>展开查看全部 302 项自动化测试模块清单</b></summary>
 
 - **隔离扩展管理与 SQLite v4 迁移**（`ProfileExtensionManagementTests`）：本地未打包扩展路径防注入与 `manifest.json` Fail-Closed 校验、Windows/POSIX `--disable-extensions-except` + `--load-extension` 注入、SQLite v3→v4 无损迁移、模板/备份往返、启动前拦截、HTTP `POST /api/v1/profiles/bulk-extensions` 与 MCP `extensionPaths` `oneOf` 契约
 - **自动化任务中心与本机定时调度**（`AutomationTaskCenterTests`）：`AutomationScheduleDraft` 强校验、`SqliteAutomationScheduleRepository` CRUD 与外键置空、`FileAutomationReceiptStore` 单任务/批量回执解析与损坏 JSON 容错、`AutomationScheduleBackgroundRunner` 到期判定与防并发重叠执行

@@ -116,14 +116,16 @@ public sealed class CrossPlatformSupportTests : IDisposable
     }
 
     /// <summary>
-    /// 回归测试（#2 P2-5 加固）：验证 <see cref="PosixSecretProtector.HasInsecurePosixPermissions"/> 识别所有非 <c>0600</c> 宽松权限位；
-    /// 在 Linux/macOS 运行时并实测对已存在宽松权限（<c>0644</c>）的 <c>.isles-master.key</c> 自动收紧至 <c>0600</c>。
+    /// 回归测试（#2 P2-5 加固）：验证 <see cref="PosixSecretProtector.HasInsecurePosixPermissions"/> 严格要求 <c>0600</c>（含拒绝 <c>0400</c> 与任何宽松位）；
+    /// 在 Linux/macOS 运行时并实测对已存在宽松权限（<c>0644</c>）及只读权限（<c>0400</c>）的 <c>.isles-master.key</c> 自动规范至 <c>0600</c>。
     /// </summary>
     [Fact]
     public void PosixSecretProtector_DetectsAndTightensOverlyPermissiveUnixKeyModes()
     {
         var strict0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         Assert.False(PosixSecretProtector.HasInsecurePosixPermissions(strict0600));
+        Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(UnixFileMode.UserRead));
+        Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(UnixFileMode.UserWrite));
         Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(strict0600 | UnixFileMode.GroupRead));
         Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(strict0600 | UnixFileMode.OtherRead));
         Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(strict0600 | UnixFileMode.UserExecute));
@@ -141,7 +143,46 @@ public sealed class CrossPlatformSupportTests : IDisposable
             Assert.Equal("top-secret", p2.Unprotect(cipher));
 
             var actualMode = File.GetUnixFileMode(paths.MasterKeyPath);
-            Assert.False(PosixSecretProtector.HasInsecurePosixPermissions(actualMode));
+            Assert.Equal(strict0600, actualMode);
+
+            // 故意设为 0400 后重新加载：同样必须规范回严格 0600 并成功解密。
+            File.SetUnixFileMode(paths.MasterKeyPath, UnixFileMode.UserRead);
+            var p3 = new PosixSecretProtector(paths, _ => null);
+            Assert.Equal("top-secret", p3.Unprotect(cipher));
+            Assert.Equal(strict0600, File.GetUnixFileMode(paths.MasterKeyPath));
+        }
+    }
+
+    /// <summary>
+    /// 并发回归测试：验证多个独立 <see cref="PosixSecretProtector"/> 实例并发首次创建主密钥时，
+    /// 不会出现 0 字节半写读取或覆盖竞争，所有实例生成的密文均可被彼此与权威实例一致解密。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task PosixSecretProtector_ConcurrentFirstCreationAcrossInstances_SharesIdenticalMasterKey()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(Path.Combine(_tempDir, "concurrent-master-key"));
+
+        var tasks = Enumerable.Range(0, 12)
+            .Select(i => Task.Run(
+                () => new PosixSecretProtector(paths, _ => null).Protect($"secret-{i}"),
+                ct))
+            .ToArray();
+
+        var ciphers = await Task.WhenAll(tasks);
+        var authoritative = new PosixSecretProtector(paths, _ => null);
+
+        for (var i = 0; i < ciphers.Length; i++)
+        {
+            Assert.Equal($"secret-{i}", authoritative.Unprotect(ciphers[i]));
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(paths.MasterKeyPath));
         }
     }
 

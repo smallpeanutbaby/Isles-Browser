@@ -9,7 +9,7 @@
 <p>
   <a href="../README.en.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.0-16A34A?style=flat-square" alt="Current Release v0.2.0" /></a>
   <img src="https://img.shields.io/badge/Milestones-Steps%201%20--%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
-  <img src="https://img.shields.io/badge/Tests-301%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="301 Tests" />
+  <img src="https://img.shields.io/badge/Tests-302%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="302 Tests" />
 </p>
 
 [简体中文](ROADMAP.md) · **English** · [← Back to README](../README.en.md)
@@ -72,7 +72,7 @@ flowchart LR
 - **Security Hardening Closure**: Bounded `CdpWindowSynchronizer` per-field lengths and 64 KB per-poll UTF-8 budgets with redacted drop logging; hardened `PosixSecretProtector` to verify and tighten existing `.isles-master.key`/`.salt` permissions to strict `0600` (fail-closed if unable to verify).
 - **Per-Profile & Template Isolated Unpacked Extensions**: Added `ProfileExtensionValidator` (anti-injection & fail-closed pre-launch `manifest.json` checks), Windows/POSIX `--disable-extensions-except` + `--load-extension` isolation, SQLite `user_version = 4` migration, `.islesbackup` round-trip, 40th HTTP API endpoint (`POST /api/v1/profiles/bulk-extensions`), TS/Python SDK helpers, CLI `--extension`, and MCP `isles_update_profile` `extensionPaths` `oneOf` schema.
 - **Desktop Automation Task Center & Local Scheduler**: Added `AutomationPageView` scanning `<dataDir>/artifacts/` for `receipt.json` & `batch-report.json` with one-click re-run, plus SQLite `automation_schedules` CRUD and overlap-guarded background polling (`AutomationScheduleBackgroundRunner`).
-- **Desktop UX, Shell Refactor & Node 24 / Coverlet CI**: Split `MainShellView` into cohesive partials with extracted pure services (`ProfileGroupFilter`, `ShellShortcutDispatcher`, `DesktopTrayManager`), added group quick-filter chips, global shortcuts (`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`), opt-in minimize-to-tray, Node 24 native 40-char Action SHAs across all workflows, `macos-15-intel` CI leg, and Coverlet `XPlat Code Coverage` (**301 automated tests**).
+- **Desktop UX, Shell Refactor & Node 24 / Coverlet CI**: Split `MainShellView` into cohesive partials with extracted pure services (`ProfileGroupFilter`, `ShellShortcutDispatcher`, `DesktopTrayManager`), added group quick-filter chips, global shortcuts (`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`), opt-in minimize-to-tray, Node 24 native 40-char Action SHAs across all workflows, `macos-15-intel` CI leg, and Coverlet `XPlat Code Coverage` (**302 automated tests**).
 
 ---
 

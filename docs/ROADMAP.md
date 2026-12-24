@@ -9,7 +9,7 @@
 <p>
   <a href="../README.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.0-16A34A?style=flat-square" alt="Current Release v0.2.0" /></a>
   <img src="https://img.shields.io/badge/Milestones-Step%201%20~%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
-  <img src="https://img.shields.io/badge/Tests-301%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="301 Tests" />
+  <img src="https://img.shields.io/badge/Tests-302%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="302 Tests" />
 </p>
 
 **简体中文** · [English](ROADMAP.en.md) · [← 返回项目主页](../README.md)
@@ -73,7 +73,7 @@ flowchart LR
 - **纵深安全硬化闭环**：`CdpWindowSynchronizer` 强制执行单字段长度上限与单轮 64 KB UTF-8 载荷预算（超限丢弃并记录脱敏告警）；`PosixSecretProtector` 启动加载已有 `.isles-master.key`/`.salt` 时复检并强制收紧至严格 `0600` 权限（无法验证时 Fail-Closed）。
 - **按环境/模板隔离的本地未打包扩展管理**：新增 `ProfileExtensionValidator`（路径防注入与启动前 Fail-Closed `manifest.json` 校验）、Windows/POSIX `--disable-extensions-except` + `--load-extension` 隔离注入、SQLite `user_version = 4` 迁移、`.islesbackup` 加密备份往返、第 40 个 HTTP API 端点 `POST /api/v1/profiles/bulk-extensions`、TS/Python SDK、CLI `--extension` 与 MCP `isles_update_profile` `extensionPaths` `oneOf` 契约。
 - **桌面自动化任务中心与本机轻量定时调度**：新增「自动化」一级页面（`AutomationPageView`），自动扫描 `<dataDir>/artifacts/` 展示单任务 `receipt.json` 与批量 `batch-report.json` 历史回执及一键重跑，并支持 SQLite `automation_schedules` CRUD 与防并发重叠后台调度（`AutomationScheduleBackgroundRunner`）。
-- **高频桌面 UX、壳层重构与 Node 24 / Coverlet CI**：将 `MainShellView` 按职责拆分为多份分部文件并抽离纯逻辑服务（`ProfileGroupFilter` / `ShellShortcutDispatcher` / `DesktopTrayManager`）；新增环境分组快捷筛选胶囊、五组全局快捷键（`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`）与可选「关闭时最小化至系统托盘」；全工作流升级为 Node 24 原生 40 位 SHA、macOS 矩阵切至 `macos-15-intel`、接入 `coverlet.collector` `XPlat Code Coverage`，全量 **301 项自动化测试**。
+- **高频桌面 UX、壳层重构与 Node 24 / Coverlet CI**：将 `MainShellView` 按职责拆分为多份分部文件并抽离纯逻辑服务（`ProfileGroupFilter` / `ShellShortcutDispatcher` / `DesktopTrayManager`）；新增环境分组快捷筛选胶囊、五组全局快捷键（`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`）与可选「关闭时最小化至系统托盘」；全工作流升级为 Node 24 原生 40 位 SHA、macOS 矩阵切至 `macos-15-intel`、接入 `coverlet.collector` `XPlat Code Coverage`，全量 **302 项自动化测试**。
 
 ---
 
