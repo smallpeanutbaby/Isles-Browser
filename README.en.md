@@ -205,7 +205,7 @@ dotnet run --project src/IslesBrowser.Desktop --configuration Release
 # Optional standalone win-x64 NativeAOT publish (outputs native executable + e_sqlite3.dll + compliance notices):
 # dotnet publish src/IslesBrowser.Desktop/IslesBrowser.Desktop.csproj -c Release -r win-x64 -p:NativeAot=true -p:NuGetLockFilePath="obj\aot.lock.json" -o artifacts/publish-aot
 # Optional automated release packaging (produces portable NativeAOT + framework-dependent ZIPs, RELEASE-MANIFEST.json, SHA256SUMS.txt, and release-notes.md):
-# powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version 0.2.0 -Flavor all -OutputDir artifacts\release
+# powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version 0.2.1 -Flavor all -OutputDir artifacts\release
 ```
 
 ### Local Data Layout & Profile Lifecycle

@@ -7,7 +7,7 @@
 **版本里程碑、已交付能力全景与后续演进规划**
 
 <p>
-  <a href="../README.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.0-16A34A?style=flat-square" alt="Current Release v0.2.0" /></a>
+  <a href="../README.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.1-16A34A?style=flat-square" alt="Current Release v0.2.1" /></a>
   <img src="https://img.shields.io/badge/Milestones-Step%201%20~%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
   <img src="https://img.shields.io/badge/Tests-302%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="302 Tests" />
 </p>
@@ -27,7 +27,7 @@ flowchart LR
     S3 --> S4["第 4 步<br/>CDP / API / CLI / MCP"]
     S4 --> S5["第 5 步 (v0.1.0)<br/>细粒度指纹与自动发布"]
     S5 --> S6["第 6 步 (v0.2.0)<br/>效率套件 / SDK / 跨平台"]
-    S6 --> S7["第 7 步<br/>扩展隔离 / 任务中心 / CIG / UX"]
+    S6 --> S7["第 7 步 (v0.2.1)<br/>扩展隔离 / 任务中心 / CIG / UX"]
     S7 -.-> S8["后续规划<br/>全平台内核 / 自托管加密同步"]
 ```
 
@@ -68,7 +68,7 @@ flowchart LR
 - **自动化与 SDK 生态完善（截至第 6 步）**：新增 CDP `click`/`type`/`wait`/`scroll` 原语、扩展至 **39 个 HTTP API 端点**（后于第 7 步增至 40 个，见 [docs/openapi.yaml](openapi.yaml) OpenAPI 3.1.0）与 **20 项 MCP 工具**（含 `oneOf` 联合 Schema 契约）、`isles batch run` 并发批量执行与 JSON/Markdown 汇总报告（取消时强杀运行器子进程树），并发布零依赖 [TypeScript SDK](../sdk/typescript/isles-client.mjs) 与 [Python SDK](../sdk/python/isles_browser/client.py)。
 - **真实硬件语料库与跨平台底座（截至第 6 步）**：内置 18 款通过 `isles-0017` 校验的桌面 GPU 预设 + 14 套市场权重硬件档案；`Core` / `Infrastructure` / `Cli` 完整支持 Windows / macOS / Linux（POSIX `--fury-fp-fd` 匿名管道、POSIX AES-256-GCM `0600` 密钥 / `ISLES_MASTER_PASSPHRASE`、Linux `/proc` + macOS `ps -ww` 跨进程租约恢复与 Ubuntu/macOS CI 矩阵，该阶段交付 **280 项自动化测试**）。
 
-### [x] 第 7 步：隔离扩展管理、桌面自动化任务中心、CIG 加固与高频桌面 UX
+### [x] 第 7 步（`v0.2.1`）：隔离扩展管理、桌面自动化任务中心、CIG 加固与高频桌面 UX
 - **Chromium 159 组件化 `ffmpeg.dll` 渲染器 CIG 补丁（第 57 个补丁）**：新增 `isles-0024-allow-component-ffmpeg-cig.patch`，在 Windows 渲染进程 `PreSpawnChild` 中按存在性为独立 `ffmpeg.dll` 放行 `AllowExtraDll`，无需禁用沙箱即可消除 `0x241` 冲突。
 - **纵深安全硬化闭环**：`CdpWindowSynchronizer` 强制执行单字段长度上限与单轮 64 KB UTF-8 载荷预算（超限丢弃并记录脱敏告警）；`PosixSecretProtector` 启动加载已有 `.isles-master.key`/`.salt` 时复检并强制收紧至严格 `0600` 权限（无法验证时 Fail-Closed）。
 - **按环境/模板隔离的本地未打包扩展管理**：新增 `ProfileExtensionValidator`（路径防注入与启动前 Fail-Closed `manifest.json` 校验）、Windows/POSIX `--disable-extensions-except` + `--load-extension` 隔离注入、SQLite `user_version = 4` 迁移、`.islesbackup` 加密备份往返、第 40 个 HTTP API 端点 `POST /api/v1/profiles/bulk-extensions`、TS/Python SDK、CLI `--extension` 与 MCP `isles_update_profile` `extensionPaths` `oneOf` 契约。

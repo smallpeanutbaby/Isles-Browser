@@ -605,8 +605,8 @@
       "isles": {
         "type": "Project",
         "dependencies": {
-          "IslesBrowser.Core": "[0.2.0, )",
-          "IslesBrowser.Infrastructure": "[0.2.0, )",
+          "IslesBrowser.Core": "[0.2.1, )",
+          "IslesBrowser.Infrastructure": "[0.2.1, )",
           "Microsoft.Extensions.DependencyInjection": "[10.0.14, )",
           "Microsoft.Extensions.Logging": "[10.0.14, )"
         }
@@ -619,8 +619,8 @@
         "dependencies": {
           "AwAUI.Arc": "[0.3.4, )",
           "AwAUI.Desktop.App": "[0.3.8, )",
-          "IslesBrowser.Core": "[0.2.0, )",
-          "IslesBrowser.Infrastructure": "[0.2.0, )",
+          "IslesBrowser.Core": "[0.2.1, )",
+          "IslesBrowser.Infrastructure": "[0.2.1, )",
           "Microsoft.Extensions.DependencyInjection": "[10.0.14, )",
           "Microsoft.Extensions.Logging": "[10.0.14, )"
         }
@@ -628,7 +628,7 @@
       "islesbrowser.infrastructure": {
         "type": "Project",
         "dependencies": {
-          "IslesBrowser.Core": "[0.2.0, )",
+          "IslesBrowser.Core": "[0.2.1, )",
           "Microsoft.Data.Sqlite": "[10.0.13, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.14, )",
           "System.Security.Cryptography.ProtectedData": "[10.0.14, )"

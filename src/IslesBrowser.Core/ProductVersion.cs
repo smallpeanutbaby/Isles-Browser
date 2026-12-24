@@ -8,7 +8,7 @@ namespace IslesBrowser.Core;
 /// </summary>
 public static class ProductVersion
 {
-    private const string FallbackVersion = "0.2.0";
+    private const string FallbackVersion = "0.2.1";
 
     /// <summary>
     /// 获取当前构建的规范版本号字符串（已剔除可选 <c>+commit</c> 构建元数据）。

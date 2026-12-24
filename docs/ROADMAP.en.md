@@ -7,7 +7,7 @@
 **Completed Milestones, Release History & Future Direction**
 
 <p>
-  <a href="../README.en.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.0-16A34A?style=flat-square" alt="Current Release v0.2.0" /></a>
+  <a href="../README.en.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.1-16A34A?style=flat-square" alt="Current Release v0.2.1" /></a>
   <img src="https://img.shields.io/badge/Milestones-Steps%201%20--%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
   <img src="https://img.shields.io/badge/Tests-302%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="302 Tests" />
 </p>
@@ -27,7 +27,7 @@ flowchart LR
     S3 --> S4["Step 4<br/>CDP / API / CLI / MCP"]
     S4 --> S5["Step 5 (v0.1.0)<br/>Fine-Grained Editor &amp; Release"]
     S5 --> S6["Step 6 (v0.2.0)<br/>Productivity, SDKs &amp; Cross-OS"]
-    S6 --> S7["Step 7<br/>Extensions, Task Center, CIG &amp; UX"]
+    S6 --> S7["Step 7 (v0.2.1)<br/>Extensions, Task Center, CIG &amp; UX"]
     S7 -.-> S8["Next<br/>Cross-OS Kernel &amp; Self-Hosted Sync"]
 ```
 
@@ -67,7 +67,7 @@ flowchart LR
 - **Automation & SDK Ecosystem (as of Step 6)**: CDP `click`/`type`/`wait`/`scroll` primitives, **39 HTTP API endpoints** (expanded to 40 in Step 7; see [docs/openapi.yaml](openapi.yaml) OpenAPI 3.1.0), **20 MCP tools** (including JSON Schema `oneOf` union contracts), concurrent `isles batch run` JSON/Markdown reports (with cancellation process-tree cleanup), and zero-dependency [TypeScript](../sdk/typescript/isles-client.mjs) & [Python](../sdk/python/isles_browser/client.py) SDKs.
 - **Real-World Hardware Corpus & Cross-Platform Foundation (as of Step 6)**: 18 `isles-0017`-safe desktop GPU presets + 14 market-weighted hardware archetypes; Linux/macOS `Core` / `Infrastructure` / `Cli` support (POSIX `--fury-fp-fd` pipes, POSIX AES-256-GCM `0600` key / `ISLES_MASTER_PASSPHRASE`, Linux `/proc` + macOS `ps -ww` cross-process lease recovery, cross-platform CI matrix, and **280 automated tests** at that milestone).
 
-### [x] Step 7: Isolated Extensions, Automation Task Center, CIG Hardening & Desktop UX
+### [x] Step 7 (`v0.2.1`): Isolated Extensions, Automation Task Center, CIG Hardening & Desktop UX
 - **Chromium 159 Component `ffmpeg.dll` CIG Patch (Patch #57)**: Added `isles-0024-allow-component-ffmpeg-cig.patch` calling `AllowExtraDll` for `ffmpeg.dll` in Windows renderer `PreSpawnChild`, preventing `0x241` CIG conflicts without disabling the sandbox.
 - **Security Hardening Closure**: Bounded `CdpWindowSynchronizer` per-field lengths and 64 KB per-poll UTF-8 budgets with redacted drop logging; hardened `PosixSecretProtector` to verify and tighten existing `.isles-master.key`/`.salt` permissions to strict `0600` (fail-closed if unable to verify).
 - **Per-Profile & Template Isolated Unpacked Extensions**: Added `ProfileExtensionValidator` (anti-injection & fail-closed pre-launch `manifest.json` checks), Windows/POSIX `--disable-extensions-except` + `--load-extension` isolation, SQLite `user_version = 4` migration, `.islesbackup` round-trip, 40th HTTP API endpoint (`POST /api/v1/profiles/bulk-extensions`), TS/Python SDK helpers, CLI `--extension`, and MCP `isles_update_profile` `extensionPaths` `oneOf` schema.

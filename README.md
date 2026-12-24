@@ -290,7 +290,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File kernel\scripts\check-config-
 # 6. 运行桌面客户端，或执行独立 NativeAOT 发布 / 自动化发布脚本打包双变体 ZIP（便携 NativeAOT + 框架依赖）及 SHA256SUMS.txt
 dotnet run --project src/IslesBrowser.Desktop --configuration Release
 # dotnet publish src/IslesBrowser.Desktop/IslesBrowser.Desktop.csproj -c Release -r win-x64 -p:NativeAot=true -p:NuGetLockFilePath="obj\aot.lock.json" -o artifacts/publish-aot
-# powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version 0.2.0 -Flavor all -OutputDir artifacts\release
+# powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1 -Version 0.2.1 -Flavor all -OutputDir artifacts\release
 ```
 
 ### 启动参数与环境变量

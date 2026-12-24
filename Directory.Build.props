@@ -6,7 +6,7 @@
     <LangVersion>latest</LangVersion>
     <Company>Isles Browser Contributors</Company>
     <Product>Isles Browser</Product>
-    <Version Condition="'$(Version)' == ''">0.2.0</Version>
+    <Version Condition="'$(Version)' == ''">0.2.1</Version>
 
     <!-- 工程质量门禁：确定性构建、推荐分析器、全部警告视为错误 -->
     <Deterministic>true</Deterministic>
