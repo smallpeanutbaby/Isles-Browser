@@ -246,4 +246,30 @@ internal static partial class InfrastructureLog
     /// <param name="profileId">环境唯一标识。</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Skipped seeding preset bookmarks for profile {ProfileId} to preserve existing Bookmarks file")]
     public static partial void BookmarksSeedSkipped(ILogger logger, Exception exception, Guid profileId);
+
+    /// <summary>
+    /// 记录多窗口同步器因单字段超长或单轮 UTF-8 字节预算超限而丢弃主控页面事件（不记录原始文本或 URL）。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="reason">受控丢弃原因标识。</param>
+    /// <param name="payloadBytes">估算 UTF-8 字节数。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Dropped oversized window sync mirror event ({Reason}, {PayloadBytes} bytes)")]
+    public static partial void WindowSyncEventDropped(ILogger logger, string reason, int payloadBytes);
+
+    /// <summary>
+    /// 记录本机定时自动化任务后台触发失败告警。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    /// <param name="scheduleId">定时任务标识。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Scheduled automation task {ScheduleId} failed during background execution")]
+    public static partial void AutomationScheduleRunFailed(ILogger logger, Exception exception, Guid scheduleId);
+
+    /// <summary>
+    /// 记录本机定时自动化调度循环轮询仓储时发生可恢复异常（循环将保持存活并在下一周期重试）。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Automation schedule background poll encountered a recoverable error; retrying on next tick")]
+    public static partial void AutomationSchedulerPollFailed(ILogger logger, Exception exception);
 }

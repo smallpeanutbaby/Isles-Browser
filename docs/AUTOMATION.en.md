@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Bind-127.0.0.1%20Loopback-18181B?style=flat-square" alt="Loopback Only" />
-  <img src="https://img.shields.io/badge/HTTP%20API-39%20Endpoints-0F766E?style=flat-square" alt="39 HTTP Endpoints" />
+  <img src="https://img.shields.io/badge/HTTP%20API-40%20Endpoints-0F766E?style=flat-square" alt="40 HTTP Endpoints" />
   <img src="https://img.shields.io/badge/CLI-29%20Commands-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="29 CLI Commands" />
   <img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="20 MCP Tools" />
   <img src="https://img.shields.io/badge/OpenAPI-3.1%20%2B%20TS%2FPy%20SDK-2563EB?style=flat-square" alt="OpenAPI 3.1 + TS/Py SDK" />
@@ -171,7 +171,7 @@ Implemented without external HTTP frameworks in [LocalAutomationApiServer.cs](..
 
 > [!IMPORTANT]
 > - **Loopback Binding**: Strictly binds `127.0.0.1` (`IPAddress.Loopback`).
-> - **DNS Rebinding Guard**: `Host` must match `127.0.0.1:<port>`, `localhost:<port>`, or `[::1]:<port>` (`403 Forbidden` otherwise).
+> - **DNS Rebinding Guard**: `Host` must match `127.0.0.1:<port>` or `localhost:<port>` (`403 Forbidden` otherwise).
 > - **Cross-Origin Rejection**: Rejects **every** request carrying an `Origin` header (`403 Forbidden`).
 > - **Constant-Time Bearer Auth**: Every `/api/v1/*` route requires `Authorization: Bearer <token>` (`401 Unauthorized` otherwise).
 
@@ -180,17 +180,18 @@ Implemented without external HTTP frameworks in [LocalAutomationApiServer.cs](..
   - Max headers: `8 KB`; max body: `256 KB` default, `512 KB` for `/api/v1/proxies/import`, `4 MB` for `/api/v1/sessions/{id}/cookies` (`413 Content Too Large`).
   - Max concurrent connections: `32` (`503`); per-request server timeout: `25s` (`504 Gateway Timeout`).
 
-### All 39 HTTP Endpoints (Full OpenAPI 3.1 in [openapi.yaml](openapi.yaml))
+### All 40 HTTP Endpoints (Full OpenAPI 3.1 in [openapi.yaml](openapi.yaml))
 
 | Method | Path | Purpose | Body | Success |
 |---|---|---|---|---|
 | `GET` | `/api/v1/health` | Server, kernel, and active-session health | None | `200 OK` |
 | `GET` | `/api/v1/profiles` | List profiles with live running/CDP state | None | `200 OK` |
-| `POST` | `/api/v1/profiles` | Create an isolated profile (optional `fingerprintOverrides`, `startupUrls`, `bookmarks`) | `CreateProfileRequest` | `201 Created` |
+| `POST` | `/api/v1/profiles` | Create an isolated profile (optional `fingerprintOverrides`, `startupUrls`, `bookmarks`, `extensionPaths`) | `CreateProfileRequest` | `201 Created` |
 | `POST` | `/api/v1/profiles/bulk-proxy` | Atomically reassign proxy binding across multiple profiles (`null` = direct) | `BulkAssignProxyRequest` | `200 OK` |
 | `POST` | `/api/v1/profiles/bulk-group` | Atomically update group assignment across multiple profiles | `BulkAssignGroupRequest` | `200 OK` |
+| `POST` | `/api/v1/profiles/bulk-extensions` | Atomically update isolated unpacked extension directory allowlists across multiple profiles (`null` = clear) | `BulkAssignExtensionsRequest` | `200 OK` |
 | `GET` | `/api/v1/profiles/{id}` | Fetch a single profile and its live running session state | None | `200 OK` |
-| `PUT` | `/api/v1/profiles/{id}` | **Full replacement** of profile fields and optional `fingerprintOverrides`/`startupUrls`/`bookmarks` (omitted fields clear to `null`; optional `expectedUpdatedAt` returns `409 Conflict` on staleness; 75-rule pre-flight validated) | `CreateProfileRequest` | `200 OK` |
+| `PUT` | `/api/v1/profiles/{id}` | **Full replacement** of profile fields and optional `fingerprintOverrides`/`startupUrls`/`bookmarks`/`extensionPaths` (omitted fields clear to `null`; optional `expectedUpdatedAt` returns `409 Conflict` on staleness; 75-rule pre-flight validated) | `CreateProfileRequest` | `200 OK` |
 | `DELETE` | `/api/v1/profiles/{id}` | Delete a stopped profile and its local folder | None | `200 OK` |
 | `POST` | `/api/v1/profiles/{id}/clone` | Clone a profile with a new GUID, re-rolled explicit noise seeds, and copied startup URLs/bookmarks | `CloneProfileRequest` (optional) | `201 Created` |
 | `POST` | `/api/v1/profiles/{id}/launch` | Launch (or reuse) a profile with optional CDP and extra startup URLs | `LaunchProfileRequest` (optional) | `200 OK` |
@@ -379,7 +380,7 @@ isles batch run .\automation\examples\check-fingerprint.mjs `
 | `isles_diagnose` | Inspect kernel, SQLite workspace, and daemon health | None |
 | `isles_list_profiles` | List all profiles with running session & CDP status | None |
 | `isles_create_profile` | Create a new isolated profile | `name*` (string), `groupName` (string), `proxyId` (string GUID), `notes` (string) |
-| `isles_update_profile` | Incrementally update profile metadata, proxy, startup URLs, or fine-grained fingerprint overrides (omitted fields stay unchanged; uses optimistic concurrency) | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null), `notes` (string / null), `startupUrls` (string / string[] / null), `fingerprintOverrides` (object / JSON string / null) |
+| `isles_update_profile` | Incrementally update profile metadata, proxy, startup URLs, isolated extension paths, or fine-grained fingerprint overrides (omitted fields stay unchanged; uses optimistic concurrency) | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null), `notes` (string / null), `startupUrls` (string / string[] / null), `extensionPaths` (string / string[] / null), `fingerprintOverrides` (object / JSON string / null) |
 | `isles_delete_profile` | Delete a stopped profile and clean up local folder | `profile*` (string: GUID / unique prefix / name) |
 | `isles_launch_profile` | Launch a profile with loopback CDP enabled | `profile*` (string), `initialUrl` (string), `cdpPort` (integer, `0` = auto), `headless` (boolean) |
 | `isles_stop_profile` | Gracefully stop a running profile & proxy relay | `profile*` (string) |
@@ -440,9 +441,9 @@ print(client.check_all_proxies(max_concurrency=4))
 </details>
 
 <details open>
-<summary><b>3. Known Prebuilt Chromium 159 Renderer CIG Note</b></summary>
+<summary><b>3. Chromium 159 Renderer CIG &amp; <code>ffmpeg.dll</code> Patch (<code>isles-0024</code>)</b></summary>
 
-Because `windows-x64-oss.gn` / `windows-x64-full.gn` combine `is_component_build = false` with `is_component_ffmpeg = true`, Chromium 159's Windows renderer startup CIG (`PreSpawnChild`) can reject unsigned `ffmpeg.dll` with `0x241` unless a kernel patch adds `AllowExtraDll` for `ffmpeg.dll`. Keeping Chromium's full sandbox intact (never passing `--no-sandbox`), real Chromium 159 end-to-end tests verify sandboxed browser-level CDP discovery, `Browser.close` graceful flush, cross-restart cookie persistence, and `isles run`, while page-level `navigate`/`observe`/`eval`/`screenshot` pipelines are verified offline against a loopback RFC 6455 WebSocket mock CDP server.
+Because `windows-x64-oss.gn` / `windows-x64-full.gn` combine `is_component_build = false` with `is_component_ffmpeg = true`, Chromium 159's Windows renderer startup CIG (`PreSpawnChild`) rejects unsigned `ffmpeg.dll` with `0x241` unless explicitly allowlisted. The repository now ships [isles-0024-allow-component-ffmpeg-cig.patch](../kernel/patches/isles/isles-0024-allow-component-ffmpeg-cig.patch) adding `AllowExtraDll` for `ffmpeg.dll` when present—resolving renderer CIG conflicts without ever passing `--no-sandbox` (rebuild the local kernel with all 57 patches to pick it up). Real Chromium 159 end-to-end tests and the offline RFC 6455 loopback mock CDP server together verify both browser-level and page-level flows.
 </details>
 
 <div align="center">

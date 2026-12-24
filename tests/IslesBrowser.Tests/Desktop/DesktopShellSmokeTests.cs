@@ -589,21 +589,51 @@ public sealed class DesktopShellSmokeTests : IDisposable
 
         foreach (var locale in new[] { AppLocalizer.ZhCnCode, AppLocalizer.EnUsCode })
         {
-            Assert.NotNull(ShellSidebar.Build(locale, NavSection.Profiles, isDark: true, 1, 1, kernel, _ => { }, _ => { }, _ => { }));
+            Assert.NotNull(ShellSidebar.Build(locale, NavSection.Profiles, isDark: true, 1, 1, 2, kernel, _ => { }, _ => { }, _ => { }));
             Assert.NotNull(ShellWindowTitleBar.Build(maximized: false, () => { }, () => { }, () => { }));
             Assert.NotNull(ShellWindowTitleBar.Build(maximized: true, () => { }, () => { }, () => { }));
 
-            // 环境页：空态、已填充运行态（含多选批量操作栏）、按代理主机搜索命中态
-            Assert.NotNull(ProfilesPageView.Build(locale, [], [], new Dictionary<Guid, ProfileSessionInfo>(), launchingSet, new HashSet<Guid>(), CreateProfileDialogView.DirectProxyOptionValue, string.Empty, false, idleSync, false, string.Empty, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
-            Assert.NotNull(ProfilesPageView.Build(locale, [sampleProfile], [sampleProxy], runningMap, launchingSet, selectedSet, CreateProfileDialogView.DirectProxyOptionValue, "GroupA", false, idleSync, true, "198.51.100.10", _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
+            // 环境页：空态、已填充运行态（含多选批量操作栏与分组快捷筛选）、按代理主机搜索命中态
+            Assert.NotNull(ProfilesPageView.Build(locale, [], [], new Dictionary<Guid, ProfileSessionInfo>(), launchingSet, new HashSet<Guid>(), CreateProfileDialogView.DirectProxyOptionValue, string.Empty, false, idleSync, false, string.Empty, ProfileGroupFilter.AllGroupKey, null, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
+            Assert.NotNull(ProfilesPageView.Build(locale, [sampleProfile], [sampleProxy], runningMap, launchingSet, selectedSet, CreateProfileDialogView.DirectProxyOptionValue, "GroupA", false, idleSync, true, "198.51.100.10", "TeamA", null, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, () => { }, () => { }, () => { }, () => { }, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, (_, _) => { }, (_, _) => { }));
 
             // 代理池页：空态、带绑定计数与健康检测填充态、按端口搜索命中态
-            Assert.NotNull(ProxiesPageView.Build(locale, [], new Dictionary<Guid, int>(), checkingProxies, false, string.Empty, _ => { }, () => { }, () => { }, (_, _) => { }, () => { }, () => { }, (_, _, _) => { }));
-            Assert.NotNull(ProxiesPageView.Build(locale, [sampleProxy], boundCounts, checkingProxies, false, "45001", _ => { }, () => { }, () => { }, (_, _) => { }, () => { }, () => { }, (_, _, _) => { }));
+            Assert.NotNull(ProxiesPageView.Build(locale, [], new Dictionary<Guid, int>(), checkingProxies, false, string.Empty, null, _ => { }, () => { }, () => { }, (_, _) => { }, () => { }, () => { }, (_, _, _) => { }));
+            Assert.NotNull(ProxiesPageView.Build(locale, [sampleProxy], boundCounts, checkingProxies, false, "45001", null, _ => { }, () => { }, () => { }, (_, _) => { }, () => { }, () => { }, (_, _, _) => { }));
 
-            // 设置页：未保存/保存中、API 开启/关闭
-            Assert.NotNull(SettingsPageView.Build(locale, "auto", true, kernel, string.Empty, AppSettings.DefaultIpLookupUrl, true, true, "0", "http://127.0.0.1:48000", @"D:\data\automation-api.json", @"D:\data", false, false, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, _ => { }, () => { }));
-            Assert.NotNull(SettingsPageView.Build(locale, locale, false, null, string.Empty, string.Empty, false, false, "0", null, @"D:\data\automation-api.json", @"D:\data", true, true, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, _ => { }, () => { }));
+            // 自动化任务中心页：空态与已填充态
+            Assert.NotNull(AutomationPageView.Build(locale, [sampleProfile], [], [], false, string.Empty, string.Empty, AutomationPageView.NoTargetProfileOptionValue, string.Empty, "60", true, null, false, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, (_, _) => { }, _ => { }, _ => { }));
+            Assert.NotNull(AutomationPageView.Build(
+                locale,
+                [sampleProfile],
+                [new AutomationSchedule(Guid.NewGuid(), "Daily Check", @"D:\scripts\check.mjs", sampleProfile.Id, null, 30, true, true, now, true, null, now, now)],
+                [new AutomationRunRecord("run-1", "single", true, @"D:\scripts\check.mjs", sampleProfile.Id, sampleProfile.Name, "playwright", now, now, 1234, @"D:\data\artifacts\run-1", @"D:\data\artifacts\run-1\receipt.json", ["shot.png"])],
+                true,
+                "Hourly",
+                @"D:\scripts\a.mjs",
+                AutomationPageView.NoTargetProfileOptionValue,
+                "TeamA",
+                "60",
+                true,
+                "Sample error",
+                false,
+                () => { },
+                _ => { },
+                _ => { },
+                _ => { },
+                _ => { },
+                _ => { },
+                _ => { },
+                _ => { },
+                () => { },
+                _ => { },
+                (_, _) => { },
+                _ => { },
+                _ => { }));
+
+            // 设置页：未保存/保存中、API 开启/关闭、托盘开关
+            Assert.NotNull(SettingsPageView.Build(locale, "auto", true, true, kernel, string.Empty, AppSettings.DefaultIpLookupUrl, true, true, "0", "http://127.0.0.1:48000", @"D:\data\automation-api.json", @"D:\data", false, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, _ => { }, () => { }));
+            Assert.NotNull(SettingsPageView.Build(locale, locale, false, false, null, string.Empty, string.Empty, false, false, "0", null, @"D:\data\automation-api.json", @"D:\data", true, true, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, _ => { }, _ => { }, () => { }));
 
             // 全部 8 个弹窗
             Assert.NotNull(CreateProfileDialogView.Build(locale, true, [], [], string.Empty, string.Empty, CreateProfileDialogView.DirectProxyOptionValue, CreateProfileDialogView.NoTemplateOptionValue, string.Empty, null, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, () => { }));

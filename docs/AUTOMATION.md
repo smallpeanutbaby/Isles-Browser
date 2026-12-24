@@ -8,7 +8,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Bind-127.0.0.1%20Loopback-18181B?style=flat-square" alt="Loopback Only" />
-  <img src="https://img.shields.io/badge/HTTP%20API-39%20Endpoints-0F766E?style=flat-square" alt="39 HTTP Endpoints" />
+  <img src="https://img.shields.io/badge/HTTP%20API-40%20Endpoints-0F766E?style=flat-square" alt="40 HTTP Endpoints" />
   <img src="https://img.shields.io/badge/CLI-29%20Commands-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="29 CLI Commands" />
   <img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="20 MCP Tools" />
   <img src="https://img.shields.io/badge/OpenAPI-3.1%20%2B%20TS%2FPy%20SDK-2563EB?style=flat-square" alt="OpenAPI 3.1 + TS/Py SDK" />
@@ -187,7 +187,7 @@ await browser.close();
 
 > [!IMPORTANT]
 > - **监听地址**：严格仅绑定 `127.0.0.1`（`IPAddress.Loopback`）。
-> - **DNS Rebinding 防御**：校验 `Host` 头必须匹配 `127.0.0.1:<port>`、`localhost:<port>` 或 `[::1]:<port>`，否则直接返回 `403 Forbidden`。
+> - **DNS Rebinding 防御**：校验 `Host` 头必须匹配 `127.0.0.1:<port>` 或 `localhost:<port>`，否则直接返回 `403 Forbidden`。
 > - **浏览器跨源拦截**：拒绝**任何**携带 `Origin` 请求头的请求（返回 `403 Forbidden`），防止任意网页脚本调用本机 API。
 > - **强制 Bearer 鉴权**：所有 `/api/v1/*` 端点均须携带 `Authorization: Bearer <token>`（服务端使用恒定时间比对，缺失或错误返回 `401 Unauthorized`）。
 
@@ -196,17 +196,18 @@ await browser.close();
   - 请求头上限 `8 KB`；请求体上限默认 `256 KB`、`/api/v1/proxies/import` 为 `512 KB`、`/api/v1/sessions/{id}/cookies` 为 `4 MB`（超限返回 `413 Content Too Large`）。
   - 最大并发连接 `32`（超出返回 `503`）；单次服务端请求处理超时 `25 秒`（超时返回 `504 Gateway Timeout`）。
 
-### 全部 39 个 HTTP 端点速查表（完整 OpenAPI 3.1 见 [openapi.yaml](openapi.yaml)）
+### 全部 40 个 HTTP 端点速查表（完整 OpenAPI 3.1 见 [openapi.yaml](openapi.yaml)）
 
 | 方法 | 路径 | 用途 | 请求体 | 成功状态码 |
 |---|---|---|---|---|
 | `GET` | `/api/v1/health` | 检查服务、内核与活动会话健康状态 | 无 | `200 OK` |
 | `GET` | `/api/v1/profiles` | 列出全部环境及实时运行/CDP 状态 | 无 | `200 OK` |
-| `POST` | `/api/v1/profiles` | 创建新隔离环境（可选 `fingerprintOverrides`、`startupUrls`、`bookmarks`） | `CreateProfileRequest` | `201 Created` |
+| `POST` | `/api/v1/profiles` | 创建新隔离环境（可选 `fingerprintOverrides`、`startupUrls`、`bookmarks`、`extensionPaths`） | `CreateProfileRequest` | `201 Created` |
 | `POST` | `/api/v1/profiles/bulk-proxy` | 单事务批量换绑多个环境的代理（或 `null` 切回直连） | `BulkAssignProxyRequest` | `200 OK` |
 | `POST` | `/api/v1/profiles/bulk-group` | 单事务批量修改多个环境的分组名 | `BulkAssignGroupRequest` | `200 OK` |
+| `POST` | `/api/v1/profiles/bulk-extensions` | 单事务批量更新多个环境的隔离本地扩展目录白名单（或 `null` 清空） | `BulkAssignExtensionsRequest` | `200 OK` |
 | `GET` | `/api/v1/profiles/{id}` | 读取单个环境详情及其运行会话状态 | 无 | `200 OK` |
-| `PUT` | `/api/v1/profiles/{id}` | **全量替换**指定环境字段与可选 `fingerprintOverrides`/`startupUrls`/`bookmarks`（省略字段将清空为 `null`；支持可选 `expectedUpdatedAt` 乐观并发令牌，不匹配返回 `409`；经 75 规则镜像预检） | `CreateProfileRequest` | `200 OK` |
+| `PUT` | `/api/v1/profiles/{id}` | **全量替换**指定环境字段与可选 `fingerprintOverrides`/`startupUrls`/`bookmarks`/`extensionPaths`（省略字段将清空为 `null`；支持可选 `expectedUpdatedAt` 乐观并发令牌，不匹配返回 `409`；经 75 规则镜像预检） | `CreateProfileRequest` | `200 OK` |
 | `DELETE` | `/api/v1/profiles/{id}` | 删除已停止环境并清理本地资料目录 | 无 | `200 OK` |
 | `POST` | `/api/v1/profiles/{id}/clone` | 克隆指定环境（新 GUID、自动重摇显式微扰种子，保留启动页与书签） | `CloneProfileRequest`（可空） | `201 Created` |
 | `POST` | `/api/v1/profiles/{id}/launch` | 启动（或复用）隔离环境并可选开启 CDP 与额外启动页 | `LaunchProfileRequest`（可空） | `200 OK` |
@@ -519,7 +520,7 @@ isles batch run .\automation\examples\check-fingerprint.mjs `
 | `isles_diagnose` | 检查本地内核、SQLite 工作区与自动化守护进程状态 | 无 |
 | `isles_list_profiles` | 列出全部隔离环境及其运行态与 CDP 端点 | 无 |
 | `isles_create_profile` | 创建新的隔离浏览器环境 | `name*` (string), `groupName` (string), `proxyId` (string GUID), `notes` (string) |
-| `isles_update_profile` | 按字段增量更新既有环境的名称、分组、代理、备注、启动页或细粒度指纹覆写（省略字段保持原值，内置乐观并发守卫） | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null), `notes` (string / null), `startupUrls` (string / string[] / null), `fingerprintOverrides` (object / JSON string / null) |
+| `isles_update_profile` | 按字段增量更新既有环境的名称、分组、代理、备注、启动页、独立扩展目录或细粒度指纹覆写（省略字段保持原值，内置乐观并发守卫） | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null), `notes` (string / null), `startupUrls` (string / string[] / null), `extensionPaths` (string / string[] / null), `fingerprintOverrides` (object / JSON string / null) |
 | `isles_delete_profile` | 删除已停止环境并清理本地隔离资料目录 | `profile*` (string: GUID / 唯一前缀 / 名称) |
 | `isles_launch_profile` | 带本地回环 CDP 启动隔离防检测环境 | `profile*` (string), `initialUrl` (string), `cdpPort` (integer, `0`=自动), `headless` (boolean) |
 | `isles_stop_profile` | 优雅关闭运行中环境并释放代理中继 | `profile*` (string) |
@@ -580,10 +581,10 @@ print(client.check_all_proxies(max_concurrency=4))
 </details>
 
 <details open>
-<summary><b>3. 当前预编 Chromium 159 内核渲染进程已知限制（CIG / <code>ffmpeg.dll</code>）</b></summary>
+<summary><b>3. Chromium 159 内核渲染进程 CIG 与 <code>ffmpeg.dll</code> 补丁说明（<code>isles-0024</code>）</b></summary>
 
-- 当内核采用 `is_component_build = false` + `is_component_ffmpeg = true`（`windows-x64-oss.gn` / `windows-x64-full.gn`）且未在内核 `PreSpawnChild` 为 `ffmpeg.dll` 补加 `AllowExtraDll` 时，Windows 渲染进程 CIG 可能以 `0x241` 拒绝加载未签名 `ffmpeg.dll`。
-- 仓库坚持**不注入 `--no-sandbox`** 以保留 Chromium 完整沙箱安全边界；在此前提下，真实 Chromium 159 端到端测试已验证沙箱浏览器级 CDP 发现、`Browser.close` 刷盘退出、Cookie 跨重启持久化与 `isles run`，页面级 `navigate`/`observe`/`eval`/`screenshot` 链路则通过本地回环 RFC 6455 WebSocket 模拟 CDP 服务端完成离线全链路验证。
+- 当内核采用 `is_component_build = false` + `is_component_ffmpeg = true`（`windows-x64-oss.gn` / `windows-x64-full.gn`）时，Windows 渲染进程 CIG 默认会以 `0x241` 拒绝加载未签名 `ffmpeg.dll`。仓库现已包含 [isles-0024-allow-component-ffmpeg-cig.patch](../kernel/patches/isles/isles-0024-allow-component-ffmpeg-cig.patch)，在 `ChromeContentBrowserClient::PreSpawnChild` 中按存在性为 `ffmpeg.dll` 调用 `AllowExtraDll`，从根源解决渲染器加载冲突而无需禁用沙箱（需使用包含第 57 个补丁重编后的内核）。
+- 仓库坚持**不注入 `--no-sandbox`** 以保留 Chromium 完整沙箱安全边界；真实 Chromium 159 端到端测试与本地回环 RFC 6455 WebSocket 模拟 CDP 测试共同覆盖浏览器级与页面级全链路。
 </details>
 
 <details open>

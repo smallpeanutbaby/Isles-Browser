@@ -30,6 +30,9 @@ namespace IslesBrowser.Core.Transfer;
 /// <param name="Bookmarks">
 /// 可选预置书签列表（兼容旧版未包含该字段的备份归档）。
 /// </param>
+/// <param name="ExtensionPaths">
+/// 可选本地已解压扩展目录列表（兼容旧版未包含该字段的备份归档）。
+/// </param>
 public sealed record ProfileTransferRecord(
     Guid Id,
     string Name,
@@ -38,4 +41,5 @@ public sealed record ProfileTransferRecord(
     string? Notes,
     FingerprintOverrides? FingerprintOverrides = null,
     IReadOnlyList<string>? StartupUrls = null,
-    IReadOnlyList<ProfileBookmark>? Bookmarks = null);
+    IReadOnlyList<ProfileBookmark>? Bookmarks = null,
+    IReadOnlyList<string>? ExtensionPaths = null);

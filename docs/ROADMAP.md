@@ -8,8 +8,8 @@
 
 <p>
   <a href="../README.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.0-16A34A?style=flat-square" alt="Current Release v0.2.0" /></a>
-  <img src="https://img.shields.io/badge/Milestones-Step%201%20~%206%20Done-0F766E?style=flat-square" alt="Steps 1-6 Done" />
-  <img src="https://img.shields.io/badge/Tests-280%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="280 Tests" />
+  <img src="https://img.shields.io/badge/Milestones-Step%201%20~%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
+  <img src="https://img.shields.io/badge/Tests-301%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="301 Tests" />
 </p>
 
 **简体中文** · [English](ROADMAP.en.md) · [← 返回项目主页](../README.md)
@@ -27,7 +27,8 @@ flowchart LR
     S3 --> S4["第 4 步<br/>CDP / API / CLI / MCP"]
     S4 --> S5["第 5 步 (v0.1.0)<br/>细粒度指纹与自动发布"]
     S5 --> S6["第 6 步 (v0.2.0)<br/>效率套件 / SDK / 跨平台"]
-    S6 -.-> S7["后续规划<br/>扩展生态 / 全平台内核"]
+    S6 --> S7["第 7 步<br/>扩展隔离 / 任务中心 / CIG / UX"]
+    S7 -.-> S8["后续规划<br/>全平台内核 / 自托管加密同步"]
 ```
 
 ---
@@ -36,7 +37,7 @@ flowchart LR
 
 ### [x] 第 1 步：工程化骨架、合规红线与双语无边框壳子
 - **工程与合规门禁**：建立 `Core` / `Infrastructure` / `Desktop` / `Cli` / `Tests` 分层架构，启用 `TreatWarningsAsErrors`、`StyleCop.Analyzers`、`AnalysisLevel=latest-recommended`、`packages.lock.json` 锁定与 MIT / `NOTICE` / `THIRD-PARTY-NOTICES.md` / LGPL 动态 `ffmpeg.dll` 自动化合规守护。
-- **56 个 Chromium 159 加固补丁**：集成 41 个上游 BSD-3 基础指纹补丁（零 AGPL）+ 15 个 Isles 独立安全加固与品牌/原创多尺寸图标补丁，永久禁用 `bundle_widevine_cdm`。
+- **首批 56 个 Chromium 159 加固补丁（截至第 1 步，后续于第 7 步扩至 57 个）**：集成 41 个上游 BSD-3 基础指纹补丁（零 AGPL）+ 15 个 Isles 独立安全加固与品牌/原创多尺寸图标补丁，永久禁用 `bundle_widevine_cdm`。
 - **无边框桌面端**：基于 AwAUI + AwA.Arc 打造无边框浅色/深色主题界面，内置 `zh-CN` / `en-US` 实时双语切换与 SQLite + Windows DPAPI 本地存储。
 
 ### [x] 第 2 步：确定性人格引擎、防 DNS 泄露中继与无盘管道启动
@@ -63,9 +64,16 @@ flowchart LR
 - **代理测速与健康徽章**：单条/并发批量测速（自动去重 + 乱序旧时间戳防覆盖）、离线纯 TCP 回退、错误脱敏持久化与 UI 实时延迟/离线徽章。
 - **克隆、模板与多选批量操作**：一键克隆（新 GUID + 重摇显式微扰种子）、可复用环境模板 CRUD（`ProfileTemplate`）以及多选批量错峰启动、停止、原子换绑代理/改分组与安全删除（接入引用计数自动回收的 `ProfileOperationGate`）。
 - **一键窗口平铺与受控 CDP 多窗口同步**：4 种精确比例无越界排布模式（`Grid`/`Horizontal`/`Vertical`/`Cascade`，NativeAOT Win32 实现）与零全局 Win32 钩子的受控 CDP 主从同步器（CSPRNG 随机抖动 + 串行生命周期管理）。
-- **持久化启动页与非破坏性预置书签**：SQLite `user_version = 3` 存储 `startup_urls` 与 `bookmarks`，启动时非破坏性同步 `Default/Bookmarks` 中受管 `Isles Presets` 文件夹，对损坏既有书签文件 Fail-Closed 保留原字节。
-- **自动化与 SDK 生态完善**：新增 CDP `click`/`type`/`wait`/`scroll` 原语、扩展至 **39 个 HTTP API 端点**（[docs/openapi.yaml](openapi.yaml) OpenAPI 3.1.0）与 **20 项 MCP 工具**（含 `oneOf` 联合 Schema 契约）、`isles batch run` 并发批量执行与 JSON/Markdown 汇总报告（取消时强杀运行器子进程树），并发布零依赖 [TypeScript SDK](../sdk/typescript/isles-client.mjs) 与 [Python SDK](../sdk/python/isles_browser/client.py)。
-- **真实硬件语料库与跨平台底座**：内置 18 款通过 `isles-0017` 校验的桌面 GPU 预设 + 14 套市场权重硬件档案；`Core` / `Infrastructure` / `Cli` 完整支持 Windows / macOS / Linux（POSIX `--fury-fp-fd` 匿名管道、POSIX AES-256-GCM `0600` 密钥 / `ISLES_MASTER_PASSPHRASE`、Linux `/proc` + macOS `ps -ww` 跨进程租约恢复与 Ubuntu/macOS CI 矩阵，全量 **280 项自动化测试**）。
+- **持久化启动页与非破坏性预置书签（截至第 6 步）**：SQLite `user_version = 3`（后于第 7 步演进至 `v4`）存储 `startup_urls` 与 `bookmarks`，启动时非破坏性同步 `Default/Bookmarks` 中受管 `Isles Presets` 文件夹，对损坏既有书签文件 Fail-Closed 保留原字节。
+- **自动化与 SDK 生态完善（截至第 6 步）**：新增 CDP `click`/`type`/`wait`/`scroll` 原语、扩展至 **39 个 HTTP API 端点**（后于第 7 步增至 40 个，见 [docs/openapi.yaml](openapi.yaml) OpenAPI 3.1.0）与 **20 项 MCP 工具**（含 `oneOf` 联合 Schema 契约）、`isles batch run` 并发批量执行与 JSON/Markdown 汇总报告（取消时强杀运行器子进程树），并发布零依赖 [TypeScript SDK](../sdk/typescript/isles-client.mjs) 与 [Python SDK](../sdk/python/isles_browser/client.py)。
+- **真实硬件语料库与跨平台底座（截至第 6 步）**：内置 18 款通过 `isles-0017` 校验的桌面 GPU 预设 + 14 套市场权重硬件档案；`Core` / `Infrastructure` / `Cli` 完整支持 Windows / macOS / Linux（POSIX `--fury-fp-fd` 匿名管道、POSIX AES-256-GCM `0600` 密钥 / `ISLES_MASTER_PASSPHRASE`、Linux `/proc` + macOS `ps -ww` 跨进程租约恢复与 Ubuntu/macOS CI 矩阵，该阶段交付 **280 项自动化测试**）。
+
+### [x] 第 7 步：隔离扩展管理、桌面自动化任务中心、CIG 加固与高频桌面 UX
+- **Chromium 159 组件化 `ffmpeg.dll` 渲染器 CIG 补丁（第 57 个补丁）**：新增 `isles-0024-allow-component-ffmpeg-cig.patch`，在 Windows 渲染进程 `PreSpawnChild` 中按存在性为独立 `ffmpeg.dll` 放行 `AllowExtraDll`，无需禁用沙箱即可消除 `0x241` 冲突。
+- **纵深安全硬化闭环**：`CdpWindowSynchronizer` 强制执行单字段长度上限与单轮 64 KB UTF-8 载荷预算（超限丢弃并记录脱敏告警）；`PosixSecretProtector` 启动加载已有 `.isles-master.key`/`.salt` 时复检并强制收紧至严格 `0600` 权限（无法验证时 Fail-Closed）。
+- **按环境/模板隔离的本地未打包扩展管理**：新增 `ProfileExtensionValidator`（路径防注入与启动前 Fail-Closed `manifest.json` 校验）、Windows/POSIX `--disable-extensions-except` + `--load-extension` 隔离注入、SQLite `user_version = 4` 迁移、`.islesbackup` 加密备份往返、第 40 个 HTTP API 端点 `POST /api/v1/profiles/bulk-extensions`、TS/Python SDK、CLI `--extension` 与 MCP `isles_update_profile` `extensionPaths` `oneOf` 契约。
+- **桌面自动化任务中心与本机轻量定时调度**：新增「自动化」一级页面（`AutomationPageView`），自动扫描 `<dataDir>/artifacts/` 展示单任务 `receipt.json` 与批量 `batch-report.json` 历史回执及一键重跑，并支持 SQLite `automation_schedules` CRUD 与防并发重叠后台调度（`AutomationScheduleBackgroundRunner`）。
+- **高频桌面 UX、壳层重构与 Node 24 / Coverlet CI**：将 `MainShellView` 按职责拆分为多份分部文件并抽离纯逻辑服务（`ProfileGroupFilter` / `ShellShortcutDispatcher` / `DesktopTrayManager`）；新增环境分组快捷筛选胶囊、五组全局快捷键（`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`）与可选「关闭时最小化至系统托盘」；全工作流升级为 Node 24 原生 40 位 SHA、macOS 矩阵切至 `macos-15-intel`、接入 `coverlet.collector` `XPlat Code Coverage`，全量 **301 项自动化测试**。
 
 ---
 
@@ -74,10 +82,9 @@ flowchart LR
 > [!NOTE]
 > 以下为社区可共建与后续版本探索方向，具体优先级视实际使用反馈与维护节奏而定，欢迎通过 GitHub Issues 或 Pull Request 参与讨论（参见 [CONTRIBUTING.md](../CONTRIBUTING.md)）。
 
-- [ ] **扩展程序管理与安全分发**：支持按环境隔离挂载本地已解压扩展（`.crx` / unpacked extension）、模板级预装扩展列表及启动前白名单校验。
 - [ ] **全平台预编内核与桌面端适配**：补齐 Linux / macOS Chromium 159 GN 配置、补丁编译脚本与跨平台桌面 UI 打包。
-- [ ] **定时任务与可观测性增强**：内置任务编排与历史运行回执面板、本地诊断指标导出，以及针对 `CdpWindowSynchronizer` 页面事件队列上限与 POSIX 主密钥文件权限复检的持续安全硬化。
 - [ ] **团队协作（可选零信任同步）**：在严格保持“本地优先、默认零外联”的前提下，探索用户自托管（S3 / WebDAV / Git）端到端加密配置同步方案。
+- [ ] **扩展 `.crx` 自动解包与市场清单**：在已有本地未打包扩展隔离机制之上，支持离线 `.crx` 签名验真解包与扩展版本快照管理。
 
 <div align="center">
 

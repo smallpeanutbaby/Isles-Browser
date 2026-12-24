@@ -908,5 +908,92 @@ internal static class ShellStyles
             border-color: var(--arc-primary, #18181b);
             background-color: var(--arc-surface-muted, #f4f4f5);
         }
+        .isles-group-chips {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .isles-group-chip {
+            display: inline-flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            border: 1px solid var(--arc-border-subtle, #e4e4e7);
+            background-color: var(--arc-surface-raised, #ffffff);
+            color: var(--arc-text-secondary, #52525b);
+            font-size: 12px;
+            cursor: pointer;
+        }
+        .isles-group-chip:hover {
+            border-color: var(--arc-border, #d4d4d8);
+            color: var(--arc-foreground, #111113);
+        }
+        .isles-group-chip-active {
+            border-color: var(--arc-primary, #18181b);
+            background-color: var(--arc-primary, #18181b);
+            color: #ffffff;
+        }
+        .isles-group-chip-count {
+            font-size: 11px;
+            opacity: 0.78;
+        }
+        .isles-metrics-row {
+            display: flex;
+            flex-direction: row;
+            gap: 12px;
+            width: 100%;
+        }
+        .isles-metric-card {
+            flex: 1 1 0;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            border: 1px solid var(--arc-border-subtle, #e4e4e7);
+            background-color: var(--arc-surface-raised, #ffffff);
+        }
+        .isles-metric-label {
+            font-size: 11px;
+            color: var(--arc-text-muted, #71717a);
+        }
+        .isles-metric-value {
+            font-size: 20px;
+            font-weight: 600;
+            color: var(--arc-foreground, #111113);
+        }
+        .isles-auto-row {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 10px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--arc-border-subtle, #e4e4e7);
+            background-color: var(--arc-surface-muted, #fafafa);
+        }
+        .isles-auto-meta {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            min-width: 0;
+            flex: 1 1 auto;
+        }
+        .isles-auto-error {
+            font-size: 11px;
+            color: var(--arc-danger, #dc2626);
+        }
+        .isles-auto-actions {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 6px;
+            flex-shrink: 0;
+        }
         """;
 }

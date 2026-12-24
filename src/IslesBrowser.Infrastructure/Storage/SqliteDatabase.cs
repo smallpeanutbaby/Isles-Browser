@@ -10,9 +10,10 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
 {
     /// <summary>
     /// 当前支持的最新本地数据库结构版本号（v2 新增 <c>profiles.fingerprint_overrides</c>，
-    /// v3 新增启动页与书签列、代理健康快照列及 <c>profile_templates</c> 预设模板表）。
+    /// v3 新增启动页/书签、代理健康快照与 <c>profile_templates</c>，
+    /// v4 新增环境/模板隔离扩展列 <c>extension_paths_json</c> 及 <c>automation_schedules</c> 本地定时任务表）。
     /// </summary>
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     private const int BusyTimeoutMilliseconds = 5000;
 
@@ -97,6 +98,11 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
         if (version < 3)
         {
             await ApplyMigrationV3Async(conn, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (version < 4)
+        {
+            await ApplyMigrationV4Async(conn, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -276,6 +282,63 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
                 );
                 CREATE INDEX IF NOT EXISTS idx_profile_templates_created_at ON profile_templates(created_at DESC);
                 PRAGMA user_version = 3;
+                """,
+                cancellationToken).ConfigureAwait(false);
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 在单个事务中执行 v4 结构迁移：为 <c>profiles</c> 与 <c>profile_templates</c> 幂等添加
+    /// <c>extension_paths_json</c> 列，创建 <c>automation_schedules</c> 本地定时自动化任务表并写入 <c>user_version = 4</c>。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>迁移完成后的异步任务。</returns>
+    private static async Task ApplyMigrationV4Async(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            var profileCols = await ReadColumnNamesAsync(conn, tx, "profiles", cancellationToken).ConfigureAwait(false);
+            if (!profileCols.Contains("extension_paths_json"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE profiles ADD COLUMN extension_paths_json TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            var templateCols = await ReadColumnNamesAsync(conn, tx, "profile_templates", cancellationToken).ConfigureAwait(false);
+            if (!templateCols.Contains("extension_paths_json"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE profile_templates ADD COLUMN extension_paths_json TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            await ExecuteNonQueryAsync(
+                conn,
+                tx,
+                """
+                CREATE TABLE IF NOT EXISTS automation_schedules (
+                    id                 TEXT PRIMARY KEY,
+                    name               TEXT NOT NULL,
+                    script_path        TEXT NOT NULL,
+                    target_profile_id  TEXT NULL REFERENCES profiles(id) ON DELETE SET NULL,
+                    target_group_name  TEXT NULL,
+                    interval_minutes   INTEGER NOT NULL,
+                    headless           INTEGER NOT NULL DEFAULT 1,
+                    enabled            INTEGER NOT NULL DEFAULT 1,
+                    last_run_at        TEXT NULL,
+                    last_run_succeeded INTEGER NULL,
+                    last_error         TEXT NULL,
+                    created_at         TEXT NOT NULL,
+                    updated_at         TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_automation_schedules_created_at ON automation_schedules(created_at DESC);
+                PRAGMA user_version = 4;
                 """,
                 cancellationToken).ConfigureAwait(false);
 

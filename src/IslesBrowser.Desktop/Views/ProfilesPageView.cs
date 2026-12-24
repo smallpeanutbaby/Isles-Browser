@@ -5,6 +5,7 @@ using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
+using IslesBrowser.Desktop.Services;
 using ArcButton = AwA.Arc.Button;
 using ArcInput = AwA.Arc.Input;
 using ArcSelect = AwA.Arc.Select;
@@ -58,8 +59,17 @@ internal static class ProfilesPageView
     /// <param name="searchQuery">
     /// 当前搜索框文本。
     /// </param>
+    /// <param name="selectedGroupKey">
+    /// 当前选中的快捷分组筛选键值。
+    /// </param>
+    /// <param name="searchInputRef">
+    /// 可选搜索输入框元素引用（供全局快捷键 <c>Ctrl+K</c> 快速聚焦）。
+    /// </param>
     /// <param name="onSearchChanged">
     /// 搜索框文本变更回调。
+    /// </param>
+    /// <param name="onGroupSelected">
+    /// 快捷分组筛选胶囊点击回调。
     /// </param>
     /// <param name="onRefresh">
     /// 刷新按钮回调。
@@ -140,7 +150,10 @@ internal static class ProfilesPageView
         WindowSyncStatus syncStatus,
         bool hasKernel,
         string searchQuery,
+        string selectedGroupKey,
+        Ref<Element>? searchInputRef,
         Action<string> onSearchChanged,
+        Action<string> onGroupSelected,
         Action onRefresh,
         Action onTileWindows,
         Action onOpenSync,
@@ -164,16 +177,12 @@ internal static class ProfilesPageView
         Action<Guid, string> onDelete)
     {
         var proxyLookup = proxies.ToDictionary(p => p.Id);
-        var query = searchQuery.Trim();
-        var filtered = string.IsNullOrEmpty(query)
-            ? profiles
-            : profiles.Where(p =>
-                p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (p.GroupName?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (p.Notes?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                (p.ProxyId is Guid pid && proxyLookup.TryGetValue(pid, out var bound) &&
-                    (bound.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                     bound.EndpointDisplay.Contains(query, StringComparison.OrdinalIgnoreCase)))).ToList();
+        var effectiveGroupKey = ProfileGroupFilter.CoerceSelection(selectedGroupKey, profiles);
+        var groupChips = ProfileGroupFilter.BuildChips(
+            profiles,
+            ShellLocalization.T(locale, "profiles.groupFilter.all"),
+            ShellLocalization.T(locale, "profiles.groupFilter.ungrouped"));
+        var filtered = ProfileGroupFilter.Apply(profiles, proxyLookup, effectiveGroupKey, searchQuery);
 
         Node contentNode = filtered.Count == 0
             ? BuildEmptyState(locale, profiles.Count == 0, onOpenCreate)
@@ -306,6 +315,7 @@ internal static class ProfilesPageView
                         [
                             new ArcInput
                             {
+                                Ref = searchInputRef,
                                 Size = ControlSize.Small,
                                 Leading = new Icon(ArcIcons.Search) { Size = "14px" },
                                 Placeholder = ShellLocalization.T(locale, "profiles.searchPlaceholder"),
@@ -335,6 +345,32 @@ internal static class ProfilesPageView
                 ],
             },
         };
+
+        if (groupChips.Count > 1)
+        {
+            var chipNodes = new List<Node>(groupChips.Count);
+            foreach (var chip in groupChips)
+            {
+                var chipKey = chip.Key;
+                var isActive = string.Equals(effectiveGroupKey, chipKey, StringComparison.OrdinalIgnoreCase);
+                chipNodes.Add(new Div
+                {
+                    Class = isActive ? "isles-group-chip isles-group-chip-active" : "isles-group-chip",
+                    OnClick = _ => onGroupSelected(chipKey),
+                    Children =
+                    [
+                        new Text(chip.Label),
+                        new Text(chip.Count.ToString(CultureInfo.InvariantCulture)) { Class = "isles-group-chip-count" },
+                    ],
+                });
+            }
+
+            pageChildren.Add(new Div
+            {
+                Class = "isles-group-chips",
+                Children = [.. chipNodes],
+            });
+        }
 
         if (selectedIds.Count > 0)
         {
@@ -587,6 +623,11 @@ internal static class ProfilesPageView
             if (p.StartupUrls is { Count: > 0 })
             {
                 titleChildren.Add(new Text(ShellLocalization.Tf(locale, "profiles.startupCount", p.StartupUrls.Count)) { Class = "isles-inline-tag" });
+            }
+
+            if (p.ExtensionPaths is { Count: > 0 })
+            {
+                titleChildren.Add(new Text(ShellLocalization.Tf(locale, "profiles.extensionCount", p.ExtensionPaths.Count)) { Class = "isles-inline-tag" });
             }
 
             if (isRunning && activeSession is not null)

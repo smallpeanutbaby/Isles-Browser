@@ -35,6 +35,9 @@ namespace IslesBrowser.Core.Environments;
 /// <param name="Bookmarks">
 /// 可选预置书签列表（启动前非破坏性同步至该环境隔离目录的 Chromium <c>Default/Bookmarks</c>）。
 /// </param>
+/// <param name="ExtensionPaths">
+/// 可选该环境专属的本地已解压浏览器扩展目录列表（启动时通过 <c>--disable-extensions-except</c> 与 <c>--load-extension</c> 隔离挂载）。
+/// </param>
 public sealed record BrowserProfile(
     Guid Id,
     string Name,
@@ -45,4 +48,5 @@ public sealed record BrowserProfile(
     DateTimeOffset UpdatedAt,
     FingerprintOverrides? FingerprintOverrides = null,
     IReadOnlyList<string>? StartupUrls = null,
-    IReadOnlyList<ProfileBookmark>? Bookmarks = null);
+    IReadOnlyList<ProfileBookmark>? Bookmarks = null,
+    IReadOnlyList<string>? ExtensionPaths = null);

@@ -8,8 +8,8 @@
 
 <p>
   <a href="../README.en.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.0-16A34A?style=flat-square" alt="Current Release v0.2.0" /></a>
-  <img src="https://img.shields.io/badge/Milestones-Steps%201%20--%206%20Done-0F766E?style=flat-square" alt="Steps 1-6 Done" />
-  <img src="https://img.shields.io/badge/Tests-280%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="280 Tests" />
+  <img src="https://img.shields.io/badge/Milestones-Steps%201%20--%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
+  <img src="https://img.shields.io/badge/Tests-301%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="301 Tests" />
 </p>
 
 [简体中文](ROADMAP.md) · **English** · [← Back to README](../README.en.md)
@@ -27,7 +27,8 @@ flowchart LR
     S3 --> S4["Step 4<br/>CDP / API / CLI / MCP"]
     S4 --> S5["Step 5 (v0.1.0)<br/>Fine-Grained Editor &amp; Release"]
     S5 --> S6["Step 6 (v0.2.0)<br/>Productivity, SDKs &amp; Cross-OS"]
-    S6 -.-> S7["Next<br/>Extensions &amp; Full Cross-OS Kernel"]
+    S6 --> S7["Step 7<br/>Extensions, Task Center, CIG &amp; UX"]
+    S7 -.-> S8["Next<br/>Cross-OS Kernel &amp; Self-Hosted Sync"]
 ```
 
 ---
@@ -36,7 +37,7 @@ flowchart LR
 
 ### [x] Step 1: Engineering Scaffold, Compliance Gates & Frameless Bilingual Shell
 - **Build & Compliance Gates**: Layered `Core` / `Infrastructure` / `Desktop` / `Cli` / `Tests` architecture with `TreatWarningsAsErrors`, `StyleCop.Analyzers`, `AnalysisLevel=latest-recommended`, locked `packages.lock.json`, and automated MIT / `NOTICE` / `THIRD-PARTY-NOTICES.md` / dynamic LGPL `ffmpeg.dll` compliance tests.
-- **56 Hardened Chromium 159 Patches**: 41 verbatim upstream BSD-3 fingerprint patches (zero AGPL) + 15 independent Isles branding, icon, and fail-closed security patches (`bundle_widevine_cdm = false`).
+- **Initial 56 Hardened Chromium 159 Patches (as of Step 1; expanded to 57 in Step 7)**: 41 verbatim upstream BSD-3 fingerprint patches (zero AGPL) + 15 independent Isles branding, icon, and fail-closed security patches (`bundle_widevine_cdm = false`).
 - **Modern Frameless Desktop Shell**: AwAUI + AwA.Arc custom chrome with Light/Dark themes, live `zh-CN` / `en-US` localization, and SQLite + Windows DPAPI local persistence.
 
 ### [x] Step 2: Deterministic Persona Engine, Anti-DNS-Leak Relay & Zero-Disk Pipe Launch
@@ -62,9 +63,16 @@ flowchart LR
 - **Proxy Health & Latency Checker**: Single and deduplicated concurrent checks with stale-timestamp guards, offline TCP fallback, redacted error persistence, and live UI badges.
 - **Cloning, Templates & Bulk Ops**: One-click cloning (fresh GUID + re-rolled explicit noise seeds), reusable `ProfileTemplate` CRUD, and multi-select bulk staggered launch/stop/proxy/group/delete guarded by ref-counted `ProfileOperationGate`.
 - **Window Tiling & Controlled-CDP Window Sync**: Exact proportional non-overlapping `Grid` / `Horizontal` / `Vertical` / `Cascade` layouts (NativeAOT Win32) and zero-global-hook controlled-CDP master→follower synchronization with CSPRNG jitter and serialized lifecycle control.
-- **Persistent Startup URLs & Non-Destructive Bookmarks**: SQLite `user_version = 3` storage with fail-closed `Default/Bookmarks` seeding (`Isles Presets` folder only; corrupted existing files preserved untouched).
-- **Automation & SDK Ecosystem**: CDP `click`/`type`/`wait`/`scroll` primitives, **39 HTTP API endpoints** ([docs/openapi.yaml](openapi.yaml) OpenAPI 3.1.0), **20 MCP tools** (including JSON Schema `oneOf` union contracts), concurrent `isles batch run` JSON/Markdown reports (with cancellation process-tree cleanup), and zero-dependency [TypeScript](../sdk/typescript/isles-client.mjs) & [Python](../sdk/python/isles_browser/client.py) SDKs.
-- **Real-World Hardware Corpus & Cross-Platform Foundation**: 18 `isles-0017`-safe desktop GPU presets + 14 market-weighted hardware archetypes; Linux/macOS `Core` / `Infrastructure` / `Cli` support (POSIX `--fury-fp-fd` pipes, POSIX AES-256-GCM `0600` key / `ISLES_MASTER_PASSPHRASE`, Linux `/proc` + macOS `ps -ww` cross-process lease recovery, cross-platform CI matrix, and **280 automated tests**).
+- **Persistent Startup URLs & Non-Destructive Bookmarks (as of Step 6)**: SQLite `user_version = 3` (subsequently migrated to `v4` in Step 7) storage with fail-closed `Default/Bookmarks` seeding (`Isles Presets` folder only; corrupted existing files preserved untouched).
+- **Automation & SDK Ecosystem (as of Step 6)**: CDP `click`/`type`/`wait`/`scroll` primitives, **39 HTTP API endpoints** (expanded to 40 in Step 7; see [docs/openapi.yaml](openapi.yaml) OpenAPI 3.1.0), **20 MCP tools** (including JSON Schema `oneOf` union contracts), concurrent `isles batch run` JSON/Markdown reports (with cancellation process-tree cleanup), and zero-dependency [TypeScript](../sdk/typescript/isles-client.mjs) & [Python](../sdk/python/isles_browser/client.py) SDKs.
+- **Real-World Hardware Corpus & Cross-Platform Foundation (as of Step 6)**: 18 `isles-0017`-safe desktop GPU presets + 14 market-weighted hardware archetypes; Linux/macOS `Core` / `Infrastructure` / `Cli` support (POSIX `--fury-fp-fd` pipes, POSIX AES-256-GCM `0600` key / `ISLES_MASTER_PASSPHRASE`, Linux `/proc` + macOS `ps -ww` cross-process lease recovery, cross-platform CI matrix, and **280 automated tests** at that milestone).
+
+### [x] Step 7: Isolated Extensions, Automation Task Center, CIG Hardening & Desktop UX
+- **Chromium 159 Component `ffmpeg.dll` CIG Patch (Patch #57)**: Added `isles-0024-allow-component-ffmpeg-cig.patch` calling `AllowExtraDll` for `ffmpeg.dll` in Windows renderer `PreSpawnChild`, preventing `0x241` CIG conflicts without disabling the sandbox.
+- **Security Hardening Closure**: Bounded `CdpWindowSynchronizer` per-field lengths and 64 KB per-poll UTF-8 budgets with redacted drop logging; hardened `PosixSecretProtector` to verify and tighten existing `.isles-master.key`/`.salt` permissions to strict `0600` (fail-closed if unable to verify).
+- **Per-Profile & Template Isolated Unpacked Extensions**: Added `ProfileExtensionValidator` (anti-injection & fail-closed pre-launch `manifest.json` checks), Windows/POSIX `--disable-extensions-except` + `--load-extension` isolation, SQLite `user_version = 4` migration, `.islesbackup` round-trip, 40th HTTP API endpoint (`POST /api/v1/profiles/bulk-extensions`), TS/Python SDK helpers, CLI `--extension`, and MCP `isles_update_profile` `extensionPaths` `oneOf` schema.
+- **Desktop Automation Task Center & Local Scheduler**: Added `AutomationPageView` scanning `<dataDir>/artifacts/` for `receipt.json` & `batch-report.json` with one-click re-run, plus SQLite `automation_schedules` CRUD and overlap-guarded background polling (`AutomationScheduleBackgroundRunner`).
+- **Desktop UX, Shell Refactor & Node 24 / Coverlet CI**: Split `MainShellView` into cohesive partials with extracted pure services (`ProfileGroupFilter`, `ShellShortcutDispatcher`, `DesktopTrayManager`), added group quick-filter chips, global shortcuts (`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`), opt-in minimize-to-tray, Node 24 native 40-char Action SHAs across all workflows, `macos-15-intel` CI leg, and Coverlet `XPlat Code Coverage` (**301 automated tests**).
 
 ---
 
@@ -73,10 +81,9 @@ flowchart LR
 > [!NOTE]
 > The items below represent candidate directions for future releases and community contributions. See [CONTRIBUTING.md](../CONTRIBUTING.md) if you would like to propose or help build any of them.
 
-- [ ] **Per-Profile Extension Management**: Isolated unpacked/`.crx` extension attachment, template-level extension presets, and pre-launch allowlist validation.
 - [ ] **Linux & macOS Prebuilt Kernels & Desktop Packaging**: Cross-platform Chromium 159 GN profiles, build scripts, and native desktop packages.
-- [ ] **Scheduled Automation & Hardening**: Built-in run history dashboard, optional bounded payload caps for CDP mirror queues, and strict existing-key POSIX `0600` permission verification.
 - [ ] **Optional Zero-Trust Self-Hosted Sync**: End-to-end encrypted workspace sync over user-controlled storage (S3 / WebDAV / Git) while keeping zero-telemetry local-first defaults intact.
+- [ ] **Verified Offline `.crx` Unpacking**: Extend the isolated unpacked extension pipeline with offline `.crx` signature verification and versioned extension bundles.
 
 <div align="center">
 

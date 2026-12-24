@@ -57,6 +57,10 @@ public static class AppServices
         services.AddSingleton<IProfileRepository, SqliteProfileRepository>();
         services.AddSingleton<IProfileTemplateRepository, SqliteProfileTemplateRepository>();
         services.AddSingleton<IProxyRepository, SqliteProxyRepository>();
+        services.AddSingleton<IAutomationScheduleRepository, SqliteAutomationScheduleRepository>();
+        services.AddSingleton<IAutomationReceiptStore, FileAutomationReceiptStore>();
+        services.AddSingleton<IAutomationTaskRunner, LocalAutomationTaskRunner>();
+        services.AddSingleton<IAutomationScheduleBackgroundRunner, AutomationScheduleBackgroundRunner>();
         services.AddSingleton<IKernelLocator>(_ => new LocalKernelLocator());
         services.AddSingleton<ICdpEndpointResolver>(_ => new CdpEndpointResolver());
         services.AddSingleton<IKernelProcessLauncher, PlatformKernelProcessLauncher>();

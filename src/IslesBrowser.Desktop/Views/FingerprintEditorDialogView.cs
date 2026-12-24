@@ -688,6 +688,22 @@ internal static class FingerprintEditorDialogView
                 new Text(ShellLocalization.T(locale, "dialog.fp.bookmarksHint")) { Class = "isles-field-hint" },
             ],
         });
+        bodyChildren.Add(new Div
+        {
+            Class = "isles-field",
+            Children =
+            [
+                new Text(ShellLocalization.T(locale, "dialog.fp.extensionsLabel")) { Class = "isles-field-label" },
+                new ArcTextarea
+                {
+                    Rows = 3,
+                    Placeholder = ShellLocalization.T(locale, "dialog.fp.extensionsPlaceholder"),
+                    Value = form.ExtensionPathsText,
+                    ValueChanged = v => onFormChanged(form with { ExtensionPathsText = v }),
+                },
+                new Text(ShellLocalization.T(locale, "dialog.fp.extensionsHint")) { Class = "isles-field-hint" },
+            ],
+        });
 
         return new ArcDialog
         {

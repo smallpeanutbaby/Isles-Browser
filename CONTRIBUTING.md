@@ -92,7 +92,7 @@ Isles Browser enforces strict engineering checks at build time ([Directory.Build
 
 ## Pre-PR Verification
 
-Run the following core verification subset locally before opening a pull request (CI in [.github/workflows/ci.yml](.github/workflows/ci.yml) additionally runs Desktop + CLI standard and `win-x64` NativeAOT publishes, PowerShell script AST syntax, `node --check` on `automation/` & `sdk/typescript/isles-client.mjs`, `python -m py_compile` on `sdk/python/`, and cross-platform `ubuntu-latest` / `macos-latest` builds & tests):
+Run the following core verification subset locally before opening a pull request (CI in [.github/workflows/ci.yml](.github/workflows/ci.yml) additionally runs Desktop + CLI standard and `win-x64` NativeAOT publishes, PowerShell script AST syntax, `node --check` on `automation/` & `sdk/typescript/isles-client.mjs`, `python -m py_compile` on `sdk/python/`, and cross-platform `ubuntu-latest` / `macos-15-intel` builds & tests):
 
 ```powershell
 dotnet restore IslesBrowser.sln --locked-mode

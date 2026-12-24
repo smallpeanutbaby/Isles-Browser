@@ -422,6 +422,7 @@ public static class CliApplication
             var group = ParseOptionalStringFlag(subArgs, "--group");
             var notes = ParseOptionalStringFlag(subArgs, "--notes");
             var proxyText = ParseOptionalStringFlag(subArgs, "--proxy");
+            var extensions = ParseMultiStringFlag(subArgs, "--extension");
             Guid? proxyId = null;
             if (proxyText is not null)
             {
@@ -443,13 +444,14 @@ public static class CliApplication
                         GroupName = group,
                         ProxyId = proxyId,
                         Notes = notes,
+                        ExtensionPaths = extensions,
                     },
                     ct).ConfigureAwait(false);
             }
             else
             {
                 created = await services.GetRequiredService<IProfileRepository>()
-                    .CreateAsync(new ProfileDraft(name, group, proxyId, notes), ct)
+                    .CreateAsync(new ProfileDraft(name, group, proxyId, notes, ExtensionPaths: extensions), ct)
                     .ConfigureAwait(false);
             }
 
@@ -563,7 +565,8 @@ public static class CliApplication
                     source.Notes,
                     cloneOverrides,
                     source.StartupUrls,
-                    source.Bookmarks);
+                    source.Bookmarks,
+                    source.ExtensionPaths);
                 cloned = await services.GetRequiredService<IProfileRepository>().CreateAsync(draft, ct).ConfigureAwait(false);
             }
 
@@ -821,6 +824,7 @@ public static class CliApplication
             Core.Fingerprints.FingerprintOverrides? fp = null;
             IReadOnlyList<string>? startupUrls = null;
             IReadOnlyList<ProfileBookmark>? bookmarks = null;
+            IReadOnlyList<string>? extensionPaths = ParseMultiStringFlag(subArgs, "--extension");
 
             if (!string.IsNullOrWhiteSpace(fromProfileArg))
             {
@@ -829,6 +833,7 @@ public static class CliApplication
                 fp = source.FingerprintOverrides;
                 startupUrls = source.StartupUrls;
                 bookmarks = source.Bookmarks;
+                extensionPaths ??= source.ExtensionPaths;
             }
 
             ProfileTemplate created;
@@ -843,13 +848,14 @@ public static class CliApplication
                         FingerprintOverrides = fp,
                         StartupUrls = startupUrls,
                         Bookmarks = bookmarks,
+                        ExtensionPaths = extensionPaths,
                     },
                     ct).ConfigureAwait(false);
             }
             else
             {
                 created = await services.GetRequiredService<IProfileTemplateRepository>()
-                    .CreateAsync(new ProfileTemplateDraft(name, desc, group, fp, startupUrls, bookmarks), ct)
+                    .CreateAsync(new ProfileTemplateDraft(name, desc, group, fp, startupUrls, bookmarks, extensionPaths), ct)
                     .ConfigureAwait(false);
             }
 
@@ -954,6 +960,7 @@ public static class CliApplication
         var enableCdp = !noCdp;
         var headless = HasFlag(args, "--headless");
         var wait = HasFlag(args, "--wait");
+        var launchExtensions = ParseMultiStringFlag(args, "--extension");
 
         using var api = TryCreateDaemonClient(services);
         var profile = await ResolveProfileAsync(services, api, target, ct).ConfigureAwait(false);
@@ -968,6 +975,7 @@ public static class CliApplication
                     EnableCdp = enableCdp,
                     CdpPort = cdpPort,
                     Headless = headless,
+                    ExtensionPaths = launchExtensions,
                 },
                 ct).ConfigureAwait(false);
 
@@ -994,7 +1002,7 @@ public static class CliApplication
             profile,
             kernel,
             settings,
-            new ProfileLaunchOptions(url, enableCdp, cdpPort, headless),
+            new ProfileLaunchOptions(url, enableCdp, cdpPort, headless, AdditionalExtensionPaths: launchExtensions),
             ct).ConfigureAwait(false);
 
         if (!launchRes.Succeeded || launchRes.Session is null)
@@ -2521,7 +2529,30 @@ public static class CliApplication
         flag.Equals("--screenshot", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--profile", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--artifacts", StringComparison.OrdinalIgnoreCase) ||
+        flag.Equals("--extension", StringComparison.OrdinalIgnoreCase) ||
         flag.Equals("--node", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 读取可重复出现的字符串选项值列表（如多次 <c>--extension &lt;dir&gt;</c>）。
+    /// </summary>
+    /// <param name="args">参数列表。</param>
+    /// <param name="flagName">选项名。</param>
+    /// <returns>非空值列表；未提供时返回 <see langword="null"/>。</returns>
+    private static List<string>? ParseMultiStringFlag(List<string> args, string flagName)
+    {
+        List<string>? values = null;
+        for (var i = 0; i < args.Count - 1; i++)
+        {
+            if (args[i].Equals(flagName, StringComparison.OrdinalIgnoreCase))
+            {
+                values ??= [];
+                values.Add(args[i + 1]);
+                i++;
+            }
+        }
+
+        return values;
+    }
 
     /// <summary>
     /// 读取可选字符串选项值。
@@ -2687,7 +2718,7 @@ public static class CliApplication
               mcp                    Run native MCP Server over stdio (JSON-RPC 2.0, 20 tools)
 
               profiles list          List browser profiles and running CDP endpoints
-              profiles create <name> [--group <g>] [--proxy <guid>] [--notes <n>]
+              profiles create <name> [--group <g>] [--proxy <guid>] [--notes <n>] [--extension <dir>]...
               profiles clone <id|name> [--name <newName>] [--no-proxy]
               profiles delete <id|name>
 
@@ -2696,10 +2727,10 @@ public static class CliApplication
               proxies check [<id|all>] [--lookup-url <url>] [--concurrency <n>]
 
               templates list         List reusable profile & fingerprint templates
-              templates create <name> [--desc <d>] [--group <g>] [--from-profile <id|name>]
+              templates create <name> [--desc <d>] [--group <g>] [--from-profile <id|name>] [--extension <dir>]...
               templates delete <id|name>
 
-              launch <id|name> [--url <http(s)://...>] [--cdp|--no-cdp] [--cdp-port <p>] [--headless] [--wait]
+              launch <id|name> [--url <http(s)://...>] [--cdp|--no-cdp] [--cdp-port <p>] [--headless] [--extension <dir>]... [--wait]
               stop <id|name> | --all
               sessions [arrange [--mode grid|horizontal|vertical|cascade] [--cols <n>]]
               sync status | start <master> <follower1> [...] [--jitter-min <ms>] [--jitter-max <ms>] | stop

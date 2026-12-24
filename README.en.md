@@ -21,15 +21,15 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
   <a href="https://dotnet.microsoft.com/"><img src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt=".NET 10.0" /></a>
   <a href="https://github.com/AwAUI/AwAUI"><img src="https://img.shields.io/badge/UI-AwAUI%20%2B%20AwA.Arc-27272A?style=flat-square" alt="AwAUI + AwA.Arc" /></a>
   <a href="kernel/patches/CHROMIUM_VERSION"><img src="https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chromium 159.0.8154.59" /></a>
-  <a href="#56-patch-overview"><img src="https://img.shields.io/badge/Patches-56%20Hardened-0F766E?style=flat-square&logo=git&logoColor=white" alt="56 Hardened Patches" /></a>
+  <a href="#57-patch-overview"><img src="https://img.shields.io/badge/Patches-57%20Hardened-0F766E?style=flat-square&logo=git&logoColor=white" alt="57 Hardened Patches" /></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/Platform-Win%20x64%20%7C%20CLI%20Cross--Platform-0078D6?style=flat-square" alt="Windows x64 Desktop / Cross-Platform CLI" /></a>
-  <a href="#engineering-standards--tests"><img src="https://img.shields.io/badge/Tests-280%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="280 Tests" /></a>
+  <a href="#engineering-standards--tests"><img src="https://img.shields.io/badge/Tests-301%20Tests-16A34A?style=flat-square&logo=checkmarx&logoColor=white" alt="301 Tests" /></a>
   <a href="docs/AUTOMATION.en.md"><img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="MCP 20 Tools" /></a>
 </p>
 
 [简体中文](README.md) · **English**
 
-[Screenshots](#screenshots) · [Why Isles](#why-isles-browser) · [Capabilities](#core-capabilities) · [Architecture](#architecture--launch-flow) · [Quick Start](#quick-start) · [Automation](#local-cdp-cli-http-api--mcp-automation) · [Kernel](#building-the-kernel) · [56 Patches](#56-patch-overview) · [Licensing](#licensing--compliance) · [FAQ](#faq) · [Roadmap](docs/ROADMAP.en.md)
+[Screenshots](#screenshots) · [Why Isles](#why-isles-browser) · [Capabilities](#core-capabilities) · [Architecture](#architecture--launch-flow) · [Quick Start](#quick-start) · [Automation](#local-cdp-cli-http-api--mcp-automation) · [Kernel](#building-the-kernel) · [57 Patches](#57-patch-overview) · [Licensing](#licensing--compliance) · [FAQ](#faq) · [Roadmap](docs/ROADMAP.en.md)
 
 </div>
 
@@ -42,9 +42,9 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 
 | Document | Overview | Languages |
 |---|---|---|
-| **[README.en.md](README.en.md)** / **[README.md](README.md)** | Product overview, architecture, quick start, 56-patch reference, and licensing compliance | EN · 中文 |
-| **[docs/AUTOMATION.en.md](docs/AUTOMATION.en.md)** / **[docs/AUTOMATION.md](docs/AUTOMATION.md)** | Local CDP, 39 HTTP API endpoints ([OpenAPI 3.1](docs/openapi.yaml)), 29 CLI commands (including concurrent `batch run`), TS/Python SDKs, and 20 MCP tools | EN · 中文 |
-| **[docs/ROADMAP.en.md](docs/ROADMAP.en.md)** / **[docs/ROADMAP.md](docs/ROADMAP.md)** | Complete development roadmap, delivered Steps 1–6 milestones (through `v0.2.0`), and future direction | EN · 中文 |
+| **[README.en.md](README.en.md)** / **[README.md](README.md)** | Product overview, architecture, quick start, 57-patch reference, and licensing compliance | EN · 中文 |
+| **[docs/AUTOMATION.en.md](docs/AUTOMATION.en.md)** / **[docs/AUTOMATION.md](docs/AUTOMATION.md)** | Local CDP, 40 HTTP API endpoints ([OpenAPI 3.1](docs/openapi.yaml)), 29 CLI commands (including concurrent `batch run` & `--extension`), TS/Python SDKs, and 20 MCP tools | EN · 中文 |
+| **[docs/ROADMAP.en.md](docs/ROADMAP.en.md)** / **[docs/ROADMAP.md](docs/ROADMAP.md)** | Complete development roadmap, delivered Steps 1–7 milestones, and future direction | EN · 中文 |
 | **[kernel/README.md](kernel/README.md)** | Chromium 159 patch layout, dual GN configs, patch ledger validation, and rollback workflow | EN |
 | **[CONTRIBUTING.md](CONTRIBUTING.md)** | Fork & PR workflow, build-time quality gates, NativeAOT hygiene, and kernel patch rules | EN |
 | **[SECURITY.md](SECURITY.md)** | Defense-in-depth local security boundaries, runtime secret files, and vulnerability reporting | EN |
@@ -72,7 +72,7 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 
 | Dimension | Closed-Source Commercial Browsers | AGPL-Derived Forks | **Isles Browser** |
 |---|---|---|---|
-| **Auditability** | Opaque desktop & kernel binaries | Source open, copyleft restrictions | **100% open client, 56 patches & self-build scripts** |
+| **Auditability** | Opaque desktop & kernel binaries | Source open, copyleft restrictions | **100% open client, 57 patches & self-build scripts** |
 | **License** | Proprietary subscription | AGPL-3.0 (strong network copyleft) | **MIT desktop client; BSD-3 kernel patches only; zero AGPL** |
 | **Privacy** | Cloud-synced cookies / proxy credentials | Often requires backend server | **Local SQLite + Windows DPAPI; zero product telemetry (optional egress lookup can be disabled)** |
 | **Fail-Closed Safety** | Bare launches can silently leak host info | Missing keys fall back to host | **Config rejections exit with code 78 (`isles-0010`/`0019`); invalid TZ/locale/key abort fatally (`isles-0011`)** |
@@ -108,7 +108,7 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
     </td>
     <td width="33%" valign="top">
       <h4>🤖 Local Automation Stack</h4>
-      <p>Opt-in loopback-only CDP, 39-route Bearer HTTP API (OpenAPI 3.1 + TS/Python SDKs), 29 CLI commands (with concurrent <code>batch run</code>), window sync, and 20-tool stdio MCP server.</p>
+      <p>Opt-in loopback-only CDP, 40-route Bearer HTTP API (OpenAPI 3.1 + TS/Python SDKs), 29 CLI commands (with concurrent <code>batch run</code>), window sync, and 20-tool stdio MCP server.</p>
     </td>
   </tr>
 </table>
@@ -117,8 +117,8 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 - **Zero-Disk, Zero-Argv Win32 Anonymous-Pipe Injection**: [Win32PipeProcessLauncher.cs](src/IslesBrowser.Infrastructure/Kernel/Win32PipeProcessLauncher.cs) delivers both the Schema v1 fingerprint JSON (`--fury-fp-file-handle`) and the per-profile 32-byte `os_crypt` cookie encryption key (`--fury-oscrypt-file-handle`) through two inheritable anonymous pipes using `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, then immediately closes the write ends (`isles-0013` treats `ERROR_BROKEN_PIPE` as clean EOF).
 - **Anti-DNS-Leak Loopback SOCKS5 Relay**: [LocalSocks5Relay.cs](src/IslesBrowser.Infrastructure/Networking/LocalSocks5Relay.cs) spawns an ephemeral `127.0.0.1` RFC 1928 SOCKS5 relay per proxied profile alongside `--host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"`, forwarding upstream SOCKS5 (with optional RFC 1929 auth), HTTP CONNECT, and HTTPS CONNECT (`SslStream` + Basic auth) while rejecting UDP ASSOCIATE.
 - **Dual WebRTC Gate & Deep Consistency Patches**: Enforces `disable_non_proxied_udp` in both renderer (`isles-0014`) and network service (`P2P_SOCKET_UDP` blocked; TURN over TCP preserved), glyph-advance ClientRects noise (`isles-0018`, matching `canvas.measureText()`), WebGPU/WebGL vendor parity (`isles-0017`), full persona speech voice synthesis (`isles-0016`), and DirectWrite Typeface font filtering (`isles-0015`).
-- **Deterministic Persona Engine, 18-GPU / 14-Archetype Hardware Corpus, Templates & Startup Presets**: [FingerprintPersonaGenerator.cs](src/IslesBrowser.Core/Fingerprints/FingerprintPersonaGenerator.cs) and [HardwareProfileCorpus.cs](src/IslesBrowser.Core/Fingerprints/HardwareProfileCorpus.cs) pair deterministic `SHA-256(ProfileId)` personas with **18 `isles-0017`-safe desktop GPU presets** and **14 market-weighted real-world hardware archetypes**, editable via [FingerprintEditorDialogView.cs](src/IslesBrowser.Desktop/Views/FingerprintEditorDialogView.cs) alongside persistent **startup URLs**, non-destructive **preset bookmarks** (`Default/Bookmarks` → `Isles Presets` folder), reusable **profile templates**, one-click **profile cloning** (fresh GUID + re-rolled explicit noise seeds), and a **multi-select bulk action bar** (staggered bulk launch/stop, atomic bulk proxy/group reassignment, bulk delete)—all persisted in SQLite `user_version = 3` and round-tripped in `.islesbackup` archives.
-- **Proxy Health Checker, Window Tiling & Controlled-CDP Multi-Window Sync**: [ProxyHealthCheckService.cs](src/IslesBrowser.Infrastructure/Networking/ProxyHealthCheckService.cs) measures single and concurrent batch proxy latency/egress geo-IP (falling back to pure TCP when offline, with redacted error persistence and live UI badges); [Win32WindowLayoutService.cs](src/IslesBrowser.Infrastructure/Kernel/Win32WindowLayoutService.cs) arranges running windows in `Grid` / `Horizontal` / `Vertical` / `Cascade` layouts; and [CdpWindowSynchronizer.cs](src/IslesBrowser.Infrastructure/Automation/CdpWindowSynchronizer.cs) mirrors master window navigation/clicks/typing/scroll across follower windows over loopback CDP with CSPRNG jitter and zero global Win32 hooks.
+- **Deterministic Persona Engine, 18-GPU / 14-Archetype Hardware Corpus, Isolated Extensions & Startup Presets**: [FingerprintPersonaGenerator.cs](src/IslesBrowser.Core/Fingerprints/FingerprintPersonaGenerator.cs) and [HardwareProfileCorpus.cs](src/IslesBrowser.Core/Fingerprints/HardwareProfileCorpus.cs) pair deterministic `SHA-256(ProfileId)` personas with **18 `isles-0017`-safe desktop GPU presets** and **14 market-weighted real-world hardware archetypes**, editable via [FingerprintEditorDialogView.cs](src/IslesBrowser.Desktop/Views/FingerprintEditorDialogView.cs) alongside persistent **startup URLs**, non-destructive **preset bookmarks** (`Default/Bookmarks` → `Isles Presets` folder), **per-profile & template isolated unpacked extensions** (Fail-Closed pre-launch `manifest.json` check + `--disable-extensions-except` & `--load-extension`), reusable **profile templates**, **group quick-filter chips**, **global shortcuts** (`Ctrl+K` / `Ctrl+N` / `Ctrl+T` / `Ctrl+R` / `F5` / `Escape`), **opt-in minimize-to-tray**, one-click **profile cloning** (fresh GUID + re-rolled explicit noise seeds), and a **multi-select bulk action bar**—all persisted in SQLite `user_version = 4` and round-tripped in `.islesbackup` archives.
+- **Proxy Health Checker, Window Tiling, Controlled-CDP Sync & Desktop Automation Task Center**: [ProxyHealthCheckService.cs](src/IslesBrowser.Infrastructure/Networking/ProxyHealthCheckService.cs) measures single and concurrent batch proxy latency/egress geo-IP; [Win32WindowLayoutService.cs](src/IslesBrowser.Infrastructure/Kernel/Win32WindowLayoutService.cs) arranges running windows in 4 layouts; [CdpWindowSynchronizer.cs](src/IslesBrowser.Infrastructure/Automation/CdpWindowSynchronizer.cs) mirrors master→follower actions over loopback CDP with CSPRNG jitter, bounded per-field/64 KB UTF-8 caps, and zero global Win32 hooks; and [AutomationPageView.cs](src/IslesBrowser.Desktop/Views/AutomationPageView.cs) + [AutomationScheduleBackgroundRunner.cs](src/IslesBrowser.Infrastructure/Automation/AutomationScheduleBackgroundRunner.cs) provide receipt history browsing, one-click re-run, and overlap-guarded local scheduled tasks.
 - **Built-In Offline Fingerprint Checkup Page**: [LocalCheckupServer.cs](src/IslesBrowser.Infrastructure/Networking/LocalCheckupServer.cs) serves a zero-external-request Secure Context checkup suite on `http://127.0.0.1:<port>/checkup` (bypassing proxies via `--proxy-bypass-list=127.0.0.1;localhost`) auditing Main Frame / Worker / Same-Origin Iframe parity, WebGL vs WebGPU vendor alignment, Canvas readback determinism, ClientRects vs `canvas.measureText()` parity, WebRTC LAN IP leaks, and automation signals.
 - **Batch Proxy Import & Encrypted Cross-Machine Backup**: Paste multi-line proxy lists with live validation and credential-redacted error previews ([BatchProxyParser.cs](src/IslesBrowser.Core/Transfer/BatchProxyParser.cs)), and export/restore `.islesbackup` archives protected with **PBKDF2-SHA256 (310,000 iterations) + AES-256-GCM** ([BackupArchiveCrypto.cs](src/IslesBrowser.Core/Transfer/BackupArchiveCrypto.cs)), automatically remapping proxy bindings and re-encrypting credentials with the target machine's DPAPI on import.
 - **Frameless Modern UI & Live Bilingual i18n**: Built on [AwAUI 0.3.8](https://github.com/AwAUI/AwAUI) + [AwA.Arc 0.3.4](https://github.com/AwAUI/AwA.Arc) with `ExtendClientArea` custom chrome, Light/Dark themes, and zero-restart **简体中文 / English** switching.
@@ -129,12 +129,12 @@ MIT Licensed · Zero Telemetry · Zero AGPL Code · Fail-Closed Security · Bili
 
 ```mermaid
 flowchart LR
-    UI["IslesBrowser.Desktop<br/>MainShellView + 13 Subviews/Dialogs<br/>WorkspaceController (Core-only deps)"]
+    UI["IslesBrowser.Desktop<br/>MainShellView (partial) + 14 Subviews/Dialogs<br/>WorkspaceController (Core-only deps) / Task Center / Tray"]
     DI["Desktop AppServices<br/>(DI Composition Root)"]
     CLI["IslesBrowser.Cli (IsAotCompatible) + automation/<br/>isles CLI / Loopback HTTP API (serve)<br/>stdio MCP Server (mcp) / runner.mjs"]
-    CORE["IslesBrowser.Core (IsAotCompatible)<br/>Domain Models / Persona Generator<br/>Proxy Parser / Automation Contracts"]
-    INFRA["IslesBrowser.Infrastructure (IsAotCompatible)<br/>SQLite v3 / DPAPI & POSIX AES-256-GCM / Cross-OS Leases<br/>SOCKS5 Relay & Proxy Health / Win32 & POSIX Pipes<br/>Window Tiling / CDP Window Sync / Bookmarks Seeder"]
-    KERNEL["Isles Chromium 159 Kernel<br/>56 Hardened Patches + Dynamic ffmpeg.dll<br/>Fail-Closed Exit Code 78"]
+    CORE["IslesBrowser.Core (IsAotCompatible)<br/>Domain Models / Extensions / Persona Generator<br/>Proxy Parser / Automation Contracts"]
+    INFRA["IslesBrowser.Infrastructure (IsAotCompatible)<br/>SQLite v4 / DPAPI & POSIX AES-256-GCM (0600) / Cross-OS Leases<br/>SOCKS5 Relay & Proxy Health / Win32 & POSIX Pipes<br/>Window Tiling / CDP Window Sync / Task Scheduler"]
+    KERNEL["Isles Chromium 159 Kernel<br/>57 Hardened Patches (incl. CIG ffmpeg.dll) + Dynamic ffmpeg.dll<br/>Fail-Closed Exit Code 78"]
 
     UI --> CORE
     DI --> UI
@@ -211,8 +211,8 @@ dotnet run --project src/IslesBrowser.Desktop --configuration Release
 ### Local Data Layout & Profile Lifecycle
 
 All state stays locally under `%LOCALAPPDATA%\IslesBrowser\` on Windows (`~/Library/Application Support/IslesBrowser/` on macOS; `$XDG_DATA_HOME/isles-browser/` or `~/.local/share/isles-browser/` on Linux; always overridable via `--data-dir`):
-- `isles.db` (SQLite WAL, `user_version = 3`: `profiles` with overrides/startup URLs/bookmarks, `proxies` with health snapshots & encrypted passwords, `profile_templates`)
-- `settings.json` (atomic temp-file swap; corrupted files backed up as `.bad-*`)
+- `isles.db` (SQLite WAL, `user_version = 4`: `profiles` with overrides/startup URLs/bookmarks/extension paths, `proxies` with health snapshots & encrypted passwords, `profile_templates`, `automation_schedules`)
+- `settings.json` (atomic temp-file swap including minimize-to-tray preference; corrupted files backed up as `.bad-*`)
 - `automation-api.json` (sensitive runtime discovery file containing loopback port and Bearer token while the Automation HTTP API is enabled; best-effort removed on clean shutdown if still owned by the current process, though abnormal crashes or external locks may leave it behind)
 - `.isles-master.key` / `.isles-master.salt` (Linux/macOS only: `0600` AES-256-GCM master key file or `ISLES_MASTER_PASSPHRASE` PBKDF2-SHA256 salt)
 - `logs\isles-yyyyMMdd.log` (zero-dependency daily rolling diagnostic logs, 7-day retention, CR/LF-sanitized; omits proxy passwords, Bearer tokens, and browsed target hostnames, while operational entries may record configured proxy endpoints and profile IDs)
@@ -240,14 +240,14 @@ Supported proxy paste formats ([ProxyParser.cs](src/IslesBrowser.Core/Proxies/Pr
 ## Local CDP, CLI, HTTP API & MCP Automation
 
 > [!TIP]
-> **For the complete developer & API reference, see [docs/AUTOMATION.en.md](docs/AUTOMATION.en.md) ([简体中文](docs/AUTOMATION.md)) and [docs/openapi.yaml](docs/openapi.yaml)**, covering all 39 HTTP API endpoints & status codes, 29 `isles` CLI commands (including concurrent `isles batch run`), zero-dependency TypeScript & Python SDKs, Playwright `connectOverCDP` & custom `.mjs` runner scripts (`receipt.json`), all 3 cookie formats, and all 20 MCP tool schemas.
+> **For the complete developer & API reference, see [docs/AUTOMATION.en.md](docs/AUTOMATION.en.md) ([简体中文](docs/AUTOMATION.md)) and [docs/openapi.yaml](docs/openapi.yaml)**, covering all 40 HTTP API endpoints & status codes, 29 `isles` CLI commands (including concurrent `isles batch run` & `--extension`), zero-dependency TypeScript & Python SDKs, Playwright `connectOverCDP` & custom `.mjs` runner scripts (`receipt.json`), all 3 cookie formats, and all 20 MCP tool schemas.
 
 Isles Browser includes opt-in (disabled by default), strictly loopback (`127.0.0.1`) automation interfaces while preserving `navigator.webdriver === false` (`fury/0300`), per-profile persistent `os_crypt` login state, cross-process lease locks, and anti-DNS-leak proxy relays:
 
 | Capability | Entry Point | Highlights |
 |---|---|---|
 | **Controlled Local CDP** | Desktop Settings / `isles launch --cdp` | Verified `127.0.0.1` endpoints compatible with Playwright `chromium.connectOverCDP(...)` |
-| **Loopback HTTP API & SDKs** | Desktop toggle / `--enable-api` / `isles serve` | 39 `/api/v1/*` routes ([docs/openapi.yaml](docs/openapi.yaml)) + zero-dep [TypeScript](sdk/typescript/isles-client.mjs) & [Python](sdk/python/isles_browser/client.py) SDKs enforcing loopback binding, `Host` DNS-rebinding checks, `Origin` rejection, and constant-time Bearer auth |
+| **Loopback HTTP API & SDKs** | Desktop toggle / `--enable-api` / `isles serve` | 40 `/api/v1/*` routes ([docs/openapi.yaml](docs/openapi.yaml)) + zero-dep [TypeScript](sdk/typescript/isles-client.mjs) & [Python](sdk/python/isles_browser/client.py) SDKs enforcing loopback binding, `Host` DNS-rebinding checks, `Origin` rejection, and constant-time Bearer auth |
 | **Native CLI & Batch Runner** | `isles.exe` + `automation/runner.mjs` | 29 commands covering profiles/clone, proxies/health check, templates, window tiling, CDP sync, cookies, `isles run`, and concurrent `isles batch run` (JSON + Markdown reports) |
 | **Native stdio MCP Server** | `isles mcp` | Zero-dependency JSON-RPC 2.0 MCP server (`2024-11-05`) exposing **20 tools** (including `isles_update_profile`, `isles_click`, `isles_type`, `isles_wait_for`, `isles_scroll`, `isles_arrange_windows`) for AI agents |
 
@@ -264,7 +264,7 @@ Requires pre-installed `depot_tools` under `<Root>\depot_tools` (`gclient.bat` /
 # 1. Fetch pinned Chromium 159.0.8154.59 source
 powershell -ExecutionPolicy Bypass -File kernel\scripts\fetch-chromium.ps1 -Root D:\chromium
 
-# 2. Apply all 56 patches and verify config-key consistency
+# 2. Apply all 57 patches and verify config-key consistency
 powershell -ExecutionPolicy Bypass -File kernel\scripts\apply-patches.ps1 -Src D:\chromium\src
 powershell -ExecutionPolicy Bypass -File kernel\scripts\check-config-keys.ps1
 
@@ -282,15 +282,15 @@ See [kernel/README.md](kernel/README.md) for full details.
 
 ---
 
-## 56-Patch Overview
+## 57-Patch Overview
 
 Ordered in [kernel/patches/series](kernel/patches/series):
 
 - **41 Base Fingerprint Patches (`kernel/patches/fury/`, BSD-3-Clause)**: shared-memory config plumbing, Navigator / Client Hints / Hardware / Screen / Scrollbar / Canvas / WebGL / WebGPU / WebAudio / Speech / Fonts / MediaDevices / WebRTC / Timezone / Locale / Geolocation / `os_crypt` key / Battery / NetInfo / CDC removal / disabling Google background services (`0901`/`0907` intentionally turn off Google Safe Browsing and background extension auto-updates) / Windows profile name & badge (`0900-branding.patch` and `0033-client-rects.patch` excluded).
-- **15 Isles Browser Patches (`kernel/patches/isles/`)**:
+- **16 Isles Browser Patches (`kernel/patches/isles/`)**:
 
 <details open>
-<summary><b>Show / Hide all 15 Isles hardening &amp; branding patches</b></summary>
+<summary><b>Show / Hide all 16 Isles hardening &amp; branding patches</b></summary>
 
 | Patch | Purpose |
 |---|---|
@@ -301,6 +301,7 @@ Ordered in [kernel/patches/series](kernel/patches/series):
 | `isles-0014` | Dual WebRTC UDP gate (renderer + network service) |
 | `isles-0015` / `0016` / `0017` / `0018` | DirectWrite typeface font filter, full persona voice list, WebGPU/WebGL vendor parity, glyph-advance noise |
 | `isles-0020` / `0021` / `0022` / `0023` | Isles Browser branding, suppress `--host-resolver-rules` warning bar, Chromium 159 profile-badge Z-order fix, original 9-size Windows `.ico` icon |
+| `isles-0024` | Allow component `ffmpeg.dll` via `AllowExtraDll` in Windows renderer `PreSpawnChild`, preventing CIG `0x241` conflicts while preserving the full sandbox |
 
 </details>
 
@@ -310,7 +311,7 @@ Ordered in [kernel/patches/series](kernel/patches/series):
 
 - `TreatWarningsAsErrors=true`, `AnalysisLevel=latest-recommended`, `EnforceCodeStyleInBuild=true`, `dotnet format --verify-no-changes`, full StyleCop XML documentation, `[LoggerMessage]` source-generated logging, and one-type-per-file enforcement.
 - **NativeAOT, Supply-Chain & Automated Release Pipeline**: Source-generated `JsonSerializerContext` across all JSON paths, `IsAotCompatible=true` on `Core`/`Infrastructure`/`Cli`, pinned .NET SDK (`global.json`), `packages.lock.json` across all 5 projects (`--locked-mode` in CI), independent Desktop + CLI `win-x64` NativeAOT CI publish verification, `node --check` (including `sdk/typescript/isles-client.mjs`) + Python `py_compile` verification, and 40-char commit-SHA pinned GitHub Actions with minimal `contents: read` permissions. [scripts/package-release.ps1](scripts/package-release.ps1) and [.github/workflows/release.yml](.github/workflows/release.yml) automate tagged (`v*.*.*`) and manual GitHub Releases producing both portable NativeAOT (`IslesBrowser-<ver>-win-x64-portable.zip`) and framework-dependent (`IslesBrowser-<ver>-win-x64-framework-dependent.zip`) archives bundling `docs/openapi.yaml` and `sdk/` (TypeScript & Python SDKs) with `.pdb` stripping, fail-closed `widevinecdm*`/notice compliance gating, embedded `RELEASE-MANIFEST.json`, and independent Linux `sha256sum -c SHA256SUMS.txt` verification.
-- **280 automated xUnit v3 tests** (186 `Fact` + 94 `InlineData`; on a clean Windows CI runner without a synced local Chromium kernel, the 2 real-kernel tests in `RealKernelCdpEndToEndTests` automatically skip while the remaining 278 execute and pass; additionally, `ubuntu-latest` and `macos-latest` CI jobs validate the full cross-platform Core/Infrastructure/CLI/API/MCP/SDK & cross-OS POSIX lease recovery test suite) covering persona generation, 18-GPU/14-archetype real-world hardware corpus, fine-grained `FingerprintOverrides` & `FingerprintFormState` round-trips (including startup URLs & bookmarks), cross-language C#↔C++ `fury_config.cc` 75-rule contract parity, controlled loopback CDP interaction primitives (`click`/`type`/`wait`/`scroll`) & controlled-CDP multi-window synchronizer (including serialized lifecycle concurrency), all 39 Bearer/Host/Origin-hardened HTTP API endpoints & OpenAPI 3.1 contract, live Node.js TypeScript SDK smoke test, 20 MCP tools, `isles batch run` JSON/Markdown report generation & cancellation process-tree cleanup, proxy health checker & deduplicated latency persistence, strict-bounds window layout geometry calculator, fail-closed non-destructive Chromium bookmarks seeding, POSIX AES-256-GCM secret store, `/proc`+`ps` lease recovery & `--fury-fp-fd` launcher arguments, SQLite v1→v2→v3 schema migrations, templates CRUD, atomic bulk updates, and repository license/release-packaging compliance checks.
+- **301 automated xUnit v3 tests** (207 `Fact` + 94 `InlineData`, with Coverlet `XPlat Code Coverage` collection in CI; on a clean Windows CI runner without a synced local Chromium kernel, the 2 real-kernel tests in `RealKernelCdpEndToEndTests` automatically skip while the remaining 299 execute and pass; additionally, `ubuntu-latest` and `macos-15-intel` CI jobs validate the full cross-platform Core/Infrastructure/CLI/API/MCP/SDK, POSIX `0600` key tightening & cross-OS lease recovery suite) covering persona generation, 18-GPU/14-archetype real-world hardware corpus, per-profile & template isolated extension management (`manifest.json` fail-closed checks + SQLite v4 + bulk API + MCP schema), Automation Task Center receipt parsing & overlap-guarded background scheduler, group quick-filter chips & global keyboard shortcuts, fine-grained `FingerprintOverrides` & `FingerprintFormState` round-trips, cross-language C#↔C++ `fury_config.cc` 75-rule contract parity, controlled loopback CDP interaction primitives & bounded-payload multi-window synchronizer, all 40 Bearer/Host/Origin-hardened HTTP API endpoints & OpenAPI 3.1 contract, live Node.js TypeScript SDK smoke test, 20 MCP tools, `isles batch run` JSON/Markdown reports & cancellation process-tree cleanup, proxy health checker, strict-bounds window layout calculator, fail-closed bookmarks seeding, POSIX AES-256-GCM secret store, `/proc`+`ps` lease recovery & `--fury-fp-fd` launcher arguments, SQLite v1→v2→v3→v4 schema migrations, templates CRUD, atomic bulk updates, and repository license/release-packaging compliance checks.
 
 ---
 
@@ -351,7 +352,7 @@ Use `windows-x64-oss` for unrestricted open-source binary distribution (no paten
 
 ## Roadmap
 
-Steps 1 through 6 (engineering scaffold, 56 hardened patches, anonymous-pipe IPC, anti-DNS-leak relay, offline checkup, CDP / HTTP API / CLI / MCP, fine-grained persona editor, automated releases, productivity suite, controlled-CDP window sync, TypeScript/Python SDKs, and Linux/macOS cross-platform foundation — culminating in **`v0.2.0`**) are all complete.
+Steps 1 through 7 (engineering scaffold, 57 hardened patches including CIG `ffmpeg.dll`, anonymous-pipe IPC, anti-DNS-leak relay, offline checkup, CDP / 40-route HTTP API / CLI / MCP, fine-grained persona editor, automated releases, productivity suite, controlled-CDP window sync, TypeScript/Python SDKs, cross-platform foundation, isolated unpacked extensions, desktop Automation Task Center & local scheduler, and high-frequency UX shortcuts/tray) are all complete.
 
 > 👉 See the dedicated roadmap document for full milestone details and upcoming plans: **[docs/ROADMAP.en.md](docs/ROADMAP.en.md)** ([简体中文](docs/ROADMAP.md)).
 

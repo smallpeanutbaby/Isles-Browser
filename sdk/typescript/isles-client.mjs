@@ -138,6 +138,7 @@ export class IslesClient {
   cloneProfile(id, req = {}) { return this.request('POST', `/api/v1/profiles/${encodeURIComponent(id)}/clone`, req); }
   bulkAssignProxy(profileIds, proxyId = null) { return this.request('POST', '/api/v1/profiles/bulk-proxy', { profileIds, proxyId }); }
   bulkAssignGroup(profileIds, groupName = null) { return this.request('POST', '/api/v1/profiles/bulk-group', { profileIds, groupName }); }
+  bulkAssignExtensions(profileIds, extensionPaths = null) { return this.request('POST', '/api/v1/profiles/bulk-extensions', { profileIds, extensionPaths }); }
   launchProfile(id, req = {}) { return this.request('POST', `/api/v1/profiles/${encodeURIComponent(id)}/launch`, req); }
   stopProfile(id, expectedSessionId = undefined) {
     return this.request('POST', `/api/v1/profiles/${encodeURIComponent(id)}/stop`, expectedSessionId ? { expectedSessionId } : undefined);

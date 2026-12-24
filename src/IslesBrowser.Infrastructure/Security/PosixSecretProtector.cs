@@ -130,7 +130,16 @@ public sealed class PosixSecretProtector : ISecretProtector
         }
     }
 
-    /// <summary>无覆盖原子读取或生成固定长度密码学随机文件，并在 POSIX 上强制设定 <c>0600</c> 权限。</summary>
+    /// <summary>检查 POSIX 文件权限掩码是否违反严格 <c>0600</c> 要求（允许组/其他用户访问或执行位均判定不安全）。</summary>
+    /// <param name="mode">文件的 POSIX 权限掩码。</param>
+    /// <returns>若存在多余权限位或缺失属主读权限返回 <see langword="true"/>。</returns>
+    internal static bool HasInsecurePosixPermissions(UnixFileMode mode)
+    {
+        const UnixFileMode allowed = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        return (mode & ~allowed) != 0 || (mode & UnixFileMode.UserRead) == 0;
+    }
+
+    /// <summary>无覆盖原子读取或生成固定长度密码学随机文件，并在 POSIX 上对既有与新建文件均强制校验收紧 <c>0600</c> 权限。</summary>
     /// <param name="filePath">目标文件路径。</param>
     /// <param name="expectedBytes">期望字节长度。</param>
     /// <returns>读取或新生成的字节数组。</returns>
@@ -138,6 +147,7 @@ public sealed class PosixSecretProtector : ISecretProtector
     {
         if (File.Exists(filePath))
         {
+            EnforceStrictPosixPermissions(filePath);
             var existing = File.ReadAllBytes(filePath);
             if (existing.Length != expectedBytes)
             {
@@ -162,6 +172,7 @@ public sealed class PosixSecretProtector : ISecretProtector
                 using var fs = new FileStream(filePath, opts);
                 fs.Write(generated, 0, generated.Length);
                 fs.Flush(flushToDisk: true);
+                EnforceStrictPosixPermissions(filePath);
             }
             else
             {
@@ -174,8 +185,9 @@ public sealed class PosixSecretProtector : ISecretProtector
         }
         catch (IOException) when (File.Exists(filePath))
         {
-            // 另一进程并发创建了密钥文件：安全回退读取磁盘上已落盘的权威副本。
+            // 另一进程并发创建了密钥文件：安全回退读取磁盘上已落盘的权威副本，并复检权限。
             CryptographicOperations.ZeroMemory(generated);
+            EnforceStrictPosixPermissions(filePath);
             var existing = File.ReadAllBytes(filePath);
             if (existing.Length != expectedBytes)
             {
@@ -183,6 +195,43 @@ public sealed class PosixSecretProtector : ISecretProtector
             }
 
             return existing;
+        }
+    }
+
+    /// <summary>
+    /// 在 Linux / macOS 上校验密钥/盐值文件权限严格为 <c>0600</c>；若权限过宽则先收紧并复检，
+    /// 任一步骤失败均 Fail-Closed 抛出 <see cref="CryptographicException"/>。
+    /// </summary>
+    /// <param name="filePath">目标文件路径。</param>
+    private static void EnforceStrictPosixPermissions(string filePath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        const UnixFileMode requiredMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        try
+        {
+            var current = File.GetUnixFileMode(filePath);
+            if (!HasInsecurePosixPermissions(current))
+            {
+                return;
+            }
+
+            File.SetUnixFileMode(filePath, requiredMode);
+            var verified = File.GetUnixFileMode(filePath);
+            if (HasInsecurePosixPermissions(verified))
+            {
+                throw new CryptographicException(
+                    $"Failed to enforce 0600 permissions on secret file '{Path.GetFileName(filePath)}' (observed mode: {verified}).");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            throw new CryptographicException(
+                $"Unable to verify or tighten 0600 permissions on secret file '{Path.GetFileName(filePath)}': {ex.Message}",
+                ex);
         }
     }
 }

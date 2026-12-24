@@ -48,7 +48,29 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
         int? localSocks5Port,
         IReadOnlyList<string>? startupUrls,
         int? remoteDebuggingPort = null,
-        bool headless = false)
+        bool headless = false) =>
+        StartWithPipes(
+            executablePath,
+            userDataDirectory,
+            fingerprintJson,
+            osCryptKey,
+            localSocks5Port,
+            startupUrls,
+            remoteDebuggingPort,
+            headless,
+            extensionPaths: null);
+
+    /// <inheritdoc />
+    public IKernelProcess StartWithPipes(
+        string executablePath,
+        string userDataDirectory,
+        string fingerprintJson,
+        byte[] osCryptKey,
+        int? localSocks5Port,
+        IReadOnlyList<string>? startupUrls,
+        int? remoteDebuggingPort,
+        bool headless,
+        IReadOnlyList<string>? extensionPaths)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -92,7 +114,8 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
                 localSocks5Port,
                 startupUrls,
                 remoteDebuggingPort,
-                headless);
+                headless,
+                extensionPaths);
 
             var psi = new ProcessStartInfo
             {
@@ -128,6 +151,7 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
     /// <param name="startupUrls">可选有序绝对 <c>http(s)://</c> 启动页列表。</param>
     /// <param name="remoteDebuggingPort">可选受控本地回环 CDP 调试端口。</param>
     /// <param name="headless">是否启用无头模式。</param>
+    /// <param name="extensionPaths">可选已校验的本地已解压扩展目录绝对路径列表。</param>
     /// <returns>按顺序排列的命令行参数列表。</returns>
     public static IReadOnlyList<string> BuildArguments(
         string userDataDirectory,
@@ -136,7 +160,8 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
         int? localSocks5Port,
         IReadOnlyList<string>? startupUrls = null,
         int? remoteDebuggingPort = null,
-        bool headless = false)
+        bool headless = false,
+        IReadOnlyList<string>? extensionPaths = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userDataDirectory);
         if (fpReadFd < 0 || keyReadFd < 0)
@@ -177,6 +202,14 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
         if (headless)
         {
             args.Add("--headless=new");
+        }
+
+        var validatedExtensions = ProfileExtensionValidator.NormalizeExtensionPaths(extensionPaths);
+        if (validatedExtensions is not null)
+        {
+            var joined = string.Join(',', validatedExtensions);
+            args.Add($"--disable-extensions-except={joined}");
+            args.Add($"--load-extension={joined}");
         }
 
         var validated = ProfileStartupValidator.NormalizeStartupUrls(startupUrls);

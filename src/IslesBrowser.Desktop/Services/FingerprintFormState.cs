@@ -133,6 +133,9 @@ public sealed record FingerprintFormState
     /// <summary>每行一条预置书签文本（支持 <c>标题 | https://...</c> 或 <c>分组 | 标题 | https://...</c>）。</summary>
     public string BookmarksText { get; init; } = string.Empty;
 
+    /// <summary>每行一条独立未打包浏览器扩展根目录绝对路径（需含 <c>manifest.json</c>）。</summary>
+    public string ExtensionPathsText { get; init; } = string.Empty;
+
     /// <summary>
     /// 从既有 <see cref="BrowserProfile"/> 初始化细粒度指纹编辑表单状态。
     /// </summary>
@@ -197,6 +200,7 @@ public sealed record FingerprintFormState
             AudioSeed = ov?.AudioSeed?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
             StartupUrlsText = ProfileStartupValidator.FormatStartupUrlsText(profile.StartupUrls),
             BookmarksText = ProfileStartupValidator.FormatBookmarksText(profile.Bookmarks),
+            ExtensionPathsText = ProfileExtensionValidator.FormatExtensionPathsText(profile.ExtensionPaths),
         };
     }
 
@@ -232,6 +236,7 @@ public sealed record FingerprintFormState
             Notes = Notes,
             StartupUrlsText = StartupUrlsText,
             BookmarksText = BookmarksText,
+            ExtensionPathsText = ExtensionPathsText,
         };
 
     /// <summary>
@@ -337,7 +342,8 @@ public sealed record FingerprintFormState
         var overrides = BuildOverrides();
         var startupUrls = ProfileStartupValidator.ParseStartupUrlsText(StartupUrlsText);
         var bookmarks = ProfileStartupValidator.ParseBookmarksText(BookmarksText);
-        return new ProfileDraft(Name, GroupName, proxyId, Notes, overrides, startupUrls, bookmarks).NormalizeAndValidate();
+        var extensionPaths = ProfileExtensionValidator.ParseExtensionPathsText(ExtensionPathsText);
+        return new ProfileDraft(Name, GroupName, proxyId, Notes, overrides, startupUrls, bookmarks, extensionPaths).NormalizeAndValidate();
     }
 
     /// <summary>判断下拉值是否为自动占位符。</summary>

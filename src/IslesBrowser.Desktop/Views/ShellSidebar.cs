@@ -33,6 +33,9 @@ internal static class ShellSidebar
     /// <param name="proxyCount">
     /// 本地代理数量。
     /// </param>
+    /// <param name="activeScheduleCount">
+    /// 已启用的自动化定时任务数量。
+    /// </param>
     /// <param name="kernel">
     /// 当前探测到的内核元数据；未配置时为 <see langword="null"/>。
     /// </param>
@@ -54,6 +57,7 @@ internal static class ShellSidebar
         bool isDark,
         int profileCount,
         int proxyCount,
+        int activeScheduleCount,
         KernelInfo? kernel,
         Action<NavSection> onNavigate,
         Action<string> onCycleLanguage,
@@ -100,6 +104,7 @@ internal static class ShellSidebar
                             [
                                 BuildNavItem(ShellLocalization.T(locale, "nav.profiles"), ArcIcons.Globe, NavSection.Profiles, activeSection, profileCount > 0 ? profileCount.ToString(CultureInfo.InvariantCulture) : null, onNavigate),
                                 BuildNavItem(ShellLocalization.T(locale, "nav.proxies"), ArcIcons.Server, NavSection.Proxies, activeSection, proxyCount > 0 ? proxyCount.ToString(CultureInfo.InvariantCulture) : null, onNavigate),
+                                BuildNavItem(ShellLocalization.T(locale, "nav.automation"), ArcIcons.Terminal, NavSection.Automation, activeSection, activeScheduleCount > 0 ? activeScheduleCount.ToString(CultureInfo.InvariantCulture) : null, onNavigate),
                                 BuildNavItem(ShellLocalization.T(locale, "nav.settings"), ArcIcons.Settings, NavSection.Settings, activeSection, null, onNavigate),
                             ],
                         },

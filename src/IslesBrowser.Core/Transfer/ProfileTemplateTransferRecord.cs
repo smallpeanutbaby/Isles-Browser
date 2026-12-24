@@ -13,6 +13,7 @@ namespace IslesBrowser.Core.Transfer;
 /// <param name="FingerprintOverrides">可选细粒度指纹覆写配置。</param>
 /// <param name="StartupUrls">可选默认启动页 URL 列表。</param>
 /// <param name="Bookmarks">可选预置书签列表。</param>
+/// <param name="ExtensionPaths">可选模板预置的本地已解压扩展目录列表。</param>
 public sealed record ProfileTemplateTransferRecord(
     Guid Id,
     string Name,
@@ -20,4 +21,5 @@ public sealed record ProfileTemplateTransferRecord(
     string? DefaultGroupName,
     FingerprintOverrides? FingerprintOverrides = null,
     IReadOnlyList<string>? StartupUrls = null,
-    IReadOnlyList<ProfileBookmark>? Bookmarks = null);
+    IReadOnlyList<ProfileBookmark>? Bookmarks = null,
+    IReadOnlyList<string>? ExtensionPaths = null);

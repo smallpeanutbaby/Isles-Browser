@@ -116,6 +116,36 @@ public sealed class CrossPlatformSupportTests : IDisposable
     }
 
     /// <summary>
+    /// 回归测试（#2 P2-5 加固）：验证 <see cref="PosixSecretProtector.HasInsecurePosixPermissions"/> 识别所有非 <c>0600</c> 宽松权限位；
+    /// 在 Linux/macOS 运行时并实测对已存在宽松权限（<c>0644</c>）的 <c>.isles-master.key</c> 自动收紧至 <c>0600</c>。
+    /// </summary>
+    [Fact]
+    public void PosixSecretProtector_DetectsAndTightensOverlyPermissiveUnixKeyModes()
+    {
+        var strict0600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        Assert.False(PosixSecretProtector.HasInsecurePosixPermissions(strict0600));
+        Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(strict0600 | UnixFileMode.GroupRead));
+        Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(strict0600 | UnixFileMode.OtherRead));
+        Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(strict0600 | UnixFileMode.UserExecute));
+        Assert.True(PosixSecretProtector.HasInsecurePosixPermissions(strict0600 | UnixFileMode.SetUser));
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var paths = new AppPaths(Path.Combine(_tempDir, "perm-tighten"));
+            var p1 = new PosixSecretProtector(paths, _ => null);
+            var cipher = p1.Protect("top-secret");
+
+            // 故意放宽权限为 0644 后重新加载：必须自动收紧回 0600 并成功解密。
+            File.SetUnixFileMode(paths.MasterKeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            var p2 = new PosixSecretProtector(paths, _ => null);
+            Assert.Equal("top-secret", p2.Unprotect(cipher));
+
+            var actualMode = File.GetUnixFileMode(paths.MasterKeyPath);
+            Assert.False(PosixSecretProtector.HasInsecurePosixPermissions(actualMode));
+        }
+    }
+
+    /// <summary>
     /// 验证 <see cref="PosixPipeProcessLauncher.BuildArguments"/> 正确生成 <c>--fury-fp-fd</c> 与 <c>--fury-oscrypt-fd</c>、
     /// 防 DNS 泄露代理参数、受控本地回环 CDP 端口与多条启动页 URL，且不包含任何明文指纹 JSON。
     /// </summary>

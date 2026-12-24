@@ -19,6 +19,7 @@ namespace IslesBrowser.Infrastructure.Automation;
 [JsonSerializable(typeof(AutomationApiModels.CloneProfileRequest))]
 [JsonSerializable(typeof(AutomationApiModels.BulkAssignProxyRequest))]
 [JsonSerializable(typeof(AutomationApiModels.BulkAssignGroupRequest))]
+[JsonSerializable(typeof(AutomationApiModels.BulkAssignExtensionsRequest))]
 [JsonSerializable(typeof(AutomationApiModels.BulkUpdateResponse))]
 [JsonSerializable(typeof(AutomationApiModels.DeleteProfileResponse))]
 [JsonSerializable(typeof(AutomationApiModels.UpsertTemplateRequest))]

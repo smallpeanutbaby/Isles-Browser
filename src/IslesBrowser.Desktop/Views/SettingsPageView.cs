@@ -28,6 +28,9 @@ internal static class SettingsPageView
     /// <param name="isDark">
     /// 当前是否为深色主题。
     /// </param>
+    /// <param name="minimizeToTrayOnClose">
+    /// 点击关闭按钮时是否最小化至系统托盘而非直接退出。
+    /// </param>
     /// <param name="kernel">
     /// 当前探测到的内核元数据；未定位到时为 <see langword="null"/>。
     /// </param>
@@ -67,6 +70,9 @@ internal static class SettingsPageView
     /// <param name="onThemeToggled">
     /// 主题切换回调。
     /// </param>
+    /// <param name="onMinimizeToTrayToggled">
+    /// 关闭时最小化到托盘偏好切换回调。
+    /// </param>
     /// <param name="onKernelPathChanged">
     /// 内核路径输入变更回调。
     /// </param>
@@ -95,6 +101,7 @@ internal static class SettingsPageView
         string locale,
         string languagePreference,
         bool isDark,
+        bool minimizeToTrayOnClose,
         KernelInfo? kernel,
         string kernelPathInput,
         string ipLookupInput,
@@ -108,6 +115,7 @@ internal static class SettingsPageView
         bool savingAutomationSettings,
         Action<string> onLanguageChanged,
         Action<bool> onThemeToggled,
+        Action<bool> onMinimizeToTrayToggled,
         Action<string> onKernelPathChanged,
         Action<string> onIpLookupChanged,
         Action onSaveSettings,
@@ -157,7 +165,7 @@ internal static class SettingsPageView
                     Class = "isles-settings-stack",
                     Children =
                     [
-                        BuildAppearanceCard(locale, languagePreference, isDark, languageOptions, onLanguageChanged, onThemeToggled),
+                        BuildAppearanceCard(locale, languagePreference, isDark, minimizeToTrayOnClose, languageOptions, onLanguageChanged, onThemeToggled, onMinimizeToTrayToggled),
                         BuildKernelCard(locale, kernel, codecText, kernelPathInput, ipLookupInput, savingKernelSettings, onKernelPathChanged, onIpLookupChanged, onSaveSettings),
                         BuildAutomationCard(
                             locale,
@@ -184,17 +192,21 @@ internal static class SettingsPageView
     /// <param name="locale">当前语言代码。</param>
     /// <param name="languagePreference">语言偏好。</param>
     /// <param name="isDark">深色标记。</param>
+    /// <param name="minimizeToTrayOnClose">关闭时是否最小化至系统托盘。</param>
     /// <param name="languageOptions">可选语言项列表。</param>
     /// <param name="onLanguageChanged">语言切换回调。</param>
     /// <param name="onThemeToggled">主题切换回调。</param>
+    /// <param name="onMinimizeToTrayToggled">系统托盘偏好切换回调。</param>
     /// <returns>卡片节点。</returns>
     private static Div BuildAppearanceCard(
         string locale,
         string languagePreference,
         bool isDark,
+        bool minimizeToTrayOnClose,
         List<ArcSelectOption> languageOptions,
         Action<string> onLanguageChanged,
-        Action<bool> onThemeToggled)
+        Action<bool> onThemeToggled,
+        Action<bool> onMinimizeToTrayToggled)
     {
         return new Div
         {
@@ -291,6 +303,34 @@ internal static class SettingsPageView
                                         },
                                     ],
                                 },
+                            ],
+                        },
+                        new Div
+                        {
+                            Class = "isles-field",
+                            Children =
+                            [
+                                new Text(ShellLocalization.T(locale, "settings.appearance.closeBehaviorLabel")) { Class = "isles-field-label" },
+                                new Div
+                                {
+                                    Class = "isles-segmented",
+                                    Children =
+                                    [
+                                        new Div
+                                        {
+                                            Class = !minimizeToTrayOnClose ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
+                                            OnClick = _ => onMinimizeToTrayToggled(false),
+                                            Children = [new Text(ShellLocalization.T(locale, "settings.appearance.closeExit"))],
+                                        },
+                                        new Div
+                                        {
+                                            Class = minimizeToTrayOnClose ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
+                                            OnClick = _ => onMinimizeToTrayToggled(true),
+                                            Children = [new Text(ShellLocalization.T(locale, "settings.appearance.closeTray"))],
+                                        },
+                                    ],
+                                },
+                                new Text(ShellLocalization.T(locale, "settings.appearance.closeBehaviorHint")) { Class = "isles-field-hint" },
                             ],
                         },
                     ],

@@ -54,4 +54,9 @@ public sealed record AppSettings
     /// 本地自动化控制 HTTP API 期望监听端口（<c>0</c> 表示自动选择随机空闲回环端口，范围为 <c>0..65535</c>）。
     /// </summary>
     public int AutomationApiPort { get; init; } = DefaultAutomationApiPort;
+
+    /// <summary>
+    /// 点击窗口关闭按钮时是否最小化隐藏到 Windows 系统托盘而非立即退出（默认关闭以保持优雅停机语义）。
+    /// </summary>
+    public bool MinimizeToTrayOnClose { get; init; }
 }

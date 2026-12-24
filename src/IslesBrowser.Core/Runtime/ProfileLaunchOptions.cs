@@ -23,12 +23,16 @@ namespace IslesBrowser.Core.Runtime;
 /// <param name="AdditionalStartupUrls">
 /// 可选本次启动额外打开的绝对 <c>http(s)://</c> 启动页列表（若为空则自动回退使用环境自身的 <see cref="BrowserProfile.StartupUrls"/>）。
 /// </param>
+/// <param name="AdditionalExtensionPaths">
+/// 可选本次启动额外挂载的本地已解压扩展目录绝对路径列表（将与环境自身的 <see cref="BrowserProfile.ExtensionPaths"/> 合并去重）。
+/// </param>
 public sealed record ProfileLaunchOptions(
     string? InitialUrl = null,
     bool? EnableRemoteDebugging = null,
     int? RemoteDebuggingPort = null,
     bool Headless = false,
-    IReadOnlyList<string>? AdditionalStartupUrls = null)
+    IReadOnlyList<string>? AdditionalStartupUrls = null,
+    IReadOnlyList<string>? AdditionalExtensionPaths = null)
 {
     /// <summary>
     /// 校验启动参数中的端口号、开关一致性与初始 URL / 附加启动页列表合法性，防止非法端口或命令行开关注入。
@@ -56,5 +60,6 @@ public sealed record ProfileLaunchOptions(
         }
 
         _ = ProfileStartupValidator.NormalizeStartupUrls(AdditionalStartupUrls);
+        _ = ProfileExtensionValidator.NormalizeExtensionPaths(AdditionalExtensionPaths);
     }
 }

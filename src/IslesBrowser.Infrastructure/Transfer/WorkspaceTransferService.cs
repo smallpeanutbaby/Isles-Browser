@@ -177,7 +177,8 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
                 profile.Notes,
                 profile.FingerprintOverrides,
                 profile.StartupUrls,
-                profile.Bookmarks).NormalizeAndValidate();
+                profile.Bookmarks,
+                profile.ExtensionPaths).NormalizeAndValidate();
             validatedProfiles.Add((profile.ProxyId, draft));
         }
 
@@ -191,7 +192,8 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
                 tpl.DefaultGroupName,
                 tpl.FingerprintOverrides,
                 tpl.StartupUrls,
-                tpl.Bookmarks).NormalizeAndValidate();
+                tpl.Bookmarks,
+                tpl.ExtensionPaths).NormalizeAndValidate();
             validatedTemplates.Add(tplDraft);
         }
 

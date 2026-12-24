@@ -123,4 +123,16 @@ public interface IProfileRepository
         IReadOnlyCollection<Guid> profileIds,
         string? groupName,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在单个写事务内批量更新指定环境集合绑定的本地已解压扩展目录列表（传 <see langword="null"/> 或空集合表示清空扩展）。
+    /// </summary>
+    /// <param name="profileIds">待更新的环境标识集合。</param>
+    /// <param name="extensionPaths">目标本地已解压扩展目录列表或 <see langword="null"/>。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>实际更新成功的环境行数。</returns>
+    Task<int> BulkUpdateExtensionsAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        IReadOnlyList<string>? extensionPaths,
+        CancellationToken cancellationToken = default);
 }

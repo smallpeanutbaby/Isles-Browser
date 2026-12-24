@@ -8,7 +8,7 @@
 
 <p>
   <a href="patches/CHROMIUM_VERSION"><img src="https://img.shields.io/badge/Chromium-159.0.8154.59-4285F4?style=flat-square&logo=googlechrome&logoColor=white" alt="Chromium 159.0.8154.59" /></a>
-  <a href="patches/series"><img src="https://img.shields.io/badge/Patches-56%20Total%20(41%20BSD--3%20%2B%2015%20Isles)-0F766E?style=flat-square&logo=git&logoColor=white" alt="56 Patches" /></a>
+  <a href="patches/series"><img src="https://img.shields.io/badge/Patches-57%20Total%20(41%20BSD--3%20%2B%2016%20Isles)-0F766E?style=flat-square&logo=git&logoColor=white" alt="57 Patches" /></a>
   <img src="https://img.shields.io/badge/Widevine-Never%20Bundled-18181B?style=flat-square" alt="No Widevine" />
   <img src="https://img.shields.io/badge/FFmpeg-Dynamic%20(ffmpeg.dll)-16A34A?style=flat-square" alt="Dynamic FFmpeg" />
 </p>
@@ -26,7 +26,7 @@
 | `patches/CHROMIUM_VERSION` | Pinned upstream Chromium tag (`159.0.8154.59`) |
 | `patches/series` | Exact patch application order |
 | `patches/fury/` | Unmodified BSD-3-Clause patch series from Fury `core/patches/` (v0.10.3, commit `2b6f9c9d`); license in `patches/fury/LICENSE`. `0900-branding.patch` and `0033-client-rects.patch` are intentionally excluded from `series`. |
-| `patches/isles/` | Isles Browser branding (`isles-0020-branding.patch`, `isles-0023-app-icon.patch`) and hardening patches (fail-closed validation, anonymous pipe config, WebRTC UDP gate, typeface font filter, persona voices, WebGPU consistency, glyph-advance noise, exit code 78, Chromium 159 Z-order fix) |
+| `patches/isles/` | Isles Browser branding (`isles-0020-branding.patch`, `isles-0023-app-icon.patch`) and hardening patches (fail-closed validation, anonymous pipe config, WebRTC UDP gate, typeface font filter, persona voices, WebGPU consistency, glyph-advance noise, exit code 78, Chromium 159 Z-order fix, and Windows renderer CIG `ffmpeg.dll` `AllowExtraDll` patch `isles-0024`) |
 | `args/windows-x64-oss.gn` | Open-source codecs only (`proprietary_codecs = false`, `ffmpeg_branding = "Chromium"`) |
 | `args/windows-x64-full.gn` | Full H.264/AAC compatibility for local/personal builds (`proprietary_codecs = true`, `ffmpeg_branding = "Chrome"`) |
 | `scripts/` | Patch application, config key validation, Chromium fetch, build, and local kernel sync scripts |
@@ -48,7 +48,7 @@
 
 ```mermaid
 flowchart LR
-    FETCH["1. fetch-chromium.ps1<br/>Pin 159.0.8154.59"] --> APPLY["2. apply-patches.ps1<br/>56 Patches + Ledger SHA256"]
+    FETCH["1. fetch-chromium.ps1<br/>Pin 159.0.8154.59"] --> APPLY["2. apply-patches.ps1<br/>57 Patches + Ledger SHA256"]
     APPLY --> CHECK["3. check-config-keys.ps1<br/>75 Rules / 67 Keys Parity"]
     CHECK --> BUILD["4. build.ps1<br/>windows-x64-oss / full"]
     BUILD --> SYNC["5. sync-kernel.ps1<br/>Staged Validation → kernel/current"]

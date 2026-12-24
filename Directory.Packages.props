@@ -20,7 +20,8 @@
     <!-- 编译期代码与注释规范检查（MIT，仅构建期生效） -->
     <PackageVersion Include="StyleCop.Analyzers" Version="1.2.0-beta.556" />
 
-    <!-- 单元测试（仅测试工程引用） -->
+    <!-- 单元测试与代码覆盖率（仅测试工程引用，不随发行产物分发） -->
+    <PackageVersion Include="coverlet.collector" Version="6.0.4" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.3.0" />
     <PackageVersion Include="xunit.v3" Version="3.2.2" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />

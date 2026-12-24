@@ -352,6 +352,12 @@ public sealed class ProfileSessionManager : IProfileLauncher
                     }
 
                     var effectiveStartupUrls = ResolveEffectiveStartupUrls(initialUrl, options?.AdditionalStartupUrls, profile.StartupUrls);
+                    var effectiveExtensions = ProfileExtensionValidator.NormalizeExtensionPaths(
+                        (profile.ExtensionPaths ?? []).Concat(options?.AdditionalExtensionPaths ?? []));
+                    if (!ProfileExtensionValidator.ValidateExistingExtensionDirectories(effectiveExtensions, out var extensionError))
+                    {
+                        return new ProfileLaunchResult(false, null, extensionError);
+                    }
 
                     effectiveCt.ThrowIfCancellationRequested();
                     if (IsShuttingDownOrDisposed())
@@ -367,7 +373,18 @@ public sealed class ProfileSessionManager : IProfileLauncher
                     // 4. 创建子进程前先落盘启动未完成标记，拉起内核后立即强一致登记子进程 PID（任何登记 I/O 失败均不得静默报成功）。
                     profileLease.MarkLaunching();
 
-                    process = effectiveStartupUrls is { Count: > 1 }
+                    process = effectiveExtensions is { Count: > 0 }
+                        ? _processLauncher.StartWithPipes(
+                            kernel.ExecutablePath,
+                            userDataDir,
+                            fingerprintJson,
+                            osCryptKey,
+                            relay?.Port,
+                            effectiveStartupUrls,
+                            requestedCdpPort,
+                            headless,
+                            effectiveExtensions)
+                        : effectiveStartupUrls is { Count: > 1 }
                         ? _processLauncher.StartWithPipes(
                             kernel.ExecutablePath,
                             userDataDir,

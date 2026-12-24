@@ -383,6 +383,38 @@ public sealed class McpServer
                         }
                     }
 
+                    var newExtensionPaths = existing.ExtensionPaths;
+                    if (args.HasValue && args.Value.TryGetProperty("extensionPaths", out var extEl))
+                    {
+                        if (extEl.ValueKind == JsonValueKind.Null)
+                        {
+                            newExtensionPaths = null;
+                        }
+                        else if (extEl.ValueKind == JsonValueKind.String)
+                        {
+                            newExtensionPaths = ProfileExtensionValidator.ParseExtensionPathsText(extEl.GetString());
+                        }
+                        else if (extEl.ValueKind == JsonValueKind.Array)
+                        {
+                            var list = new List<string>();
+                            foreach (var item in extEl.EnumerateArray())
+                            {
+                                if (item.ValueKind != JsonValueKind.String)
+                                {
+                                    throw new ArgumentException("Each entry in 'extensionPaths' must be a string.");
+                                }
+
+                                list.Add(item.GetString()!);
+                            }
+
+                            newExtensionPaths = ProfileExtensionValidator.NormalizeExtensionPaths(list);
+                        }
+                        else
+                        {
+                            throw new ArgumentException("Argument 'extensionPaths' must be a string array, newline string, or null.");
+                        }
+                    }
+
                     if (apiClient is not null)
                     {
                         var updated = await apiClient.UpdateProfileAsync(
@@ -396,6 +428,7 @@ public sealed class McpServer
                                 FingerprintOverrides = newOverrides,
                                 StartupUrls = newStartupUrls,
                                 Bookmarks = existing.Bookmarks,
+                                ExtensionPaths = newExtensionPaths,
                                 ExpectedUpdatedAt = existing.UpdatedAt,
                             },
                             ct).ConfigureAwait(false);
@@ -408,7 +441,7 @@ public sealed class McpServer
                     var localUpdated = await _services.GetRequiredService<IProfileRepository>()
                         .UpdateAsync(
                             profileId,
-                            new ProfileDraft(newName, newGroup, newProxyId, newNotes, newOverrides, newStartupUrls, existing.Bookmarks),
+                            new ProfileDraft(newName, newGroup, newProxyId, newNotes, newOverrides, newStartupUrls, existing.Bookmarks, newExtensionPaths),
                             existing.UpdatedAt,
                             ct)
                         .ConfigureAwait(false);
@@ -966,6 +999,7 @@ public sealed class McpServer
                 ("proxyId", "string|null", "Optional proxy GUID (empty string or null clears proxy back to direct).", false),
                 ("notes", "string|null", "Optional updated notes (empty string or null clears notes).", false),
                 ("startupUrls", "string|string[]|null", "Optional startup http(s):// URLs (newline-separated string, string array, or null to clear).", false),
+                ("extensionPaths", "string|string[]|null", "Optional unpacked local browser extension directory paths (newline-separated string, string array, or null to clear).", false),
                 ("fingerprintOverrides", "object|string|null", "Optional FingerprintOverrides JSON object, JSON string, or null to clear overrides.", false),
             ]);
             WriteToolDef(writer, "isles_delete_profile", "Delete a stopped browser profile and clean up its isolated local user-data directory.", [

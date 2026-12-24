@@ -239,4 +239,20 @@ internal static partial class DesktopLog
     /// <param name="exception">关联异常。</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Controlled CDP window synchronizer operation failed")]
     public static partial void WindowSyncFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录持久化系统托盘偏好失败。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">IO 异常。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to persist system tray preference")]
+    public static partial void PersistTrayPreferenceFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录自动化任务中心加载或执行操作失败。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Automation task center operation failed")]
+    public static partial void AutomationTaskCenterFailed(ILogger logger, Exception exception);
 }

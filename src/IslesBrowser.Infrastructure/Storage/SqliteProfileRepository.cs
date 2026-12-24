@@ -30,7 +30,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks
+            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks, extension_paths_json
             FROM profiles
             ORDER BY created_at DESC, name ASC;
             """;
@@ -51,7 +51,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks
+            SELECT id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks, extension_paths_json
             FROM profiles
             WHERE id = $id;
             """;
@@ -98,6 +98,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         var serializedOverrides = clean.FingerprintOverrides?.Serialize();
         var serializedUrls = ProfileStartupValidator.SerializeStartupUrls(clean.StartupUrls);
         var serializedBookmarks = ProfileStartupValidator.SerializeBookmarks(clean.Bookmarks);
+        var serializedExtensions = ProfileExtensionValidator.SerializeExtensionPaths(clean.ExtensionPaths);
 
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var tx = conn.BeginTransaction(deferred: false);
@@ -135,9 +136,10 @@ public sealed class SqliteProfileRepository : IProfileRepository
                     fingerprint_overrides = $fingerprint_overrides,
                     startup_urls = $startup_urls,
                     bookmarks = $bookmarks,
+                    extension_paths_json = $extension_paths_json,
                     updated_at = $updated_at
                 WHERE id = $id AND updated_at = $expected_updated_at
-                RETURNING id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks;
+                RETURNING id, name, group_name, proxy_id, notes, created_at, updated_at, fingerprint_overrides, startup_urls, bookmarks, extension_paths_json;
                 """;
             cmd.Parameters.AddWithValue("$id", id.ToString("D"));
             cmd.Parameters.AddWithValue("$expected_updated_at", currentUpdatedAtText);
@@ -148,6 +150,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
             cmd.Parameters.AddWithValue("$fingerprint_overrides", (object?)serializedOverrides ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$startup_urls", (object?)serializedUrls ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$bookmarks", (object?)serializedBookmarks ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$extension_paths_json", (object?)serializedExtensions ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$updated_at", nextUpdatedAt.ToString("O", CultureInfo.InvariantCulture));
 
             BrowserProfile updated;
@@ -311,6 +314,59 @@ public sealed class SqliteProfileRepository : IProfileRepository
         }
     }
 
+    /// <inheritdoc />
+    public async Task<int> BulkUpdateExtensionsAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        IReadOnlyList<string>? extensionPaths,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        var serializedExtensions = ProfileExtensionValidator.SerializeExtensionPaths(extensionPaths);
+        var uniqueIds = profileIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        if (uniqueIds.Count == 0)
+        {
+            return 0;
+        }
+
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            var affected = 0;
+            foreach (var profileId in uniqueIds)
+            {
+                var currentText = await ReadUpdatedAtTextAsync(conn, tx, profileId, cancellationToken).ConfigureAwait(false);
+                if (currentText is null)
+                {
+                    continue;
+                }
+
+                var current = DateTimeOffset.Parse(currentText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+                var next = DateTimeOffset.UtcNow;
+                if (next <= current)
+                {
+                    next = current.AddTicks(1);
+                }
+
+                await using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE profiles SET extension_paths_json = $ext, updated_at = $updated_at WHERE id = $id;";
+                cmd.Parameters.AddWithValue("$id", profileId.ToString("D"));
+                cmd.Parameters.AddWithValue("$ext", (object?)serializedExtensions ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$updated_at", next.ToString("O", CultureInfo.InvariantCulture));
+                affected += await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return affected;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
     /// <summary>
     /// 在调用方提供的连接与可选事务上插入单条浏览器环境记录（供跨仓储原子导入复用）。
     /// </summary>
@@ -341,6 +397,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         var serializedOverrides = clean.FingerprintOverrides?.Serialize();
         var serializedUrls = ProfileStartupValidator.SerializeStartupUrls(clean.StartupUrls);
         var serializedBookmarks = ProfileStartupValidator.SerializeBookmarks(clean.Bookmarks);
+        var serializedExtensions = ProfileExtensionValidator.SerializeExtensionPaths(clean.ExtensionPaths);
         if (clean.ProxyId is Guid proxyId)
         {
             await EnsureProxyExistsAsync(conn, transaction, proxyId, cancellationToken).ConfigureAwait(false);
@@ -352,8 +409,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
-            INSERT INTO profiles (id, name, group_name, proxy_id, notes, fingerprint_overrides, startup_urls, bookmarks, created_at, updated_at)
-            VALUES ($id, $name, $group_name, $proxy_id, $notes, $fingerprint_overrides, $startup_urls, $bookmarks, $created_at, $updated_at);
+            INSERT INTO profiles (id, name, group_name, proxy_id, notes, fingerprint_overrides, startup_urls, bookmarks, extension_paths_json, created_at, updated_at)
+            VALUES ($id, $name, $group_name, $proxy_id, $notes, $fingerprint_overrides, $startup_urls, $bookmarks, $extension_paths_json, $created_at, $updated_at);
             """;
         cmd.Parameters.AddWithValue("$id", id.ToString("D"));
         cmd.Parameters.AddWithValue("$name", clean.Name);
@@ -363,6 +420,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         cmd.Parameters.AddWithValue("$fingerprint_overrides", (object?)serializedOverrides ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$startup_urls", (object?)serializedUrls ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$bookmarks", (object?)serializedBookmarks ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$extension_paths_json", (object?)serializedExtensions ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$created_at", now.ToString("O", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$updated_at", now.ToString("O", CultureInfo.InvariantCulture));
         try
@@ -374,7 +432,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
             throw new ProxyReferenceNotFoundException(missingProxyId);
         }
 
-        return new BrowserProfile(id, clean.Name, clean.GroupName, clean.ProxyId, clean.Notes, now, now, clean.FingerprintOverrides, clean.StartupUrls, clean.Bookmarks);
+        return new BrowserProfile(id, clean.Name, clean.GroupName, clean.ProxyId, clean.Notes, now, now, clean.FingerprintOverrides, clean.StartupUrls, clean.Bookmarks, clean.ExtensionPaths);
     }
 
     /// <summary>在活动事务内读取指定环境的原始 <c>updated_at</c> 文本。</summary>
@@ -444,7 +502,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = transaction;
         cmd.CommandText = """
-            SELECT id, name, group_name, proxy_id, notes, fingerprint_overrides, startup_urls, bookmarks
+            SELECT id, name, group_name, proxy_id, notes, fingerprint_overrides, startup_urls, bookmarks, extension_paths_json
             FROM profiles
             ORDER BY created_at DESC, name ASC;
             """;
@@ -461,7 +519,8 @@ public sealed class SqliteProfileRepository : IProfileRepository
             var overrides = reader.IsDBNull(5) ? null : FingerprintOverrides.Deserialize(reader.GetString(5));
             var startupUrls = reader.IsDBNull(6) ? null : ProfileStartupValidator.DeserializeStartupUrls(reader.GetString(6));
             var bookmarks = reader.IsDBNull(7) ? null : ProfileStartupValidator.DeserializeBookmarks(reader.GetString(7));
-            result.Add(new ProfileTransferRecord(id, name, groupName, proxyId, notes, overrides, startupUrls, bookmarks));
+            var extensions = reader.IsDBNull(8) ? null : ProfileExtensionValidator.DeserializeExtensionPaths(reader.GetString(8));
+            result.Add(new ProfileTransferRecord(id, name, groupName, proxyId, notes, overrides, startupUrls, bookmarks, extensions));
         }
 
         return result;
@@ -488,6 +547,7 @@ public sealed class SqliteProfileRepository : IProfileRepository
         var overrides = reader.IsDBNull(7) ? null : FingerprintOverrides.Deserialize(reader.GetString(7));
         var startupUrls = reader.IsDBNull(8) ? null : ProfileStartupValidator.DeserializeStartupUrls(reader.GetString(8));
         var bookmarks = reader.IsDBNull(9) ? null : ProfileStartupValidator.DeserializeBookmarks(reader.GetString(9));
-        return new BrowserProfile(id, name, groupName, proxyId, notes, createdAt, updatedAt, overrides, startupUrls, bookmarks);
+        var extensions = reader.IsDBNull(10) ? null : ProfileExtensionValidator.DeserializeExtensionPaths(reader.GetString(10));
+        return new BrowserProfile(id, name, groupName, proxyId, notes, createdAt, updatedAt, overrides, startupUrls, bookmarks, extensions);
     }
 }

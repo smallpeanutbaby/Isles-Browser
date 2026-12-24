@@ -96,6 +96,10 @@ public static class AutomationApiModels
         [JsonPropertyName("bookmarks")]
         public IReadOnlyList<ProfileBookmark>? Bookmarks { get; init; }
 
+        /// <summary>可选该环境隔离挂载的本地已解压扩展目录绝对路径列表。</summary>
+        [JsonPropertyName("extensionPaths")]
+        public IReadOnlyList<string>? ExtensionPaths { get; init; }
+
         /// <summary>可选乐观并发版本令牌（仅 <c>PUT /api/v1/profiles/{id}</c> 生效，不匹配时返回 <c>409 Conflict</c>）。</summary>
         [JsonPropertyName("expectedUpdatedAt")]
         public DateTimeOffset? ExpectedUpdatedAt { get; init; }
@@ -137,6 +141,18 @@ public static class AutomationApiModels
         public string? GroupName { get; init; }
     }
 
+    /// <summary>表示批量绑定或清空环境隔离扩展目录请求体。</summary>
+    public sealed record BulkAssignExtensionsRequest
+    {
+        /// <summary>待更新的环境标识集合。</summary>
+        [JsonPropertyName("profileIds")]
+        public IReadOnlyList<Guid> ProfileIds { get; init; } = [];
+
+        /// <summary>目标本地已解压扩展目录列表（<see langword="null"/> 或空表示清除）。</summary>
+        [JsonPropertyName("extensionPaths")]
+        public IReadOnlyList<string>? ExtensionPaths { get; init; }
+    }
+
     /// <summary>表示批量更新操作影响行数响应体。</summary>
     /// <param name="UpdatedCount">实际更新的环境行数。</param>
     public sealed record BulkUpdateResponse(
@@ -168,6 +184,10 @@ public static class AutomationApiModels
         /// <summary>可选预置书签列表。</summary>
         [JsonPropertyName("bookmarks")]
         public IReadOnlyList<ProfileBookmark>? Bookmarks { get; init; }
+
+        /// <summary>可选模板预置的本地已解压扩展目录绝对路径列表。</summary>
+        [JsonPropertyName("extensionPaths")]
+        public IReadOnlyList<string>? ExtensionPaths { get; init; }
     }
 
     /// <summary>表示环境模板列表响应体。</summary>
@@ -275,6 +295,10 @@ public static class AutomationApiModels
         /// <summary>可选本次启动额外打开的绝对 <c>http(s)://</c> 启动页列表。</summary>
         [JsonPropertyName("startupUrls")]
         public IReadOnlyList<string>? StartupUrls { get; init; }
+
+        /// <summary>可选本次启动额外隔离挂载的本地已解压扩展目录绝对路径列表。</summary>
+        [JsonPropertyName("extensionPaths")]
+        public IReadOnlyList<string>? ExtensionPaths { get; init; }
     }
 
     /// <summary>表示一键窗口排布请求体。</summary>

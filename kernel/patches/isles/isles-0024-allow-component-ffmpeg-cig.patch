@@ -1,0 +1,37 @@
+From: Isles Browser Contributors
+Subject: Allow sibling component ffmpeg.dll under Windows startup CIG
+
+Isles Browser builds with is_component_build = false and
+is_component_ffmpeg = true so LGPL ffmpeg.dll remains dynamically linked
+as an independent component while keeping Chromium's full sandbox and
+Code Integrity Guard (MITIGATION_FORCE_MS_SIGNED_BINS) enabled.
+
+Without explicitly allowing sibling ffmpeg.dll via TargetConfig::AllowExtraDll,
+Windows startup CIG rejects unsigned ffmpeg.dll (0x241) in sandboxed
+renderer and service processes. Mirror Chromium's own AllowExtraDll pattern
+used for chrome_elf.dll, chrome.dll, and WebNN accelerator DLLs so ffmpeg.dll
+loads cleanly without weakening the sandbox or disabling CIG.
+
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+index 707b343a62..9c4f1d2e81 100644
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -5654,6 +5654,18 @@ bool ChromeContentBrowserClient::PreSpawnChild(
+     return false;
+   }
+ 
++  // Isles Browser: component FFmpeg builds (is_component_ffmpeg = true with
++  // is_component_build = false) link chrome.dll against standalone ffmpeg.dll.
++  // Allow loading the sibling ffmpeg.dll under startup Code Integrity Guard so
++  // sandboxed child processes start cleanly without disabling CIG or sandbox.
++  const base::FilePath ffmpeg_path = GetModulePath(L"ffmpeg.dll");
++  if (base::PathExists(ffmpeg_path)) {
++    result = config->AllowExtraDll(ffmpeg_path.value());
++    if (result != sandbox::SBOX_ALL_OK) {
++      return false;
++    }
++  }
++
+   // Allow loading the WebNN WebGPU accelerator for renderers when the feature
+   // is enabled.
+ #if BUILDFLAG(WEBNN_USE_WEBGPU_ACCELERATOR)

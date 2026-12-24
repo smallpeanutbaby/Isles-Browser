@@ -215,6 +215,60 @@ public sealed class CdpActionsAndWindowSyncTests
             sync.BroadcastAsync(new WindowSyncAction { Kind = WindowSyncActionKind.Scroll, DeltaY = 10 }, cancellationToken: ct));
     }
 
+    /// <summary>
+    /// 回归测试（#2 P2-4 加固）：验证 <see cref="CdpWindowSynchronizer"/> 对页面镜像事件与显式广播均强制执行单字段长度上限
+    /// 及单轮 64 KB UTF-8 字节预算，超限事件按受控原因丢弃且绝不放大内存或队列。
+    /// </summary>
+    [Fact]
+    public void CdpWindowSynchronizer_EnforcesPerFieldLengthAndTotalPayloadByteBudget()
+    {
+        var oversizedSelector = "#" + new string('a', CdpWindowSynchronizer.MaxSelectorLength + 32);
+        var oversizedText = new string('x', CdpWindowSynchronizer.MaxTypeTextLength + 128);
+        var oversizedUrl = "https://example.com/" + new string('u', CdpWindowSynchronizer.MaxUrlLength + 64);
+        var validText = new string('v', 3000);
+
+        // 1. ValidateActionBounds 必须拦截超长 selector / text / url / expression
+        Assert.Throws<ArgumentException>(() => CdpWindowSynchronizer.ValidateActionBounds(
+            new WindowSyncAction { Kind = WindowSyncActionKind.ClickSelector, Selector = oversizedSelector }));
+        Assert.Throws<ArgumentException>(() => CdpWindowSynchronizer.ValidateActionBounds(
+            new WindowSyncAction { Kind = WindowSyncActionKind.Type, Selector = "#q", Text = oversizedText }));
+        Assert.Throws<ArgumentException>(() => CdpWindowSynchronizer.ValidateActionBounds(
+            new WindowSyncAction { Kind = WindowSyncActionKind.Navigate, Url = oversizedUrl }));
+        Assert.Throws<ArgumentException>(() => CdpWindowSynchronizer.ValidateActionBounds(
+            new WindowSyncAction { Kind = WindowSyncActionKind.Evaluate, Expression = new string('1', CdpWindowSynchronizer.MaxExpressionLength + 1) }));
+
+        // 2. ParseBoundedMirrorSnapshot：超长单字段丢弃，超 64KB 累计预算后截断，合法事件保留
+        var events = new List<object>
+        {
+            new { kind = "type", selector = oversizedSelector, text = "ok" },
+            new { kind = "type", selector = "#good", text = oversizedText },
+            new { kind = "clickRatio", rx = 0.5, ry = 0.25 },
+        };
+        for (var i = 0; i < 30; i++)
+        {
+            events.Add(new { kind = "type", selector = $"#f{i}", text = validText });
+        }
+
+        var json = JsonSerializer.Serialize(new { url = "https://example.com/ok", events });
+        using var doc = JsonDocument.Parse(json);
+        var (url, actions, dropped) = CdpWindowSynchronizer.ParseBoundedMirrorSnapshot(doc.RootElement, previousUrl: null);
+
+        Assert.Equal("https://example.com/ok", url);
+        Assert.True(dropped >= 2, "Oversized selector/text and over-budget events must be dropped.");
+        Assert.Contains(actions, a => a.Kind == WindowSyncActionKind.ClickRatio && Math.Abs((a.RatioX ?? 0) - 0.5) < 0.001);
+        Assert.DoesNotContain(actions, a => a.Selector == oversizedSelector);
+
+        var totalTextBytes = actions.Sum(a => Encoding.UTF8.GetByteCount(a.Selector ?? string.Empty) + Encoding.UTF8.GetByteCount(a.Text ?? string.Empty));
+        Assert.True(totalTextBytes <= CdpWindowSynchronizer.MaxDrainPayloadUtf8Bytes);
+
+        // 3. 超长页面 URL 必须被丢弃返回 null
+        var badUrlJson = JsonSerializer.Serialize(new { url = oversizedUrl, events = Array.Empty<object>() });
+        using var badUrlDoc = JsonDocument.Parse(badUrlJson);
+        var (badUrl, _, badDropped) = CdpWindowSynchronizer.ParseBoundedMirrorSnapshot(badUrlDoc.RootElement, previousUrl: null);
+        Assert.Null(badUrl);
+        Assert.True(badDropped >= 1);
+    }
+
     /// <summary>创建带指定回环 CDP 端口的运行会话快照。</summary>
     /// <param name="profileId">环境标识。</param>
     /// <param name="port">本地 CDP 端口。</param>

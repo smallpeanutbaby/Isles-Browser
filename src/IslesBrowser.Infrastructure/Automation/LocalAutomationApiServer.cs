@@ -941,7 +941,8 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     req.Notes,
                     req.FingerprintOverrides,
                     req.StartupUrls,
-                    req.Bookmarks).NormalizeAndValidate();
+                    req.Bookmarks,
+                    req.ExtensionPaths).NormalizeAndValidate();
 
                 if (draft.FingerprintOverrides is { IsEmpty: false })
                 {
@@ -956,7 +957,8 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                         now,
                         draft.FingerprintOverrides,
                         draft.StartupUrls,
-                        draft.Bookmarks);
+                        draft.Bookmarks,
+                        draft.ExtensionPaths);
                     var previewPersona = FingerprintPersonaGenerator.Generate(previewProfile, "159.0.8154.59");
                     var previewJson = FingerprintPersonaGenerator.ToKernelJson(previewPersona);
                     if (!FingerprintPersonaGenerator.ValidateKernelJson(previewJson, out var validationError))
@@ -1042,6 +1044,34 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
             return;
         }
 
+        if (segments.Length == 4 && segments[3] == "bulk-extensions")
+        {
+            if (!IsMethod(method, "POST"))
+            {
+                await WriteMethodNotAllowedAsync(stream, ct).ConfigureAwait(false);
+                return;
+            }
+
+            var req = DeserializeBody(body, AutomationApiJsonContext.Default.BulkAssignExtensionsRequest);
+            if (req is null || req.ProfileIds.Count == 0)
+            {
+                await WriteJsonErrorAsync(stream, "400 Bad Request", "Field 'profileIds' must contain at least one profile ID.", null, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            var normalizedExtensions = ProfileExtensionValidator.NormalizeExtensionPaths(req.ExtensionPaths);
+            using var bulkGuard = await _operationGate.AcquireManyAsync(req.ProfileIds, ct).ConfigureAwait(false);
+            var updatedCount = await _profiles.BulkUpdateExtensionsAsync(req.ProfileIds, normalizedExtensions, ct).ConfigureAwait(false);
+            await WriteJsonResponseAsync(
+                stream,
+                "200 OK",
+                new AutomationApiModels.BulkUpdateResponse(updatedCount),
+                AutomationApiJsonContext.Default.BulkUpdateResponse,
+                ct).ConfigureAwait(false);
+            return;
+        }
+
         if (!Guid.TryParse(segments[3], out var profileId))
         {
             await WriteJsonErrorAsync(stream, "400 Bad Request", "Invalid profile ID format.", null, ct).ConfigureAwait(false);
@@ -1088,7 +1118,8 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     req.Notes,
                     req.FingerprintOverrides,
                     req.StartupUrls,
-                    req.Bookmarks).NormalizeAndValidate();
+                    req.Bookmarks,
+                    req.ExtensionPaths).NormalizeAndValidate();
 
                 using var putGuard = await _operationGate.AcquireAsync(profileId, ct).ConfigureAwait(false);
                 try
@@ -1215,7 +1246,8 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     EnableRemoteDebugging: req.EnableCdp ?? true,
                     RemoteDebuggingPort: req.CdpPort,
                     Headless: req.Headless,
-                    AdditionalStartupUrls: req.StartupUrls);
+                    AdditionalStartupUrls: req.StartupUrls,
+                    AdditionalExtensionPaths: req.ExtensionPaths);
                 options.Validate();
 
                 using var launchGuard = await _operationGate.AcquireAsync(profileId, ct).ConfigureAwait(false);
@@ -1296,7 +1328,8 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     source.Notes,
                     clonedOverrides,
                     source.StartupUrls,
-                    source.Bookmarks).NormalizeAndValidate();
+                    source.Bookmarks,
+                    source.ExtensionPaths).NormalizeAndValidate();
                 var cloned = await _profiles.CreateAsync(cloneDraft, ct).ConfigureAwait(false);
                 await WriteJsonResponseAsync(
                     stream,
@@ -1925,7 +1958,8 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     req.DefaultGroupName,
                     req.FingerprintOverrides,
                     req.StartupUrls,
-                    req.Bookmarks).NormalizeAndValidate();
+                    req.Bookmarks,
+                    req.ExtensionPaths).NormalizeAndValidate();
                 var created = await _templates.CreateAsync(draft, ct).ConfigureAwait(false);
                 await WriteJsonResponseAsync(
                     stream,
@@ -1957,7 +1991,8 @@ public sealed class LocalAutomationApiServer : IAutomationApiHost
                     req.DefaultGroupName,
                     req.FingerprintOverrides,
                     req.StartupUrls,
-                    req.Bookmarks).NormalizeAndValidate();
+                    req.Bookmarks,
+                    req.ExtensionPaths).NormalizeAndValidate();
                 var updated = await _templates.UpdateAsync(templateId, draft, ct).ConfigureAwait(false);
                 await WriteJsonResponseAsync(
                     stream,

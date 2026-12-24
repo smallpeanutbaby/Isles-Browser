@@ -75,4 +75,37 @@ public interface IKernelProcessLauncher
             startupUrls is { Count: > 0 } ? startupUrls[0] : null,
             remoteDebuggingPort,
             headless);
+
+    /// <summary>
+    /// 支持一次性打开多条启动页并隔离挂载本地已解压扩展目录的管道启动重载；未重写时自动兼容回退至多启动页重载。
+    /// </summary>
+    /// <param name="executablePath">已验证的内核可执行文件路径。</param>
+    /// <param name="userDataDirectory">环境隔离资料目录。</param>
+    /// <param name="fingerprintJson">已通过预检的指纹人格 JSON 文本。</param>
+    /// <param name="osCryptKey">32 字节环境 Cookie 加密密钥。</param>
+    /// <param name="localSocks5Port">可选本机 SOCKS5 中继端口。</param>
+    /// <param name="startupUrls">有序且均已校验的绝对 <c>http(s)://</c> 启动页列表。</param>
+    /// <param name="remoteDebuggingPort">可选本地回环 CDP 调试端口。</param>
+    /// <param name="headless">是否以无头模式启动。</param>
+    /// <param name="extensionPaths">可选已通过 <c>manifest.json</c> 校验的本地已解压扩展目录列表。</param>
+    /// <returns>已启动的受管进程抽象句柄。</returns>
+    IKernelProcess StartWithPipes(
+        string executablePath,
+        string userDataDirectory,
+        string fingerprintJson,
+        byte[] osCryptKey,
+        int? localSocks5Port,
+        IReadOnlyList<string>? startupUrls,
+        int? remoteDebuggingPort,
+        bool headless,
+        IReadOnlyList<string>? extensionPaths) =>
+        StartWithPipes(
+            executablePath,
+            userDataDirectory,
+            fingerprintJson,
+            osCryptKey,
+            localSocks5Port,
+            startupUrls,
+            remoteDebuggingPort,
+            headless);
 }

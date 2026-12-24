@@ -39,6 +39,10 @@ public sealed class WorkspaceController
     private readonly IProxyHealthChecker? _proxyHealthChecker;
     private readonly IWindowLayoutService? _windowLayoutService;
     private readonly IWindowSynchronizer? _windowSynchronizer;
+    private readonly IAutomationScheduleRepository? _automationSchedules;
+    private readonly IAutomationReceiptStore? _automationReceipts;
+    private readonly IAutomationTaskRunner? _automationTaskRunner;
+    private readonly IAutomationScheduleBackgroundRunner? _automationScheduler;
     private readonly ILogger<WorkspaceController> _logger;
 
     /// <summary>
@@ -95,6 +99,18 @@ public sealed class WorkspaceController
     /// <param name="windowSynchronizer">
     /// 可选受控 CDP 多窗口同步器。
     /// </param>
+    /// <param name="automationSchedules">
+    /// 可选本地自动化定时任务仓储。
+    /// </param>
+    /// <param name="automationReceipts">
+    /// 可选自动化运行回执历史读取器。
+    /// </param>
+    /// <param name="automationTaskRunner">
+    /// 可选本地自动化脚本执行器。
+    /// </param>
+    /// <param name="automationScheduler">
+    /// 可选本机定时任务后台轮询调度器。
+    /// </param>
     public WorkspaceController(
         IProfileRepository profiles,
         IProxyRepository proxies,
@@ -112,7 +128,11 @@ public sealed class WorkspaceController
         IProfileTemplateRepository? templates = null,
         IProxyHealthChecker? proxyHealthChecker = null,
         IWindowLayoutService? windowLayoutService = null,
-        IWindowSynchronizer? windowSynchronizer = null)
+        IWindowSynchronizer? windowSynchronizer = null,
+        IAutomationScheduleRepository? automationSchedules = null,
+        IAutomationReceiptStore? automationReceipts = null,
+        IAutomationTaskRunner? automationTaskRunner = null,
+        IAutomationScheduleBackgroundRunner? automationScheduler = null)
     {
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _proxies = proxies ?? throw new ArgumentNullException(nameof(proxies));
@@ -130,6 +150,10 @@ public sealed class WorkspaceController
         _proxyHealthChecker = proxyHealthChecker;
         _windowLayoutService = windowLayoutService;
         _windowSynchronizer = windowSynchronizer;
+        _automationSchedules = automationSchedules;
+        _automationReceipts = automationReceipts;
+        _automationTaskRunner = automationTaskRunner;
+        _automationScheduler = automationScheduler;
         _logger = logger ?? NullLogger<WorkspaceController>.Instance;
     }
 
@@ -140,6 +164,27 @@ public sealed class WorkspaceController
     {
         add => _launcher.SessionsChanged += value;
         remove => _launcher.SessionsChanged -= value;
+    }
+
+    /// <summary>
+    /// 当后台自动化定时任务执行完毕时触发。
+    /// </summary>
+    public event EventHandler? AutomationScheduleExecuted
+    {
+        add
+        {
+            if (_automationScheduler is not null)
+            {
+                _automationScheduler.ScheduleExecuted += value;
+            }
+        }
+        remove
+        {
+            if (_automationScheduler is not null)
+            {
+                _automationScheduler.ScheduleExecuted -= value;
+            }
+        }
     }
 
     /// <summary>
@@ -324,6 +369,7 @@ public sealed class WorkspaceController
             FingerprintOverrides = clean.FingerprintOverrides,
             StartupUrls = clean.StartupUrls,
             Bookmarks = clean.Bookmarks,
+            ExtensionPaths = clean.ExtensionPaths,
         };
 
         var persona = FingerprintPersonaGenerator.Generate(candidateProfile, kernelVersion ?? "159.0.8154.59");
@@ -761,6 +807,29 @@ public sealed class WorkspaceController
     }
 
     /// <summary>
+    /// 原子持久化“关闭窗口时最小化到系统托盘”偏好，磁盘写盘失败时记录告警不阻断 UI。
+    /// </summary>
+    /// <param name="minimizeToTrayOnClose">是否启用关闭时最小化到托盘。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>持久化完成后的异步任务。</returns>
+    public async Task PersistMinimizeToTrayAsync(bool minimizeToTrayOnClose, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await _settingsStore.UpdateAsync(
+                current => current with { MinimizeToTrayOnClose = minimizeToTrayOnClose },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            DesktopLog.PersistTrayPreferenceFailed(_logger, ex);
+        }
+    }
+
+    /// <summary>
     /// 批量解析并导入多行代理文本。
     /// </summary>
     /// <param name="rawLines">
@@ -1004,7 +1073,8 @@ public sealed class WorkspaceController
             source.Notes,
             cloneOverrides,
             source.StartupUrls,
-            source.Bookmarks);
+            source.Bookmarks,
+            source.ExtensionPaths);
         var cloned = await _profiles.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
         var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
         DesktopLog.ProfileCloned(_logger, source.Id, cloned.Id);
@@ -1094,6 +1164,26 @@ public sealed class WorkspaceController
         ArgumentNullException.ThrowIfNull(profileIds);
         using var opGuard = await _operationGate.AcquireManyAsync(profileIds, cancellationToken).ConfigureAwait(false);
         var count = await _profiles.BulkUpdateGroupAsync(profileIds, groupName, cancellationToken).ConfigureAwait(false);
+        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (count, updated);
+    }
+
+    /// <summary>
+    /// 批量原子更新多个环境的独立本地未打包扩展目录列表并返回刷新后的环境列表。
+    /// </summary>
+    /// <param name="profileIds">待更新的环境标识集合。</param>
+    /// <param name="extensionPaths">目标未打包扩展目录列表（为空表示清空）。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>实际更新行数及刷新后的环境列表。</returns>
+    public async Task<(int UpdatedCount, IReadOnlyList<BrowserProfile> Profiles)> BulkUpdateExtensionsAsync(
+        IReadOnlyCollection<Guid> profileIds,
+        IReadOnlyList<string>? extensionPaths,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profileIds);
+        var normalized = ProfileExtensionValidator.NormalizeExtensionPaths(extensionPaths);
+        using var opGuard = await _operationGate.AcquireManyAsync(profileIds, cancellationToken).ConfigureAwait(false);
+        var count = await _profiles.BulkUpdateExtensionsAsync(profileIds, normalized, cancellationToken).ConfigureAwait(false);
         var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
         return (count, updated);
     }
@@ -1331,7 +1421,160 @@ public sealed class WorkspaceController
     }
 
     /// <summary>
-    /// 在客户端主窗口关闭时，限时优雅关闭全部受管浏览器窗口及本地代理中继。
+    /// 启动轻量级本机定时自动化任务后台轮询器（幂等；仅在桌面主界面挂载后激活）。
+    /// </summary>
+    public void StartAutomationScheduler() => _automationScheduler?.Start();
+
+    /// <summary>
+    /// 扫描本地 <c>artifacts/</c> 目录返回最近的自动化脚本与批量执行回执历史。
+    /// </summary>
+    /// <param name="maxCount">最多返回的回执条数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>按时间倒序排列的运行回执列表。</returns>
+    public Task<IReadOnlyList<AutomationRunRecord>> ListAutomationRunsAsync(
+        int maxCount = 50,
+        CancellationToken cancellationToken = default) =>
+        _automationReceipts is null
+            ? Task.FromResult<IReadOnlyList<AutomationRunRecord>>([])
+            : _automationReceipts.ListRecentRunsAsync(maxCount, cancellationToken);
+
+    /// <summary>
+    /// 列出全部本地自动化定时任务定义。
+    /// </summary>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>定时任务只读列表。</returns>
+    public Task<IReadOnlyList<AutomationSchedule>> ListAutomationSchedulesAsync(CancellationToken cancellationToken = default) =>
+        _automationSchedules is null
+            ? Task.FromResult<IReadOnlyList<AutomationSchedule>>([])
+            : _automationSchedules.ListAsync(cancellationToken);
+
+    /// <summary>
+    /// 创建一条本地自动化定时任务并返回刷新后的列表。
+    /// </summary>
+    /// <param name="draft">定时任务草稿。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>新建任务与最新列表。</returns>
+    public async Task<(AutomationSchedule Created, IReadOnlyList<AutomationSchedule> Schedules)> CreateAutomationScheduleAsync(
+        AutomationScheduleDraft draft,
+        CancellationToken cancellationToken = default)
+    {
+        if (_automationSchedules is null)
+        {
+            throw new InvalidOperationException("Automation schedule repository is not configured.");
+        }
+
+        var created = await _automationSchedules.CreateAsync(draft, cancellationToken).ConfigureAwait(false);
+        var updated = await _automationSchedules.ListAsync(cancellationToken).ConfigureAwait(false);
+        return (created, updated);
+    }
+
+    /// <summary>
+    /// 启用或暂停指定自动化定时任务并返回刷新后的列表。
+    /// </summary>
+    /// <param name="scheduleId">定时任务标识。</param>
+    /// <param name="enabled">目标启用状态。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>最新定时任务列表。</returns>
+    public async Task<IReadOnlyList<AutomationSchedule>> ToggleAutomationScheduleAsync(
+        Guid scheduleId,
+        bool enabled,
+        CancellationToken cancellationToken = default)
+    {
+        if (_automationSchedules is null)
+        {
+            return [];
+        }
+
+        var existing = await _automationSchedules.GetByIdAsync(scheduleId, cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Automation schedule '{scheduleId}' was not found.");
+        var draft = new AutomationScheduleDraft(
+            existing.Name,
+            existing.ScriptPath,
+            existing.TargetProfileId,
+            existing.TargetGroupName,
+            existing.IntervalMinutes,
+            existing.Headless,
+            enabled);
+        await _automationSchedules.UpdateAsync(scheduleId, draft, cancellationToken).ConfigureAwait(false);
+        return await _automationSchedules.ListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 删除指定自动化定时任务并返回刷新后的列表。
+    /// </summary>
+    /// <param name="scheduleId">定时任务标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>最新定时任务列表。</returns>
+    public async Task<IReadOnlyList<AutomationSchedule>> DeleteAutomationScheduleAsync(
+        Guid scheduleId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_automationSchedules is null)
+        {
+            return [];
+        }
+
+        await _automationSchedules.DeleteAsync(scheduleId, cancellationToken).ConfigureAwait(false);
+        return await _automationSchedules.ListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 立即对单个指定环境执行自动化脚本（支持从运行历史一键重跑），并返回执行结果及最新回执历史。
+    /// </summary>
+    /// <param name="scriptPath">目标脚本绝对路径。</param>
+    /// <param name="profileId">目标环境唯一标识。</param>
+    /// <param name="headless">是否无头运行。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>成功标记、退出码、摘要与最新回执历史。</returns>
+    public async Task<(bool Succeeded, int ExitCode, string Summary, IReadOnlyList<AutomationRunRecord> Runs)> RunAutomationScriptAsync(
+        string scriptPath,
+        Guid profileId,
+        bool headless = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (_automationTaskRunner is null && _automationScheduler is null)
+        {
+            throw new InvalidOperationException("Automation task runner is not configured.");
+        }
+
+        var (succeeded, exitCode, summary) = _automationScheduler is not null
+            ? await _automationScheduler
+                .RunScriptForProfileAsync(scriptPath, profileId, headless, cancellationToken)
+                .ConfigureAwait(false)
+            : await _automationTaskRunner!
+                .RunScriptForProfileAsync(scriptPath, profileId, headless, cancellationToken)
+                .ConfigureAwait(false);
+        var runs = await ListAutomationRunsAsync(50, cancellationToken).ConfigureAwait(false);
+        return (succeeded, exitCode, summary, runs);
+    }
+
+    /// <summary>
+    /// 立即触发执行指定定时任务（与定时轮询共享单飞闸门与停机追踪）并刷新任务状态与回执历史。
+    /// </summary>
+    /// <param name="scheduleId">定时任务标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>成功标记、退出码、摘要、最新任务列表与最新回执历史。</returns>
+    public async Task<(bool Succeeded, int ExitCode, string Summary, IReadOnlyList<AutomationSchedule> Schedules, IReadOnlyList<AutomationRunRecord> Runs)> RunAutomationScheduleNowAsync(
+        Guid scheduleId,
+        CancellationToken cancellationToken = default)
+    {
+        if (_automationSchedules is null || (_automationTaskRunner is null && _automationScheduler is null))
+        {
+            throw new InvalidOperationException("Automation task runner is not configured.");
+        }
+
+        var schedule = await _automationSchedules.GetByIdAsync(scheduleId, cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException($"Automation schedule '{scheduleId}' was not found.");
+        var (succeeded, exitCode, summary) = _automationScheduler is not null
+            ? await _automationScheduler.RunScheduleNowAsync(schedule, cancellationToken).ConfigureAwait(false)
+            : await _automationTaskRunner!.RunScheduleAsync(schedule, cancellationToken).ConfigureAwait(false);
+        var schedules = await _automationSchedules.ListAsync(cancellationToken).ConfigureAwait(false);
+        var runs = await ListAutomationRunsAsync(50, cancellationToken).ConfigureAwait(false);
+        return (succeeded, exitCode, summary, schedules, runs);
+    }
+
+    /// <summary>
+    /// 在客户端主窗口关闭时，限时优雅关闭定时调度器与在途手动脚本、多窗口同步器、自动化 API、全部受管浏览器窗口及本地代理中继。
     /// </summary>
     /// <returns>
     /// 全部受管会话停止（或超时收尾）后的异步任务。
@@ -1341,17 +1584,41 @@ public sealed class WorkspaceController
         using var cts = new CancellationTokenSource(ShutdownTimeout);
         try
         {
+            if (_automationScheduler is not null)
+            {
+                try
+                {
+                    await _automationScheduler.StopAsync(cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    DesktopLog.ShutdownTimedOut(_logger);
+                }
+            }
+
             if (_windowSynchronizer is not null)
             {
-                await _windowSynchronizer.StopAsync().ConfigureAwait(false);
+                try
+                {
+                    await _windowSynchronizer.StopAsync().WaitAsync(cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    DesktopLog.ShutdownTimedOut(_logger);
+                }
             }
+
+            using var fallbackCts = cts.IsCancellationRequested
+                ? new CancellationTokenSource(TimeSpan.FromSeconds(2))
+                : null;
+            var stopToken = fallbackCts?.Token ?? cts.Token;
 
             if (_automationApiHost is not null)
             {
-                await _automationApiHost.StopAsync(cts.Token).ConfigureAwait(false);
+                await _automationApiHost.StopAsync(stopToken).ConfigureAwait(false);
             }
 
-            await _launcher.StopAllAsync(cts.Token).ConfigureAwait(false);
+            await _launcher.StopAllAsync(stopToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

@@ -26,6 +26,9 @@ namespace IslesBrowser.Core.Environments;
 /// <param name="Bookmarks">
 /// 可选预置书签列表（最多 200 条）。
 /// </param>
+/// <param name="ExtensionPaths">
+/// 可选本地已解压扩展目录绝对路径列表（最多 20 条，启动时校验 <c>manifest.json</c> 后隔离挂载）。
+/// </param>
 public sealed record ProfileDraft(
     string Name,
     string? GroupName = null,
@@ -33,7 +36,8 @@ public sealed record ProfileDraft(
     string? Notes = null,
     FingerprintOverrides? FingerprintOverrides = null,
     IReadOnlyList<string>? StartupUrls = null,
-    IReadOnlyList<ProfileBookmark>? Bookmarks = null)
+    IReadOnlyList<ProfileBookmark>? Bookmarks = null,
+    IReadOnlyList<string>? ExtensionPaths = null)
 {
     /// <summary>
     /// 环境名称允许的最大字符数。
@@ -84,6 +88,7 @@ public sealed record ProfileDraft(
         var overrides = FingerprintOverrides?.NormalizeAndValidate();
         var startupUrls = ProfileStartupValidator.NormalizeStartupUrls(StartupUrls);
         var bookmarks = ProfileStartupValidator.NormalizeBookmarks(Bookmarks);
-        return new ProfileDraft(name, group, ProxyId, notes, overrides, startupUrls, bookmarks);
+        var extensionPaths = ProfileExtensionValidator.NormalizeExtensionPaths(ExtensionPaths);
+        return new ProfileDraft(name, group, ProxyId, notes, overrides, startupUrls, bookmarks, extensionPaths);
     }
 }

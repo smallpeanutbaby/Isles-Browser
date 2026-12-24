@@ -109,6 +109,26 @@ paths:
                 $ref: "#/components/schemas/BulkUpdateResponse"
         "400":
           $ref: "#/components/responses/ErrorResponse"
+  /api/v1/profiles/bulk-extensions:
+    post:
+      tags: [Profiles]
+      operationId: bulkAssignExtensions
+      summary: Atomically update isolated unpacked extension directory allowlists for multiple profiles
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BulkAssignExtensionsRequest"
+      responses:
+        "200":
+          description: Affected row count
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BulkUpdateResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/profiles/{id}:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
@@ -788,6 +808,10 @@ components:
           type: array
           nullable: true
           items: { $ref: "#/components/schemas/ProfileBookmark" }
+        ExtensionPaths:
+          type: array
+          nullable: true
+          items: { type: string }
     ProfileSessionInfo:
       type: object
       properties:
@@ -833,6 +857,10 @@ components:
           type: array
           nullable: true
           items: { $ref: "#/components/schemas/ProfileBookmark" }
+        extensionPaths:
+          type: array
+          nullable: true
+          items: { type: string }
         expectedUpdatedAt: { type: string, format: date-time, nullable: true }
     CloneProfileRequest:
       type: object
@@ -855,6 +883,17 @@ components:
           type: array
           items: { type: string, format: uuid }
         groupName: { type: string, nullable: true }
+    BulkAssignExtensionsRequest:
+      type: object
+      required: [profileIds]
+      properties:
+        profileIds:
+          type: array
+          items: { type: string, format: uuid }
+        extensionPaths:
+          type: array
+          nullable: true
+          items: { type: string }
     BulkUpdateResponse:
       type: object
       properties:
@@ -875,6 +914,10 @@ components:
           type: array
           nullable: true
           items: { type: string, format: uri }
+        extensionPaths:
+          type: array
+          nullable: true
+          items: { type: string }
     StopProfileRequest:
       type: object
       properties:
@@ -947,6 +990,10 @@ components:
           type: array
           nullable: true
           items: { $ref: "#/components/schemas/ProfileBookmark" }
+        ExtensionPaths:
+          type: array
+          nullable: true
+          items: { type: string }
         CreatedAt: { type: string, format: date-time }
         UpdatedAt: { type: string, format: date-time }
     UpsertTemplateRequest:
@@ -965,6 +1012,10 @@ components:
           type: array
           nullable: true
           items: { $ref: "#/components/schemas/ProfileBookmark" }
+        extensionPaths:
+          type: array
+          nullable: true
+          items: { type: string }
     TemplatesListResponse:
       type: object
       properties:

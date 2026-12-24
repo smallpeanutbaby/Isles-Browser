@@ -23,6 +23,7 @@ export interface BrowserProfile {
   FingerprintOverrides?: Record<string, unknown> | null;
   StartupUrls?: string[] | null;
   Bookmarks?: ProfileBookmark[] | null;
+  ExtensionPaths?: string[] | null;
 }
 
 export interface ProfileSessionInfo {
@@ -91,7 +92,8 @@ export class IslesClient {
   cloneProfile(id: string, req?: { name?: string; includeProxy?: boolean }): Promise<BrowserProfile>;
   bulkAssignProxy(profileIds: string[], proxyId?: string | null): Promise<{ updatedCount: number }>;
   bulkAssignGroup(profileIds: string[], groupName?: string | null): Promise<{ updatedCount: number }>;
-  launchProfile(id: string, req?: { initialUrl?: string; enableCdp?: boolean; cdpPort?: number; headless?: boolean; startupUrls?: string[] }): Promise<ProfileSessionInfo>;
+  bulkAssignExtensions(profileIds: string[], extensionPaths?: string[] | null): Promise<{ updatedCount: number }>;
+  launchProfile(id: string, req?: { initialUrl?: string; enableCdp?: boolean; cdpPort?: number; headless?: boolean; startupUrls?: string[]; extensionPaths?: string[] }): Promise<ProfileSessionInfo>;
   stopProfile(id: string, expectedSessionId?: string): Promise<{ stopped: boolean; status?: string | null; error?: string | null }>;
 
   listProxies(): Promise<{ proxies: Array<Record<string, unknown>> }>;

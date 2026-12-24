@@ -72,11 +72,41 @@ public sealed partial class RepositoryComplianceTests
         Assert.NotEmpty(entries);
         Assert.DoesNotContain("fury/0900-branding.patch", entries, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("isles/isles-0020-branding.patch", entries, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("isles/isles-0024-allow-component-ffmpeg-cig.patch", entries, StringComparer.OrdinalIgnoreCase);
+
+        var cigPatch = File.ReadAllText(Path.Combine(patchesDir, "isles", "isles-0024-allow-component-ffmpeg-cig.patch"));
+        Assert.Contains("AllowExtraDll", cigPatch, StringComparison.Ordinal);
+        Assert.Contains("ffmpeg.dll", cigPatch, StringComparison.Ordinal);
 
         foreach (var entry in entries)
         {
             var fullPath = Path.Combine(patchesDir, entry.Replace('/', Path.DirectorySeparatorChar));
             Assert.True(File.Exists(fullPath), $"Missing patch listed in series: {entry}");
+        }
+    }
+
+    /// <summary>
+    /// 验证全部 GitHub Actions 工作流的 <c>uses:</c> 引用均严格固定为 40 位完整提交 SHA（杜绝浮动 tag 供应链漂移）。
+    /// </summary>
+    [Fact]
+    public void GitHubWorkflows_PinAllActionsToFull40CharCommitSha()
+    {
+        var root = FindRepoRoot();
+        var workflowDir = Path.Combine(root, ".github", "workflows");
+        var files = Directory.GetFiles(workflowDir, "*.yml");
+        Assert.NotEmpty(files);
+
+        var usesRegex = WorkflowUsesRegex();
+        foreach (var file in files)
+        {
+            var content = File.ReadAllText(file);
+            var matches = usesRegex.Matches(content);
+            Assert.NotEmpty(matches);
+            foreach (Match m in matches)
+            {
+                var target = m.Groups[1].Value.Trim();
+                Assert.Matches(@"^[^@]+@[0-9a-f]{40}$", target);
+            }
         }
     }
 
@@ -178,6 +208,11 @@ public sealed partial class RepositoryComplianceTests
     /// </returns>
     [GeneratedRegex(@"alternate_cdm_storage_id_key\s*=\s*""[A-Za-z0-9+/_=-]{16,}""", RegexOptions.CultureInvariant)]
     private static partial Regex HardcodedCdmKeyAssignmentRegex();
+
+    /// <summary>匹配 GitHub Actions YAML 中的 <c>uses:</c> 行并提取目标动作引用（去除行尾注释）。</summary>
+    /// <returns>编译期生成的正则表达式实例。</returns>
+    [GeneratedRegex(@"^\s*-?\s*uses:\s*([^\s#]+)", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex WorkflowUsesRegex();
 
     /// <summary>
     /// 按行解析 GN 参数文件中的有效赋值（去除行首/行尾 <c>#</c> 注释），保留每个键出现过的全部赋值列表以便检查唯一性。

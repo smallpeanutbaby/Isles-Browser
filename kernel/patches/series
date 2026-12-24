@@ -64,3 +64,4 @@ isles/isles-0019-config-rejected-exit-78.patch
 isles/isles-0021-no-host-resolver-rules-warning.patch
 isles/isles-0022-profile-badge-z-order.patch
 isles/isles-0023-app-icon.patch
+isles/isles-0024-allow-component-ffmpeg-cig.patch

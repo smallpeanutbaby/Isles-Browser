@@ -34,6 +34,9 @@ internal static class ProxiesPageView
     /// <param name="searchQuery">
     /// 当前搜索关键字。
     /// </param>
+    /// <param name="searchInputRef">
+    /// 可选搜索输入框元素引用（供全局快捷键 <c>Ctrl+K</c> 聚焦）。
+    /// </param>
     /// <param name="onSearchChanged">
     /// 搜索框变更回调。
     /// </param>
@@ -65,6 +68,7 @@ internal static class ProxiesPageView
         IReadOnlySet<Guid> checkingIds,
         bool checkingAll,
         string searchQuery,
+        Ref<Element>? searchInputRef,
         Action<string> onSearchChanged,
         Action onRefresh,
         Action onCheckAll,
@@ -163,6 +167,7 @@ internal static class ProxiesPageView
                             [
                                 new ArcInput
                                 {
+                                    Ref = searchInputRef,
                                     Size = ControlSize.Small,
                                     Leading = new Icon(ArcIcons.Search) { Size = "14px" },
                                     Placeholder = ShellLocalization.T(locale, "proxies.searchPlaceholder"),

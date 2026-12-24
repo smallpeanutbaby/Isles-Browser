@@ -118,6 +118,29 @@ public sealed class AutomationApiClient : IDisposable
             cancellationToken);
 
     /// <summary>
+    /// 批量原子更新多个环境的独立本地扩展目录白名单（传 <see langword="null"/> 或空集合清空）。
+    /// </summary>
+    /// <param name="profileIds">待更新的环境标识集合。</param>
+    /// <param name="extensionPaths">目标未打包扩展目录列表。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>受影响行数响应。</returns>
+    public Task<AutomationApiModels.BulkUpdateResponse> BulkAssignExtensionsAsync(
+        IReadOnlyList<Guid> profileIds,
+        IReadOnlyList<string>? extensionPaths,
+        CancellationToken cancellationToken = default) =>
+        SendJsonAsync(
+            HttpMethod.Post,
+            "/api/v1/profiles/bulk-extensions",
+            new AutomationApiModels.BulkAssignExtensionsRequest
+            {
+                ProfileIds = profileIds,
+                ExtensionPaths = extensionPaths,
+            },
+            AutomationApiJsonContext.Default.BulkAssignExtensionsRequest,
+            AutomationApiJsonContext.Default.BulkUpdateResponse,
+            cancellationToken);
+
+    /// <summary>
     /// 删除已停止的隔离环境。
     /// </summary>
     /// <param name="profileId">环境标识。</param>

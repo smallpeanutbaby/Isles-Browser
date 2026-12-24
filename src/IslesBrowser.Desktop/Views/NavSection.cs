@@ -19,4 +19,9 @@ public enum NavSection
     /// 内核路径、本地存储与开源合规设置页。
     /// </summary>
     Settings = 2,
+
+    /// <summary>
+    /// 自动化任务中心（运行回执历史与本地定时任务）。
+    /// </summary>
+    Automation = 3,
 }

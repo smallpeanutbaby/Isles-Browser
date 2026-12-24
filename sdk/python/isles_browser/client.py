@@ -144,6 +144,9 @@ class IslesClient:
     def bulk_assign_group(self, profile_ids: list[str], group_name: str | None = None) -> dict[str, Any]:
         return self.request("POST", "/api/v1/profiles/bulk-group", {"profileIds": profile_ids, "groupName": group_name})
 
+    def bulk_assign_extensions(self, profile_ids: list[str], extension_paths: list[str] | None = None) -> dict[str, Any]:
+        return self.request("POST", "/api/v1/profiles/bulk-extensions", {"profileIds": profile_ids, "extensionPaths": extension_paths})
+
     def launch_profile(self, profile_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         return self.request("POST", f"/api/v1/profiles/{urllib.parse.quote(profile_id, safe='')}/launch", payload or {})
 

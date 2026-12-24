@@ -14,6 +14,7 @@ namespace IslesBrowser.Core.Environments;
 /// <param name="Bookmarks">可选预置书签列表。</param>
 /// <param name="CreatedAt">创建时间（UTC）。</param>
 /// <param name="UpdatedAt">最后更新时间（UTC）。</param>
+/// <param name="ExtensionPaths">可选模板预置的本地已解压扩展目录列表。</param>
 public sealed record ProfileTemplate(
     Guid Id,
     string Name,
@@ -23,4 +24,5 @@ public sealed record ProfileTemplate(
     IReadOnlyList<string>? StartupUrls,
     IReadOnlyList<ProfileBookmark>? Bookmarks,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    IReadOnlyList<string>? ExtensionPaths = null);

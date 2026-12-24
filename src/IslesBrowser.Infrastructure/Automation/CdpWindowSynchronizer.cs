@@ -1,8 +1,12 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Runtime;
+using IslesBrowser.Infrastructure.Logging;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace IslesBrowser.Infrastructure.Automation;
 
@@ -14,26 +18,51 @@ namespace IslesBrowser.Infrastructure.Automation;
 /// </summary>
 public sealed class CdpWindowSynchronizer : IWindowSynchronizer
 {
+    /// <summary>单条同步动作允许的最大 CSS 选择器字符长度。</summary>
+    internal const int MaxSelectorLength = 512;
+
+    /// <summary>单条输入同步动作允许的最大文本字符长度。</summary>
+    internal const int MaxTypeTextLength = 4096;
+
+    /// <summary>单条导航同步动作允许的最大 URL 字符长度。</summary>
+    internal const int MaxUrlLength = 2048;
+
+    /// <summary>单条显式脚本求值动作允许的最大表达式字符长度。</summary>
+    internal const int MaxExpressionLength = 16384;
+
+    /// <summary>单次轮询允许处理的事件条数上限。</summary>
+    internal const int MaxDrainEventsPerPoll = 64;
+
+    /// <summary>单次轮询全部事件合计允许的最大 UTF-8 字节预算（64 KB）。</summary>
+    internal const int MaxDrainPayloadUtf8Bytes = 65536;
+
     private const int PollIntervalMs = 160;
     private const string InstallAndDrainMasterScript = """
         (() => {
+          const MAX_EVENTS = 64;
+          const MAX_SEL = 512;
+          const MAX_TEXT = 4096;
+          const MAX_URL = 2048;
+          const MAX_QUEUE_CHARS = 32768;
           if (!window.__islesSyncInstalled) {
             window.__islesSyncInstalled = true;
             window.__islesSyncQueue = [];
-            const push = (evt) => {
-              if (window.__islesSyncQueue.length < 64) {
+            window.__islesSyncQueueChars = 0;
+            const push = (evt, cost) => {
+              if (window.__islesSyncQueue.length < MAX_EVENTS && (window.__islesSyncQueueChars + cost) <= MAX_QUEUE_CHARS) {
                 window.__islesSyncQueue.push(evt);
+                window.__islesSyncQueueChars += cost;
               }
             };
             document.addEventListener('click', (e) => {
               if (!e.isTrusted) return;
               const w = Math.max(1, window.innerWidth || 1);
               const h = Math.max(1, window.innerHeight || 1);
-              push({ kind: 'clickRatio', rx: Math.min(1, Math.max(0, e.clientX / w)), ry: Math.min(1, Math.max(0, e.clientY / h)) });
+              push({ kind: 'clickRatio', rx: Math.min(1, Math.max(0, e.clientX / w)), ry: Math.min(1, Math.max(0, e.clientY / h)) }, 32);
             }, true);
             document.addEventListener('wheel', (e) => {
               if (!e.isTrusted) return;
-              push({ kind: 'scroll', dx: Number(e.deltaX) || 0, dy: Number(e.deltaY) || 0 });
+              push({ kind: 'scroll', dx: Number(e.deltaX) || 0, dy: Number(e.deltaY) || 0 }, 32);
             }, { capture: true, passive: true });
             document.addEventListener('input', (e) => {
               if (!e.isTrusted) return;
@@ -42,15 +71,21 @@ public sealed class CdpWindowSynchronizer : IWindowSynchronizer
               let sel = '';
               if (t.id) sel = '#' + CSS.escape(t.id);
               else if (t.name) sel = t.tagName.toLowerCase() + '[name="' + String(t.name).replace(/"/g, '\\"') + '"]';
-              if (sel) push({ kind: 'type', selector: sel, text: String(t.value ?? '') });
+              const text = String(t.value ?? '');
+              if (sel && sel.length <= MAX_SEL && text.length <= MAX_TEXT) {
+                push({ kind: 'type', selector: sel, text }, sel.length + text.length + 24);
+              }
             }, true);
           }
           const drained = window.__islesSyncQueue.splice(0, window.__islesSyncQueue.length);
-          return { url: String(location.href || ''), events: drained };
+          window.__islesSyncQueueChars = 0;
+          const rawUrl = String(location.href || '');
+          return { url: rawUrl.length <= MAX_URL ? rawUrl : '', events: drained };
         })()
         """;
 
     private readonly IProfileLauncher _launcher;
+    private readonly ILogger<CdpWindowSynchronizer> _logger;
     private readonly Func<Guid, CancellationToken, Task>? _customPollLoop;
     private readonly Lock _gate = new();
     private Task _lifecycleTail = Task.CompletedTask;
@@ -68,8 +103,11 @@ public sealed class CdpWindowSynchronizer : IWindowSynchronizer
     /// 初始化受控 CDP 多窗口同步器。
     /// </summary>
     /// <param name="launcher">受管会话启动器（用于实时解析主从会话本地 CDP 端口）。</param>
-    public CdpWindowSynchronizer(IProfileLauncher launcher)
-        : this(launcher, customPollLoop: null)
+    /// <param name="logger">可选诊断日志记录器。</param>
+    public CdpWindowSynchronizer(
+        IProfileLauncher launcher,
+        ILogger<CdpWindowSynchronizer>? logger = null)
+        : this(launcher, customPollLoop: null, logger)
     {
     }
 
@@ -78,12 +116,15 @@ public sealed class CdpWindowSynchronizer : IWindowSynchronizer
     /// </summary>
     /// <param name="launcher">受管会话启动器。</param>
     /// <param name="customPollLoop">可选自定义后台轮询循环委托。</param>
+    /// <param name="logger">可选诊断日志记录器。</param>
     internal CdpWindowSynchronizer(
         IProfileLauncher launcher,
-        Func<Guid, CancellationToken, Task>? customPollLoop)
+        Func<Guid, CancellationToken, Task>? customPollLoop,
+        ILogger<CdpWindowSynchronizer>? logger = null)
     {
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         _customPollLoop = customPollLoop;
+        _logger = logger ?? NullLogger<CdpWindowSynchronizer>.Instance;
     }
 
     /// <inheritdoc />
@@ -206,6 +247,7 @@ public sealed class CdpWindowSynchronizer : IWindowSynchronizer
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(action);
+        ValidateActionBounds(action);
 
         Guid masterId;
         Guid[] followers;
@@ -486,57 +528,16 @@ public sealed class CdpWindowSynchronizer : IWindowSynchronizer
 
                 if (snapshot.ValueKind == JsonValueKind.Object)
                 {
-                    var currentUrl = snapshot.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String
-                        ? urlEl.GetString()
-                        : null;
-                    if (!string.IsNullOrWhiteSpace(currentUrl) &&
-                        lastUrl is not null &&
-                        !string.Equals(currentUrl, lastUrl, StringComparison.Ordinal) &&
-                        (currentUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                         currentUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                    var (nextUrl, actions, droppedCount) = ParseBoundedMirrorSnapshot(snapshot, lastUrl, _logger);
+                    if (nextUrl is not null)
                     {
-                        await BroadcastAsync(
-                            new WindowSyncAction { Kind = WindowSyncActionKind.Navigate, Url = currentUrl },
-                            includeMaster: false,
-                            ct).ConfigureAwait(false);
+                        lastUrl = nextUrl;
                     }
 
-                    lastUrl = currentUrl;
-
-                    if (snapshot.TryGetProperty("events", out var eventsEl) && eventsEl.ValueKind == JsonValueKind.Array)
+                    _ = droppedCount;
+                    foreach (var action in actions)
                     {
-                        foreach (var evt in eventsEl.EnumerateArray())
-                        {
-                            if (evt.ValueKind != JsonValueKind.Object)
-                            {
-                                continue;
-                            }
-
-                            var kind = evt.TryGetProperty("kind", out var kEl) ? kEl.GetString() : null;
-                            WindowSyncAction? action = kind switch
-                            {
-                                "clickRatio" when evt.TryGetProperty("rx", out var rxEl) && evt.TryGetProperty("ry", out var ryEl) &&
-                                                  rxEl.TryGetDouble(out var rx) && ryEl.TryGetDouble(out var ry)
-                                    => new WindowSyncAction { Kind = WindowSyncActionKind.ClickRatio, RatioX = rx, RatioY = ry },
-                                "scroll" when evt.TryGetProperty("dx", out var dxEl) && evt.TryGetProperty("dy", out var dyEl) &&
-                                              dxEl.TryGetDouble(out var dx) && dyEl.TryGetDouble(out var dy)
-                                    => new WindowSyncAction { Kind = WindowSyncActionKind.Scroll, DeltaX = dx, DeltaY = dy },
-                                "type" when evt.TryGetProperty("selector", out var sEl) && evt.TryGetProperty("text", out var tEl)
-                                    => new WindowSyncAction
-                                    {
-                                        Kind = WindowSyncActionKind.Type,
-                                        Selector = sEl.GetString(),
-                                        Text = tEl.GetString() ?? string.Empty,
-                                        ClearFirst = true,
-                                    },
-                                _ => null,
-                            };
-
-                            if (action is not null)
-                            {
-                                await BroadcastAsync(action, includeMaster: false, ct).ConfigureAwait(false);
-                            }
-                        }
+                        await BroadcastAsync(action, includeMaster: false, ct).ConfigureAwait(false);
                     }
                 }
             }
@@ -557,6 +558,218 @@ public sealed class CdpWindowSynchronizer : IWindowSynchronizer
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// 校验单条显式同步动作的字段长度与 UTF-8 字节上限，防止超大载荷通过多窗口同步放大。
+    /// </summary>
+    /// <param name="action">待广播同步动作。</param>
+    internal static void ValidateActionBounds(WindowSyncAction action)
+    {
+        if (action.Selector is { Length: > MaxSelectorLength })
+        {
+            throw new ArgumentException($"Sync action selector exceeds maximum length ({MaxSelectorLength} chars).", nameof(action));
+        }
+
+        if (action.Text is { Length: > MaxTypeTextLength })
+        {
+            throw new ArgumentException($"Sync action text exceeds maximum length ({MaxTypeTextLength} chars).", nameof(action));
+        }
+
+        if (action.Url is { Length: > MaxUrlLength })
+        {
+            throw new ArgumentException($"Sync action URL exceeds maximum length ({MaxUrlLength} chars).", nameof(action));
+        }
+
+        if (action.Expression is { Length: > MaxExpressionLength })
+        {
+            throw new ArgumentException($"Sync action expression exceeds maximum length ({MaxExpressionLength} chars).", nameof(action));
+        }
+
+        var estimatedBytes = EstimateActionUtf8Bytes(action);
+        if (estimatedBytes > MaxDrainPayloadUtf8Bytes)
+        {
+            throw new ArgumentException($"Sync action UTF-8 payload ({estimatedBytes} bytes) exceeds limit ({MaxDrainPayloadUtf8Bytes} bytes).", nameof(action));
+        }
+    }
+
+    /// <summary>
+    /// 解析主控页面单轮回传快照并严格执行单字段长度、事件数量（64）及累计 UTF-8 字节预算（64 KB）上限；
+    /// 超限事件将被静默丢弃并记录不含敏感内容的受控告警。
+    /// </summary>
+    /// <param name="snapshot">主控页面返回的 JSON 对象。</param>
+    /// <param name="previousUrl">上一轮记录的主控 URL。</param>
+    /// <param name="logger">可选诊断日志记录器。</param>
+    /// <returns>更新后的 URL、受控动作列表及丢弃事件计数。</returns>
+    internal static (string? NextUrl, IReadOnlyList<WindowSyncAction> Actions, int DroppedCount) ParseBoundedMirrorSnapshot(
+        JsonElement snapshot,
+        string? previousUrl,
+        ILogger? logger = null)
+    {
+        var actions = new List<WindowSyncAction>();
+        var droppedCount = 0;
+        var totalUtf8Bytes = 0;
+        string? nextUrl = null;
+
+        if (snapshot.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
+        {
+            var currentUrl = urlEl.GetString();
+            if (!string.IsNullOrWhiteSpace(currentUrl))
+            {
+                var urlBytes = Encoding.UTF8.GetByteCount(currentUrl);
+                if (currentUrl.Length > MaxUrlLength || urlBytes > MaxDrainPayloadUtf8Bytes)
+                {
+                    droppedCount++;
+                    if (logger is not null)
+                    {
+                        InfrastructureLog.WindowSyncEventDropped(logger, "url-too-large", urlBytes);
+                    }
+                }
+                else
+                {
+                    nextUrl = currentUrl;
+                    if (previousUrl is not null &&
+                        !string.Equals(currentUrl, previousUrl, StringComparison.Ordinal) &&
+                        (currentUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                         currentUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var navAction = new WindowSyncAction { Kind = WindowSyncActionKind.Navigate, Url = currentUrl };
+                        totalUtf8Bytes += EstimateActionUtf8Bytes(navAction);
+                        actions.Add(navAction);
+                    }
+                }
+            }
+        }
+
+        if (!snapshot.TryGetProperty("events", out var eventsEl) || eventsEl.ValueKind != JsonValueKind.Array)
+        {
+            return (nextUrl, actions, droppedCount);
+        }
+
+        var processedEvents = 0;
+        foreach (var evt in eventsEl.EnumerateArray())
+        {
+            if (processedEvents >= MaxDrainEventsPerPoll)
+            {
+                droppedCount++;
+                if (logger is not null)
+                {
+                    InfrastructureLog.WindowSyncEventDropped(logger, "event-count-limit", totalUtf8Bytes);
+                }
+
+                break;
+            }
+
+            processedEvents++;
+            if (evt.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var kind = evt.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String
+                ? kEl.GetString()
+                : null;
+            WindowSyncAction? action = null;
+            if (string.Equals(kind, "clickRatio", StringComparison.Ordinal))
+            {
+                if (evt.TryGetProperty("rx", out var rxEl) && evt.TryGetProperty("ry", out var ryEl) &&
+                    rxEl.TryGetDouble(out var rx) && ryEl.TryGetDouble(out var ry) &&
+                    double.IsFinite(rx) && double.IsFinite(ry))
+                {
+                    action = new WindowSyncAction { Kind = WindowSyncActionKind.ClickRatio, RatioX = rx, RatioY = ry };
+                }
+            }
+            else if (string.Equals(kind, "scroll", StringComparison.Ordinal))
+            {
+                if (evt.TryGetProperty("dx", out var dxEl) && evt.TryGetProperty("dy", out var dyEl) &&
+                    dxEl.TryGetDouble(out var dx) && dyEl.TryGetDouble(out var dy) &&
+                    double.IsFinite(dx) && double.IsFinite(dy))
+                {
+                    action = new WindowSyncAction { Kind = WindowSyncActionKind.Scroll, DeltaX = dx, DeltaY = dy };
+                }
+            }
+            else if (string.Equals(kind, "type", StringComparison.Ordinal))
+            {
+                if (evt.TryGetProperty("selector", out var sEl) && sEl.ValueKind == JsonValueKind.String &&
+                    evt.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String)
+                {
+                    var selector = sEl.GetString() ?? string.Empty;
+                    var text = tEl.GetString() ?? string.Empty;
+                    if (selector.Length == 0 || selector.Length > MaxSelectorLength || text.Length > MaxTypeTextLength)
+                    {
+                        droppedCount++;
+                        if (logger is not null)
+                        {
+                            InfrastructureLog.WindowSyncEventDropped(
+                                logger,
+                                selector.Length > MaxSelectorLength ? "selector-too-large" : "text-too-large",
+                                Encoding.UTF8.GetByteCount(selector) + Encoding.UTF8.GetByteCount(text));
+                        }
+
+                        continue;
+                    }
+
+                    action = new WindowSyncAction
+                    {
+                        Kind = WindowSyncActionKind.Type,
+                        Selector = selector,
+                        Text = text,
+                        ClearFirst = true,
+                    };
+                }
+            }
+
+            if (action is null)
+            {
+                continue;
+            }
+
+            var actionBytes = EstimateActionUtf8Bytes(action);
+            if (totalUtf8Bytes + actionBytes > MaxDrainPayloadUtf8Bytes)
+            {
+                droppedCount++;
+                if (logger is not null)
+                {
+                    InfrastructureLog.WindowSyncEventDropped(logger, "drain-byte-budget-exceeded", totalUtf8Bytes + actionBytes);
+                }
+
+                break;
+            }
+
+            totalUtf8Bytes += actionBytes;
+            actions.Add(action);
+        }
+
+        return (nextUrl, actions, droppedCount);
+    }
+
+    /// <summary>估算单条同步动作的 UTF-8 载荷字节数。</summary>
+    /// <param name="action">同步动作对象。</param>
+    /// <returns>估算 UTF-8 字节数。</returns>
+    private static int EstimateActionUtf8Bytes(WindowSyncAction action)
+    {
+        var bytes = 24;
+        if (action.Selector is not null)
+        {
+            bytes += Encoding.UTF8.GetByteCount(action.Selector);
+        }
+
+        if (action.Text is not null)
+        {
+            bytes += Encoding.UTF8.GetByteCount(action.Text);
+        }
+
+        if (action.Url is not null)
+        {
+            bytes += Encoding.UTF8.GetByteCount(action.Url);
+        }
+
+        if (action.Expression is not null)
+        {
+            bytes += Encoding.UTF8.GetByteCount(action.Expression);
+        }
+
+        return bytes;
     }
 
     /// <summary>在单个本地回环 CDP 端口上执行一条同步动作。</summary>
