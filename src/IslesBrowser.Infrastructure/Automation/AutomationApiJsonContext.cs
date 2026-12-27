@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
@@ -55,6 +56,13 @@ namespace IslesBrowser.Infrastructure.Automation;
 [JsonSerializable(typeof(AutomationApiModels.ScreenshotResponse))]
 [JsonSerializable(typeof(AutomationApiModels.CdpCommandRequest))]
 [JsonSerializable(typeof(AutomationApiModels.CdpCommandResponse))]
+[JsonSerializable(typeof(AutomationApiModels.IssueCapabilityRequest))]
+[JsonSerializable(typeof(AutomationApiModels.IssueCapabilityResponse))]
+[JsonSerializable(typeof(AutomationApiModels.AgentRunApiRequest))]
+[JsonSerializable(typeof(AutomationApiModels.AgentBatchApiRequest))]
+[JsonSerializable(typeof(AgentRun))]
+[JsonSerializable(typeof(MultiProfileBatchReport))]
+[JsonSerializable(typeof(MultiProfileWorkerOutcome))]
 [JsonSerializable(typeof(AutomationApiModels.StartWindowSyncRequest))]
 [JsonSerializable(typeof(AutomationApiModels.BroadcastWindowSyncRequest))]
 [JsonSerializable(typeof(BrowserProfile))]

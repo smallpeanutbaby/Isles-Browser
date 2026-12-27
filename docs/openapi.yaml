@@ -1,12 +1,26 @@
 openapi: 3.1.0
 info:
   title: Isles Browser Local Automation API
-  version: 0.2.1
-  description: >
+  version: 0.2.2
+  description: |
     Loopback-only (`127.0.0.1`) Bearer-authenticated HTTP control plane for Isles Browser.
     Provides profile/proxy/template CRUD, proxy health checks, real-world hardware corpus lookup,
     isolated browser lifecycle management, local CDP page interaction primitives, Cookie transfer,
-    window tiling, and controlled-CDP multi-window synchronization.
+    window tiling, controlled-CDP multi-window synchronization, and AI agent runs.
+
+    Every request must address `127.0.0.1` or `localhost`, must not carry an `Origin` header, and must send
+    `Content-Length` (chunked bodies are refused). Request headers are limited to 8 KiB; request bodies to
+    256 KiB, 512 KiB for `/proxies/import`, and 4 MiB for `/sessions/{id}/cookies`. The server handles up to
+    32 connections at a time and closes each one after its response.
+
+    A request may take up to 25 seconds before it is answered with 504. `/sessions/{id}/wait` and
+    `/proxies/check-all` get extra time that follows the request, and `/agent/*` has no time limit; an agent
+    task is cancelled when the caller disconnects.
+
+    Endpoints under `/sessions/{id}/` and the sync `start` and `action` endpoints also require a short-lived
+    capability token issued by `POST /capabilities/issue` for the profile and its running session. It is sent in
+    `X-Isles-Capability` together with the same `X-Isles-Connection-Nonce` that was used to obtain it. A token
+    stops working when the profile is restarted.
   license:
     name: MIT
 servers:
@@ -25,6 +39,8 @@ tags:
   - name: HardwareCorpus
   - name: Sessions
   - name: WindowSync
+  - name: Capabilities
+  - name: Agent
 paths:
   /api/v1/health:
     get:
@@ -203,6 +219,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BrowserProfile"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
   /api/v1/profiles/{id}/launch:
@@ -212,6 +230,9 @@ paths:
       tags: [Profiles]
       operationId: launchProfile
       summary: Launch an isolated browser profile (or return the active session if already running)
+      description: >-
+        When `enableAgentSidePanel` is set but the host cannot provide the side panel, the request fails with 503
+        and no browser is started.
       requestBody:
         required: false
         content:
@@ -225,6 +246,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProfileSessionInfo"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
         "404":
           $ref: "#/components/responses/ErrorResponse"
         "409":
@@ -232,6 +255,8 @@ paths:
         "422":
           $ref: "#/components/responses/ErrorResponse"
         "503":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
           $ref: "#/components/responses/ErrorResponse"
   /api/v1/profiles/{id}/stop:
     parameters:
@@ -283,6 +308,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BatchImportProxiesResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/proxies/check-all:
     post:
       tags: [Proxies]
@@ -301,6 +328,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BatchCheckProxiesResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/proxies/{id}/check:
     parameters:
       - name: id
@@ -328,6 +359,10 @@ paths:
                 $ref: "#/components/schemas/ProxyHealthCheckResult"
         "404":
           $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/templates:
     get:
       tags: [Templates]
@@ -340,6 +375,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TemplatesListResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [Templates]
       operationId: createTemplate
@@ -358,6 +395,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/ProfileTemplate"
         "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
           $ref: "#/components/responses/ErrorResponse"
   /api/v1/templates/{id}:
     parameters:
@@ -384,7 +423,11 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ProfileTemplate"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
         "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
           $ref: "#/components/responses/ErrorResponse"
     delete:
       tags: [Templates]
@@ -398,6 +441,8 @@ paths:
               schema:
                 $ref: "#/components/schemas/DeleteTemplateResponse"
         "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
           $ref: "#/components/responses/ErrorResponse"
   /api/v1/hardware-corpus:
     get:
@@ -453,9 +498,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WindowArrangeResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/targets:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     get:
       tags: [Sessions]
       operationId: listTargets
@@ -467,24 +516,48 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TargetsListResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/cookies:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     get:
       tags: [Sessions]
       operationId: exportCookies
       summary: Export all cookies from a running CDP-enabled profile
+      description: Requires a Tier 3 capability token, which can only be issued with the local admin token.
       responses:
         "200":
           description: Standardized cookie export envelope
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/CookieExportEnvelope"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
     post:
       tags: [Sessions]
       operationId: importCookies
       summary: Import cookies (JSON array, Playwright storageState, or Netscape cookies.txt)
+      description: Requires a Tier 3 capability token, which can only be issued with the local admin token.
       requestBody:
         required: true
         content:
@@ -501,9 +574,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CookieImportResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/navigate:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: navigate
@@ -521,9 +608,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/NavigateResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/observe:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: observePage
@@ -540,14 +641,27 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: "#/components/schemas/PageObservation"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/eval:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: evaluateJs
       summary: Evaluate a JavaScript expression inside a running page target
+      description: Requires a Tier 3 capability token, which can only be issued with the local admin token.
       requestBody:
         required: true
         content:
@@ -561,9 +675,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/EvalResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/screenshot:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: captureScreenshot
@@ -581,9 +709,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ScreenshotResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/click:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: clickSelector
@@ -601,9 +741,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ClickResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/type:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: typeText
@@ -621,13 +775,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ActionTargetResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/wait:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: waitForSelector
       summary: Poll until a CSS selector appears (and is optionally visible)
+      description: >-
+        Keeps waiting while the page navigates. Answers 200 with `found: false` when the selector does not appear in
+        time.
       requestBody:
         required: true
         content:
@@ -641,9 +812,23 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WaitForSelectorResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/scroll:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: scrollPage
@@ -661,13 +846,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ActionTargetResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sessions/{id}/cdp:
     parameters:
       - $ref: "#/components/parameters/ProfileId"
+      - $ref: "#/components/parameters/Capability"
+      - $ref: "#/components/parameters/ConnectionNonce"
     post:
       tags: [Sessions]
       operationId: sendRawCdp
       summary: Send a raw Chrome DevTools Protocol command to browser or page scope
+      description: Requires a Tier 3 capability token, which can only be issued with the local admin token.
       requestBody:
         required: true
         content:
@@ -681,6 +881,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CdpCommandResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "504":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sync:
     get:
       tags: [WindowSync]
@@ -698,6 +910,13 @@ paths:
       tags: [WindowSync]
       operationId: startSync
       summary: Start live master-to-follower controlled-CDP synchronization with CSPRNG jitter
+      description: >-
+        Requires a capability token issued for the master profile. Every mirrored action is checked separately
+        for each follower window. A window that stops responding is paused without affecting the others and
+        rejoins automatically; actions performed while it is paused are not replayed.
+      parameters:
+        - $ref: "#/components/parameters/Capability"
+        - $ref: "#/components/parameters/ConnectionNonce"
       requestBody:
         required: true
         content:
@@ -711,6 +930,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WindowSyncStatus"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
   /api/v1/sync/stop:
     post:
       tags: [WindowSync]
@@ -728,6 +953,13 @@ paths:
       tags: [WindowSync]
       operationId: broadcastSyncAction
       summary: Broadcast an explicit navigation, click, type, scroll, or eval action to the active sync group
+      description: >-
+        Requires a capability token issued for the master profile of the active sync group. Evaluate actions
+        require a Tier 3 token issued with the local admin token. Every window is checked separately; a denied
+        follower is reported in failedFollowers.
+      parameters:
+        - $ref: "#/components/parameters/Capability"
+        - $ref: "#/components/parameters/ConnectionNonce"
       requestBody:
         required: true
         content:
@@ -741,6 +973,112 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/WindowSyncBroadcastResult"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/capabilities/issue:
+    post:
+      tags: [Capabilities]
+      operationId: issueCapability
+      summary: Issue a short-lived capability token bound to one profile, its running session, and a connection nonce
+      description: >-
+        Tier 3 tokens and tokens with `interactiveAuthorized` additionally require the local admin token.
+      parameters:
+        - $ref: "#/components/parameters/ConnectionNonce"
+        - name: X-Isles-Admin-Token
+          in: header
+          required: false
+          description: Local admin token; only needed for `tier3` or `interactiveAuthorized`
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IssueCapabilityRequest"
+      responses:
+        "200":
+          description: Issued capability token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IssueCapabilityResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/agent/run:
+    post:
+      tags: [Agent]
+      operationId: runAgent
+      summary: Run an AI agent task on one profile and wait for its result
+      description: >-
+        The profile must run as an agent-controlled session, or `autoLaunchIfStopped` must be set. Nobody can
+        answer approval requests, so actions that need approval are denied. With `enableSidePanel`, a host that
+        cannot provide the side panel answers 503, and a profile already running without it answers 409.
+      parameters:
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentRunRequest"
+      responses:
+        "200":
+          description: Finished run; `Status` tells whether the task succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentRun"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "409":
+          $ref: "#/components/responses/ErrorResponse"
+        "502":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
+  /api/v1/agent/batch:
+    post:
+      tags: [Agent]
+      operationId: runAgentBatch
+      summary: Run the same AI agent task on several profiles and wait for all results
+      description: >-
+        A profile that cannot be opened (not running, not agent-controlled, launch failed) is reported as a failed
+        worker with the reason; the other profiles continue.
+      parameters:
+        - $ref: "#/components/parameters/AdminToken"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentBatchRequest"
+      responses:
+        "200":
+          description: Report with one entry per profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MultiProfileBatchReport"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "403":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/ErrorResponse"
 components:
   securitySchemes:
     bearerAuth:
@@ -755,9 +1093,32 @@ components:
       schema:
         type: string
         format: uuid
+    Capability:
+      name: X-Isles-Capability
+      in: header
+      required: true
+      description: Token from `/api/v1/capabilities/issue` for this profile (the master profile for sync endpoints)
+      schema: { type: string }
+    ConnectionNonce:
+      name: X-Isles-Connection-Nonce
+      in: header
+      required: true
+      description: Random value chosen by the caller; must be the same when issuing and when using a token
+      schema: { type: string, minLength: 8 }
+    AdminToken:
+      name: X-Isles-Admin-Token
+      in: header
+      required: true
+      description: Local admin token
+      schema: { type: string }
   responses:
     ErrorResponse:
-      description: Structured error response
+      description: >-
+        Structured error response. Besides the statuses listed per operation, any endpoint may answer
+        400 (invalid JSON or malformed request), 401 (missing or wrong bearer token), 403 (foreign Host or an
+        Origin header), 404 (unknown endpoint), 405 (wrong method), 409 (conflicting state), 411 (chunked body),
+        413 (body too large), 431 (headers too large), 500 (unexpected failure), 503 (too many connections),
+        or 504 (time limit reached).
       content:
         application/json:
           schema:
@@ -782,6 +1143,8 @@ components:
         kernelVersion: { type: string, nullable: true }
         kernelPath: { type: string, nullable: true }
         activeSessions: { type: integer }
+        hostInstanceNonce: { type: string, description: Changes with every start of the host }
+        ownerId: { type: string }
     ProfileBookmark:
       type: object
       required: [title, url]
@@ -828,6 +1191,14 @@ components:
         CdpWebSocketUrl: { type: string, nullable: true }
         SessionId: { type: string, format: uuid }
         ReusedExisting: { type: boolean }
+        IsAgentControlled: { type: boolean }
+        RelayIdentity: { type: string, nullable: true }
+        SidePanelEnabled: { type: boolean }
+        SessionGeneration: { type: integer, format: int64 }
+        StartupWarning:
+          type: string
+          nullable: true
+          description: Set when the profile started but may not match its real exit, for example because the exit region is unknown.
     ProfileItemResponse:
       type: object
       properties:
@@ -918,6 +1289,14 @@ components:
           type: array
           nullable: true
           items: { type: string }
+        agentControlled: { type: boolean, default: false, description: Start a session that AI agents may control }
+        agentAllowedDomains:
+          type: array
+          nullable: true
+          description: Domains the agent may open; without it and without `allowAnyPublic` every domain is denied
+          items: { type: string }
+        allowAnyPublic: { type: boolean, default: false }
+        enableAgentSidePanel: { type: boolean, default: false }
     StopProfileRequest:
       type: object
       properties:
@@ -926,7 +1305,7 @@ components:
       type: object
       properties:
         stopped: { type: boolean }
-        status: { type: string, nullable: true }
+        status: { type: string, nullable: true, description: "`stopped`, `not_running`, `session_mismatch`, or `failed`" }
         error: { type: string, nullable: true }
     ProxyHealthCheckResult:
       type: object
@@ -1063,6 +1442,22 @@ components:
       properties:
         targets:
           type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              type: { type: string }
+              title: { type: string }
+              url: { type: string }
+              webSocketDebuggerUrl: { type: string, nullable: true }
+    CookieExportEnvelope:
+      type: object
+      properties:
+        schemaVersion: { type: integer }
+        exportedAtUtc: { type: string, format: date-time }
+        profileId: { type: string, format: uuid }
+        cookies:
+          type: array
           items: { type: object }
     CookieImportResponse:
       type: object
@@ -1071,7 +1466,11 @@ components:
         skippedCount: { type: integer }
         errors:
           type: array
-          items: { type: object }
+          items:
+            type: object
+            properties:
+              Index: { type: integer }
+              Message: { type: string }
     NavigateRequest:
       type: object
       required: [url]
@@ -1089,6 +1488,20 @@ components:
       properties:
         targetId: { type: string, nullable: true }
         includeScreenshot: { type: boolean, default: false }
+    PageObservation:
+      type: object
+      properties:
+        targetId: { type: string }
+        url: { type: string }
+        title: { type: string }
+        readyState: { type: string }
+        viewportWidth: { type: integer }
+        viewportHeight: { type: integer }
+        textSnippet: { type: string }
+        elements:
+          type: array
+          items: { type: object }
+        screenshotBase64: { type: string, description: Present only when `includeScreenshot` was set }
     EvalRequest:
       type: object
       required: [expression]
@@ -1151,7 +1564,7 @@ components:
       type: object
       properties:
         deltaX: { type: number, default: 0 }
-        deltaY: { type: number, default: 480 }
+        deltaY: { type: number, default: 0 }
         selector: { type: string, nullable: true }
         targetId: { type: string, nullable: true }
     ActionTargetResponse:
@@ -1184,6 +1597,11 @@ components:
         jitterMinMs: { type: integer }
         jitterMaxMs: { type: integer }
         startedAtUtc: { type: string, format: date-time, nullable: true }
+        unresponsiveProfileIds:
+          type: array
+          nullable: true
+          description: Master or follower windows that are currently not responding
+          items: { type: string, format: uuid }
     StartWindowSyncRequest:
       type: object
       required: [masterProfileId, followerProfileIds]
@@ -1198,8 +1616,23 @@ components:
       type: object
       required: [action]
       properties:
-        action: { type: object }
+        action: { $ref: "#/components/schemas/WindowSyncAction" }
         includeMaster: { type: boolean, default: true }
+    WindowSyncAction:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, enum: [Navigate, ClickSelector, ClickRatio, Type, Scroll, Evaluate] }
+        url: { type: string, nullable: true }
+        selector: { type: string, nullable: true }
+        ratioX: { type: number, nullable: true }
+        ratioY: { type: number, nullable: true }
+        text: { type: string, nullable: true }
+        clearFirst: { type: boolean, default: false }
+        pressEnter: { type: boolean, default: false }
+        deltaX: { type: number, default: 0 }
+        deltaY: { type: number, default: 0 }
+        expression: { type: string, nullable: true }
     WindowSyncBroadcastResult:
       type: object
       properties:
@@ -1213,3 +1646,107 @@ components:
         skippedFollowers:
           type: array
           items: { type: string, format: uuid }
+    IssueCapabilityRequest:
+      type: object
+      required: [profileId]
+      properties:
+        profileId: { type: string, format: uuid }
+        audience: { type: string, enum: [api, mcp], default: api }
+        maxTier: { type: string, enum: [tier0, tier1, tier2, tier3], default: tier1 }
+        interactiveAuthorized: { type: boolean, default: false }
+        ttlSeconds: { type: integer, default: 60, minimum: 5, maximum: 300 }
+    IssueCapabilityResponse:
+      type: object
+      properties:
+        token: { type: string }
+        expiresAtUtc: { type: string, format: date-time }
+        hostInstanceNonce: { type: string }
+        ownerId: { type: string }
+        sessionGeneration: { type: integer, format: int64 }
+        relayIdentity: { type: string, nullable: true }
+    AgentRunRequest:
+      type: object
+      required: [profileId, providerId, goal]
+      properties:
+        profileId: { type: string, format: uuid }
+        providerId: { type: string, format: uuid, description: ID of the configured AI model }
+        goal: { type: string }
+        allowedDomains:
+          type: array
+          nullable: true
+          description: Domains the agent may open; without it and without `allowAnyPublic` every domain is denied
+          items: { type: string }
+        allowAnyPublic: { type: boolean, default: false }
+        maxSteps: { type: integer, nullable: true }
+        autoLaunchIfStopped: { type: boolean, default: false }
+        headless: { type: boolean, default: false, description: Applies only when the browser is started by this request }
+        enableSidePanel: { type: boolean, default: false }
+    AgentBatchRequest:
+      type: object
+      required: [profileIds, providerId, goal]
+      properties:
+        profileIds:
+          type: array
+          minItems: 1
+          items: { type: string, format: uuid }
+        providerId: { type: string, format: uuid, description: ID of the configured AI model }
+        goal: { type: string }
+        allowedDomains:
+          type: array
+          nullable: true
+          description: Domains the agent may open; without it and without `allowAnyPublic` every domain is denied
+          items: { type: string }
+        allowAnyPublic: { type: boolean, default: false }
+        maxConcurrency: { type: integer, default: 2, minimum: 1, maximum: 4 }
+        maxSteps: { type: integer, nullable: true }
+        autoLaunchIfStopped: { type: boolean, default: false }
+        headless: { type: boolean, default: false, description: Applies only when the browser is started by this request }
+    AgentRunStatus:
+      type: integer
+      enum: [0, 1, 2, 3, 4, 5, 6]
+      description: 0 queued, 1 running, 2 waiting for approval, 3 paused, 4 completed, 5 failed, 6 cancelled
+    AgentRun:
+      type: object
+      properties:
+        Id: { type: string, format: uuid }
+        ParentRunId: { type: string, format: uuid, nullable: true }
+        ProfileId: { type: string, format: uuid, nullable: true }
+        ProviderId: { type: string, format: uuid, nullable: true }
+        SkillId: { type: string, format: uuid, nullable: true }
+        Goal: { type: string }
+        Status: { $ref: "#/components/schemas/AgentRunStatus" }
+        OwnerId: { type: string }
+        CurrentStep: { type: integer }
+        MaxSteps: { type: integer }
+        InputTokens: { type: integer }
+        OutputTokens: { type: integer }
+        FinalSummary: { type: string, nullable: true }
+        LastError: { type: string, nullable: true }
+        StartedAtUtc: { type: string, format: date-time }
+        FinishedAtUtc: { type: string, format: date-time, nullable: true }
+    MultiProfileBatchReport:
+      type: object
+      properties:
+        CoordinatorRunId: { type: string, format: uuid }
+        Goal: { type: string }
+        Depth: { type: integer }
+        RequestedConcurrency: { type: integer }
+        FinalEffectiveConcurrency: { type: integer }
+        DegradedDueToBackpressure: { type: boolean }
+        StartedAtUtc: { type: string, format: date-time }
+        FinishedAtUtc: { type: string, format: date-time }
+        Workers:
+          type: array
+          items:
+            type: object
+            properties:
+              ProfileId: { type: string, format: uuid }
+              ChildRunId: { type: string, format: uuid }
+              Status: { $ref: "#/components/schemas/AgentRunStatus" }
+              StepsExecuted: { type: integer }
+              TotalTokens: { type: integer }
+              Summary: { type: string, nullable: true }
+              ErrorMessage: { type: string, nullable: true }
+              DurationMs: { type: integer, format: int64 }
+        SucceededCount: { type: integer }
+        FailedCount: { type: integer }

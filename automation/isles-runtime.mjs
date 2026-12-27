@@ -3,7 +3,9 @@
 // Automatically upgrades page/context to Playwright when `playwright` or `playwright-core` is installed,
 // and falls back cleanly to a native WebSocket CDP driver with zero npm dependencies required.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 /**
@@ -373,7 +375,15 @@ class NativeCdpPage {
       const el = document.querySelector(sel);
       if (!el) return false;
       el.focus();
-      el.value = String(val);
+      const text = String(val);
+      const nativeType = [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement].find((type) => el instanceof type);
+      if (nativeType) {
+        // React and similar frameworks shadow `value` on the element itself and ignore edits made through that copy,
+        // so write through the browser's own setter.
+        Object.getOwnPropertyDescriptor(nativeType.prototype, 'value').set.call(el, text);
+      } else {
+        el.value = text;
+      }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
@@ -403,10 +413,25 @@ class NativeCdpPage {
 }
 
 /**
- * Try loading Playwright if installed in the user's Node resolution tree.
+ * Try loading Playwright: first as installed for the user's script, then as installed next to this runtime.
+ * @param {string | undefined} scriptPath
  */
-async function tryLoadPlaywright() {
-  for (const pkg of ['playwright', 'playwright-core']) {
+async function tryLoadPlaywright(scriptPath) {
+  const packages = ['playwright', 'playwright-core'];
+  if (scriptPath) {
+    const requireFromScript = createRequire(path.resolve(scriptPath));
+    for (const pkg of packages) {
+      try {
+        const mod = requireFromScript(pkg);
+        if (mod?.chromium?.connectOverCDP) {
+          return mod;
+        }
+      } catch {
+        // Not installed for the script; keep looking.
+      }
+    }
+  }
+  for (const pkg of packages) {
     try {
       const mod = await import(pkg);
       if (mod?.chromium?.connectOverCDP) {
@@ -422,6 +447,7 @@ async function tryLoadPlaywright() {
 /**
  * Connect to a running Isles Browser profile over local loopback CDP (and optional Automation API).
  * Returns `{ page, context, browser, isles, expect, dispose }`.
+ * `config.scriptPath` tells where to look for the user's Playwright; it defaults to the script Node was started with.
  * @param {object} config
  */
 export async function connectIsles(config = {}) {
@@ -452,12 +478,14 @@ export async function connectIsles(config = {}) {
     return resolved;
   };
 
-  const apiCall = async (method, route, body) => {
+  const connectionNonce = crypto.randomUUID().replace(/-/g, '');
+
+  const apiCall = async (method, route, body, extraHeaders = {}) => {
     if (!apiUrl || !apiToken) {
       return null;
     }
     const endpoint = assertLoopbackUrl(`${apiUrl.replace(/\/$/, '')}${route}`, 'http:');
-    const headers = { Authorization: `Bearer ${apiToken}` };
+    const headers = { Authorization: `Bearer ${apiToken}`, ...extraHeaders };
     let payload;
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
@@ -471,13 +499,29 @@ export async function connectIsles(config = {}) {
     return await resp.json();
   };
 
+  const issueManagedCapability = async (targetProfileId) => {
+    const cap = await apiCall(
+      'POST',
+      '/api/v1/capabilities/issue',
+      {
+        profileId: targetProfileId,
+        audience: 'api',
+        maxTier: 'tier1',
+        interactiveAuthorized: false,
+        ttlSeconds: 30,
+      },
+      { 'X-Isles-Connection-Nonce': connectionNonce }
+    );
+    return cap?.token || null;
+  };
+
   let driver = 'cdp-native';
   let browser = null;
   let context = null;
   let page = null;
   const nativePages = [];
 
-  const pw = config.preferNativeCdp ? null : await tryLoadPlaywright();
+  const pw = config.preferNativeCdp ? null : await tryLoadPlaywright(config.scriptPath || process.argv[1]);
   if (pw) {
     driver = 'playwright';
     browser = await pw.chromium.connectOverCDP(cdpHttpUrl);
@@ -533,10 +577,19 @@ export async function connectIsles(config = {}) {
     getRecordedArtifacts: () => [...recordedArtifacts],
     async observe(options = {}) {
       if (apiUrl && apiToken && profileId) {
-        return await apiCall('POST', `/api/v1/sessions/${profileId}/observe`, {
-          targetId: options.targetId || null,
-          includeScreenshot: Boolean(options.screenshot),
-        });
+        const capToken = await issueManagedCapability(profileId);
+        return await apiCall(
+          'POST',
+          `/api/v1/sessions/${profileId}/observe`,
+          {
+            targetId: options.targetId || null,
+            includeScreenshot: Boolean(options.screenshot),
+          },
+          {
+            'X-Isles-Capability': capToken || '',
+            'X-Isles-Connection-Nonce': connectionNonce,
+          }
+        );
       }
       const data = await page.evaluate(() => {
         const selector = 'a[href],button,input,textarea,select,[role="button"],[role="link"]';

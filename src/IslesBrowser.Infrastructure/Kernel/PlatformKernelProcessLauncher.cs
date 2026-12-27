@@ -71,4 +71,28 @@ public sealed class PlatformKernelProcessLauncher : IKernelProcessLauncher
             remoteDebuggingPort,
             headless,
             extensionPaths);
+
+    /// <inheritdoc />
+    public IKernelProcess StartWithPipes(
+        string executablePath,
+        string userDataDirectory,
+        string fingerprintJson,
+        byte[] osCryptKey,
+        int? localSocks5Port,
+        IReadOnlyList<string>? startupUrls,
+        int? remoteDebuggingPort,
+        bool headless,
+        IReadOnlyList<string>? extensionPaths,
+        bool agentStrictEgress) =>
+        _inner.StartWithPipes(
+            executablePath,
+            userDataDirectory,
+            fingerprintJson,
+            osCryptKey,
+            localSocks5Port,
+            startupUrls,
+            remoteDebuggingPort,
+            headless,
+            extensionPaths,
+            agentStrictEgress);
 }

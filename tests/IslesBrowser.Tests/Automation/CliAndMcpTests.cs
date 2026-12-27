@@ -108,29 +108,54 @@ public sealed class CliAndMcpTests : IDisposable
         var responses = stdout.ToString()
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        // 9 条输入中有 1 条 notification 不应产生响应，共 8 条 JSON-RPC 响应。
+        // 9 条输入中有 1 条 notification 不应产生响应，共 8 条 JSON-RPC 响应；ping 与解析错误会立即应答，因此按 id 取响应。
         Assert.Equal(8, responses.Length);
-
-        using (var initDoc = JsonDocument.Parse(responses[0]))
+        var responsesById = new Dictionary<int, string>();
+        foreach (var response in responses)
         {
-            Assert.Equal(1, initDoc.RootElement.GetProperty("id").GetInt32());
+            using var responseDoc = JsonDocument.Parse(response);
+            var responseId = responseDoc.RootElement.GetProperty("id");
+            responsesById.Add(responseId.ValueKind == JsonValueKind.Null ? 0 : responseId.GetInt32(), response);
+        }
+
+        using (var initDoc = JsonDocument.Parse(responsesById[1]))
+        {
             Assert.Equal("2024-11-05", initDoc.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString());
             Assert.Equal("isles-browser", initDoc.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString());
         }
 
-        using (var toolsDoc = JsonDocument.Parse(responses[2]))
+        using (var toolsDoc = JsonDocument.Parse(responsesById[3]))
         {
             var tools = toolsDoc.RootElement.GetProperty("result").GetProperty("tools");
-            Assert.True(tools.GetArrayLength() >= 14);
+            Assert.Equal(16, tools.GetArrayLength());
             var toolNames = tools.EnumerateArray().Select(t => t.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
             Assert.Contains("isles_diagnose", toolNames);
             Assert.Contains("isles_launch_profile", toolNames);
             Assert.Contains("isles_observe", toolNames);
-            Assert.Contains("isles_export_cookies", toolNames);
-            Assert.Contains("isles_import_cookies", toolNames);
+            Assert.DoesNotContain("isles_evaluate", toolNames);
+            Assert.DoesNotContain("isles_export_cookies", toolNames);
+            Assert.DoesNotContain("isles_import_cookies", toolNames);
+            Assert.DoesNotContain("isles_delete_profile", toolNames);
         }
 
-        using (var listCallDoc = JsonDocument.Parse(responses[4]))
+        // 显式传入 --allow-admin-tools 时额外暴露删除环境与受 Capability Token 保护的 Tier 3 管理员工具。
+        using (var adminIn = new StringReader("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""))
+        using (var adminOut = new StringWriter())
+        using (var adminErr = new StringWriter())
+        {
+            var adminExit = await CliApplication.RunAsync(["--data-dir", _tempDir, "mcp", "--allow-admin-tools"], adminIn, adminOut, adminErr, ct);
+            Assert.Equal(0, adminExit);
+            using var adminToolsDoc = JsonDocument.Parse(adminOut.ToString().Trim());
+            var adminTools = adminToolsDoc.RootElement.GetProperty("result").GetProperty("tools");
+            Assert.Equal(20, adminTools.GetArrayLength());
+            var adminNames = adminTools.EnumerateArray().Select(t => t.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
+            Assert.Contains("isles_evaluate", adminNames);
+            Assert.Contains("isles_export_cookies", adminNames);
+            Assert.Contains("isles_import_cookies", adminNames);
+            Assert.Contains("isles_delete_profile", adminNames);
+        }
+
+        using (var listCallDoc = JsonDocument.Parse(responsesById[5]))
         {
             var result = listCallDoc.RootElement.GetProperty("result");
             Assert.False(result.GetProperty("isError").GetBoolean());
@@ -138,12 +163,18 @@ public sealed class CliAndMcpTests : IDisposable
             Assert.Contains("MCP-Profile-1", text, StringComparison.Ordinal);
         }
 
-        using (var methodNotFound = JsonDocument.Parse(responses[6]))
+        // 默认安全模式下即使直接调用隐藏的删除工具也必须被拒绝。
+        using (var deleteDoc = JsonDocument.Parse(responsesById[6]))
+        {
+            Assert.True(deleteDoc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+        }
+
+        using (var methodNotFound = JsonDocument.Parse(responsesById[7]))
         {
             Assert.Equal(-32601, methodNotFound.RootElement.GetProperty("error").GetProperty("code").GetInt32());
         }
 
-        using (var parseErr = JsonDocument.Parse(responses[7]))
+        using (var parseErr = JsonDocument.Parse(responsesById[0]))
         {
             Assert.Equal(-32700, parseErr.RootElement.GetProperty("error").GetProperty("code").GetInt32());
         }
@@ -225,10 +256,12 @@ public sealed class CliAndMcpTests : IDisposable
         using (var sw = new StringWriter())
         using (var se = new StringWriter())
         {
-            var mcpExit = await CliApplication.RunAsync(["--data-dir", _tempDir, "mcp"], sr, sw, se, ct);
+            var mcpExit = await CliApplication.RunAsync(["--data-dir", _tempDir, "mcp", "--allow-admin-tools"], sr, sw, se, ct);
             Assert.Equal(0, mcpExit);
             using var doc = JsonDocument.Parse(sw.ToString().Trim());
-            Assert.True(doc.RootElement.GetProperty("result").GetProperty("isError").GetBoolean());
+            var deleteResult = doc.RootElement.GetProperty("result");
+            Assert.True(deleteResult.GetProperty("isError").GetBoolean());
+            Assert.Contains("locked", deleteResult.GetProperty("content")[0].GetProperty("text").GetString(), StringComparison.OrdinalIgnoreCase);
         }
 
         Assert.NotNull(await profileRepo.GetByIdAsync(created.Id, ct));
@@ -696,7 +729,7 @@ public sealed class CliAndMcpTests : IDisposable
             await survivingChild.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
             Assert.True(survivingChild.HasExited);
 
-            // 4. 再次调用独立 CLI 删除：确认子进程已退出后必须成功删库、删目录并清理锁文件。
+            // 4. 再次调用独立 CLI 删除：确认子进程已退出后必须成功删库、删目录并清空锁文件（Windows 上直接移除）。
             var (okExit, okOut, okErr) = await RunExternalCliProcessAsync(
                 ["--data-dir", _tempDir, "--json", "profiles", "delete", created.Id.ToString("D")],
                 ct);
@@ -704,7 +737,7 @@ public sealed class CliAndMcpTests : IDisposable
             Assert.Contains("\"deleted\":true", okOut, StringComparison.Ordinal);
             Assert.Null(await profileRepo.GetByIdAsync(created.Id, ct));
             Assert.False(Directory.Exists(profileRoot));
-            Assert.False(File.Exists(Path.Combine(paths.LocksDirectory, $"{created.Id:D}.lock")));
+            AssertLeaseReleased(Path.Combine(paths.LocksDirectory, $"{created.Id:D}.lock"));
         }
         finally
         {
@@ -804,7 +837,7 @@ public sealed class CliAndMcpTests : IDisposable
             Assert.Contains("\"deleted\":true", okOut, StringComparison.Ordinal);
             Assert.Null(await profileRepo.GetByIdAsync(created.Id, ct));
             Assert.False(Directory.Exists(profileRoot));
-            Assert.False(File.Exists(lockPath));
+            AssertLeaseReleased(lockPath);
         }
         finally
         {
@@ -883,7 +916,7 @@ public sealed class CliAndMcpTests : IDisposable
             Assert.Contains("\"deleted\":true", okOut, StringComparison.Ordinal);
             Assert.Null(await profileRepo.GetByIdAsync(created.Id, ct));
             Assert.False(Directory.Exists(profileRoot));
-            Assert.False(File.Exists(lockPath));
+            AssertLeaseReleased(lockPath);
         }
         finally
         {
@@ -1456,6 +1489,17 @@ public sealed class CliAndMcpTests : IDisposable
         }
 
         return Process.Start(childPsi) ?? throw new InvalidOperationException("Failed to start signaled child process.");
+    }
+
+    /// <summary>
+    /// 确认环境租约已正常释放：Windows 上锁文件已删除，其他系统上保留清空后的文件。
+    /// </summary>
+    /// <param name="lockPath">环境锁文件路径。</param>
+    private static void AssertLeaseReleased(string lockPath)
+    {
+        var lockFile = new FileInfo(lockPath);
+        Assert.Equal(!OperatingSystem.IsWindows(), lockFile.Exists);
+        Assert.True(OperatingSystem.IsWindows() || lockFile.Length == 0);
     }
 
     /// <summary>

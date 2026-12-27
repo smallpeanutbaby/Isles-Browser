@@ -86,6 +86,9 @@ public sealed class ProxyParserTests
     [InlineData("socks5://198.51.100.10:45001:demoUser:demoPass", ProxyProtocol.Socks5, "198.51.100.10", 45001, "demoUser", "demoPass")]
     [InlineData("socks5h://198.51.100.10:45001:demoUser:demoPass", ProxyProtocol.Socks5, "198.51.100.10", 45001, "demoUser", "demoPass")]
     [InlineData("SOCKS5://proxy.example.com:1080:demoUser:P@ss123", ProxyProtocol.Socks5, "proxy.example.com", 1080, "demoUser", "P@ss123")]
+    [InlineData("proxy.example.com:1080:demoUser:P@ss123", ProxyProtocol.Socks5, "proxy.example.com", 1080, "demoUser", "P@ss123")]
+    [InlineData("[2001:db8::3]:1080:demoUser:P@ss123", ProxyProtocol.Socks5, "2001:db8::3", 1080, "demoUser", "P@ss123")]
+    [InlineData("demoUser:P@ss:1@proxy.example.com:1080", ProxyProtocol.Socks5, "proxy.example.com", 1080, "demoUser", "P@ss:1")]
     [InlineData("http://203.0.113.20:8080:alice:secret99", ProxyProtocol.Http, "203.0.113.20", 8080, "alice", "secret99")]
     [InlineData("https://proxy.example.com:8443:bob:pw%25raw", ProxyProtocol.Https, "proxy.example.com", 8443, "bob", "pw%25raw")]
     [InlineData("socks5://[2001:db8::1]:1080:ipv6User:ipv6Pass", ProxyProtocol.Socks5, "2001:db8::1", 1080, "ipv6User", "ipv6Pass")]
@@ -154,6 +157,9 @@ public sealed class ProxyParserTests
     [InlineData("u1:p1@1.2.3.4:1080:u2:p2")]
     [InlineData("1.2.3.4:99999")]
     [InlineData("not a proxy")]
+    [InlineData("user@198.51.100.10")]
+    [InlineData("user:pass@198.51.100.10")]
+    [InlineData("u@198.51.100.10:1080:demoUser:p@ss")]
     public void TryParse_RejectsInvalidInputs(string input)
     {
         var ok = ProxyParser.TryParse(input, out var draft, out var error);

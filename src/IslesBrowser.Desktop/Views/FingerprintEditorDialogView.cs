@@ -34,6 +34,7 @@ internal static class FingerprintEditorDialogView
     /// <param name="isProfileRunning">目标环境当前是否正在运行。</param>
     /// <param name="error">保存时的错误信息。</param>
     /// <param name="busy">是否正在保存中。</param>
+    /// <param name="onReload">放弃当前输入并载入最新配置的回调；仅在配置已被别处修改时提供，否则为 <see langword="null"/>。</param>
     /// <param name="onOpenChanged">弹窗开关状态变更回调。</param>
     /// <param name="onFormChanged">表单状态变更回调。</param>
     /// <param name="onSaveAsTemplate">将当前表单配置另存为复用模板回调。</param>
@@ -48,6 +49,7 @@ internal static class FingerprintEditorDialogView
         bool isProfileRunning,
         string? error,
         bool busy,
+        Action? onReload,
         Action<bool> onOpenChanged,
         Action<FingerprintFormState> onFormChanged,
         Action onSaveAsTemplate,
@@ -93,19 +95,17 @@ internal static class FingerprintEditorDialogView
         var cpuOptions = new List<ArcSelectOption>
         {
             new(FingerprintFormState.AutoOptionValue, autoLabel, null, null, true),
-            new("4", "4 cores", null, null, true),
-            new("6", "6 cores", null, null, true),
-            new("8", "8 cores", null, null, true),
-            new("12", "12 cores", null, null, true),
-            new("16", "16 cores", null, null, true),
-            new("24", "24 cores", null, null, true),
-            new("32", "32 cores", null, null, true),
         };
+        foreach (var cores in new[] { "4", "6", "8", "12", "16", "24", "32" })
+        {
+            cpuOptions.Add(new ArcSelectOption(cores, ShellLocalization.Tf(locale, "dialog.fp.cpuCores", cores), null, null, true));
+        }
+
         if (!string.IsNullOrWhiteSpace(form.CpuCores) &&
             !string.Equals(form.CpuCores, FingerprintFormState.AutoOptionValue, StringComparison.Ordinal) &&
             !cpuOptions.Any(o => string.Equals(o.Value, form.CpuCores, StringComparison.Ordinal)))
         {
-            cpuOptions.Add(new ArcSelectOption(form.CpuCores, $"{form.CpuCores} cores", null, null, true));
+            cpuOptions.Add(new ArcSelectOption(form.CpuCores, ShellLocalization.Tf(locale, "dialog.fp.cpuCores", form.CpuCores), null, null, true));
         }
 
         var memOptions = new List<ArcSelectOption>
@@ -178,6 +178,18 @@ internal static class FingerprintEditorDialogView
         if (!string.IsNullOrWhiteSpace(error))
         {
             bodyChildren.Add(new Text(error) { Class = "isles-dialog-error" });
+        }
+
+        if (onReload is not null)
+        {
+            bodyChildren.Add(new ArcButton
+            {
+                Variant = ButtonVariant.Secondary,
+                Size = ControlSize.Small,
+                Disabled = busy,
+                OnClick = _ => onReload(),
+                Children = [new Text(ShellLocalization.T(locale, "dialog.fp.reloadLatest"))],
+            });
         }
 
         if (isProfileRunning)
@@ -732,12 +744,7 @@ internal static class FingerprintEditorDialogView
                                         new ArcDialogDescription { Children = [new Text(ShellLocalization.T(locale, "dialog.fp.desc"))] },
                                     ],
                                 },
-                                new Div
-                                {
-                                    Class = "isles-dialog-close-btn",
-                                    OnClick = _ => onOpenChanged(false),
-                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
-                                },
+                                DialogCloseButton.Build(locale, () => onOpenChanged(false)),
                             ],
                         },
                         new Div { Class = "isles-dialog-body isles-dialog-body-scroll isles-form", Children = [.. bodyChildren] },

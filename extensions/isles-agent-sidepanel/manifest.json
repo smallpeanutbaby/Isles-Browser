@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Isles Agent Side Panel",
+  "version": "1.0.0",
+  "description": "Zero-footprint in-browser AI Agent companion panel for Isles Browser (isolated per-profile native messaging; zero page injection).",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArdTacmMNtbGt9YmY+f6m4iKwEGufGWXwxz/QzlfHEvg0dPuSTxtqdgd4xc/CvJu1yL14G6tJ+neUGOzVyAAfHNUBv05XGzRpg128yOH5NXQSdqLoJ3ynUaD90aHnjgrO9AeW+TXOfQlg4fZyBRLprgNAu8o49YH39m4/sn3j7vxxr1fKwnqPz6IO7GDSXdehekQVBlbvPl66EwaaaG4Duh834IcfdHNoNnFTqD2x5t+OAj74x1YoyNMfUHhBlsadMGPZ3dV9BpKhwAEaEDhzYAEaQJC8p9cyWsr6nRqUZPBDVErB+Pp2n8pru9NgBldFg9nj1UkstZsxcjU0Z1tOEwIDAQAB",
+  "permissions": [
+    "sidePanel",
+    "nativeMessaging"
+  ],
+  "action": {
+    "default_title": "Isles Agent"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
+  }
+}

@@ -59,6 +59,56 @@ public sealed class CdpActionsAndWindowSyncTests
     }
 
     /// <summary>
+    /// 回归测试：打开的 Agent 侧边栏排在页面列表最前时，未指定目标的自动化操作仍落在网页标签上。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpClient_OpenSidePanel_IsNotPickedAsDefaultPage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var mock = await MockInteractiveCdpServer.StartAsync(ct);
+        mock.IsSidePanelOpen = true;
+
+        var target = await CdpClient.ResolvePageTargetAsync(mock.Port, cancellationToken: ct);
+        Assert.Equal("PAGE-1", target.Id);
+    }
+
+    /// <summary>
+    /// 回归测试：刚在后台打开的标签页排在列表最前时，未指定目标的操作仍落在用户正在看的标签页上；明确指定时按指定执行。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpClient_TabOpenedInBackground_IsNotPickedAsDefaultPage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var mock = await MockInteractiveCdpServer.StartAsync(ct);
+        mock.IsBackgroundTabOpen = true;
+
+        var viewed = await CdpClient.ResolvePageTargetAsync(mock.Port, cancellationToken: ct);
+        Assert.Equal("PAGE-1", viewed.Id);
+
+        var chosen = await CdpClient.ResolvePageTargetAsync(mock.Port, "BACK-1", ct);
+        Assert.Equal("BACK-1", chosen.Id);
+    }
+
+    /// <summary>
+    /// 回归测试：等待元素期间页面跳转会销毁旧的执行上下文，此时应在新页面里继续等，而不是报错。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpClient_WaitForSelector_KeepsWaitingAcrossNavigation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var mock = await MockInteractiveCdpServer.StartAsync(ct);
+        mock.PendingContextErrors = 2;
+
+        var (found, _, _) = await CdpClient.WaitForSelectorAsync(mock.Port, "#ready-banner", timeoutMs: 5000, cancellationToken: ct);
+
+        Assert.True(found);
+        Assert.Equal(0, mock.PendingContextErrors);
+    }
+
+    /// <summary>
     /// 验证 <see cref="CdpWindowSynchronizer"/> 支持主从参数校验、带拟人抖动的显式广播（含活跃从属与已停机跳过从属）以及干净同步/异步停机。
     /// </summary>
     /// <returns>异步测试任务。</returns>
@@ -117,7 +167,7 @@ public sealed class CdpActionsAndWindowSyncTests
     }
 
     /// <summary>
-    /// 回归测试（P1-2）：验证并发 <see cref="CdpWindowSynchronizer.StartAsync"/>、慢退出旧轮询循环（超过原 2 秒窗口）
+    /// 回归测试（P1-2）：验证并发 <see cref="CdpWindowSynchronizer.StartAsync(Guid, IReadOnlyList{Guid}, int, int, CancellationToken)"/>、慢退出旧轮询循环（超过原 2 秒窗口）
     /// 以及 <see cref="CdpWindowSynchronizer.DisposeAsync"/> 后再次调用 <c>StartAsync</c> 均严格串行，绝不产生孤儿后台循环。
     /// </summary>
     /// <returns>异步测试任务。</returns>
@@ -269,6 +319,353 @@ public sealed class CdpActionsAndWindowSyncTests
         Assert.True(badDropped >= 1);
     }
 
+    /// <summary>
+    /// 回归测试：显式广播在主控上执行时产生的操作与新地址都不得再被镜像，从属窗口只执行一次；之后的用户操作照常镜像。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpWindowSynchronizer_BroadcastOnMaster_IsNotMirroredAgain()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var masterServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var followerServer = await MockInteractiveCdpServer.StartAsync(ct);
+        var masterId = Guid.NewGuid();
+        var followerId = Guid.NewGuid();
+        await using var sync = new CdpWindowSynchronizer(new StaticSessionsLauncher(new Dictionary<Guid, ProfileSessionInfo>
+        {
+            [masterId] = CreateSession(masterId, masterServer.Port),
+            [followerId] = CreateSession(followerId, followerServer.Port),
+        }));
+        await sync.StartAsync(masterId, [followerId], 0, 0, ct);
+        await WaitForDrainsAsync(masterServer, 2, ct);
+
+        var result = await sync.BroadcastAsync(
+            new WindowSyncAction { Kind = WindowSyncActionKind.Navigate, Url = "https://example.com/synced" },
+            cancellationToken: ct);
+        Assert.Equal([followerId], result.SucceededFollowers);
+        masterServer.PendingMirrorEvents.Enqueue(BuildScrollEvent(masterServer.NavigatedAtMs));
+        masterServer.PendingMirrorEvents.Enqueue(BuildScrollEvent(masterServer.NavigatedAtMs + 60_000));
+        await WaitForDrainsAsync(masterServer, 4, ct);
+
+        Assert.Single(followerServer.RecordedMethods, m => m == "Page.navigate");
+        Assert.Equal(1, CountMouseEvents(followerServer));
+    }
+
+    /// <summary>
+    /// 验证采集脚本只在隔离环境中运行：网页自身环境里不出现任何同步变量；页面跳转后在新文档中重新安装。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpWindowSynchronizer_CaptureScript_StaysOutOfThePageWorld()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var masterServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var followerServer = await MockInteractiveCdpServer.StartAsync(ct);
+        var masterId = Guid.NewGuid();
+        var followerId = Guid.NewGuid();
+        await using var sync = new CdpWindowSynchronizer(new StaticSessionsLauncher(new Dictionary<Guid, ProfileSessionInfo>
+        {
+            [masterId] = CreateSession(masterId, masterServer.Port),
+            [followerId] = CreateSession(followerId, followerServer.Port),
+        }));
+        await sync.StartAsync(masterId, [followerId], 0, 0, ct);
+        await WaitForDrainsAsync(masterServer, 3, ct);
+        Assert.Single(masterServer.RecordedMethods, m => m == "Page.createIsolatedWorld");
+
+        await sync.BroadcastAsync(
+            new WindowSyncAction { Kind = WindowSyncActionKind.Navigate, Url = "https://example.com/synced" },
+            cancellationToken: ct);
+        await WaitForDrainsAsync(masterServer, 3, ct);
+
+        Assert.Equal(2, masterServer.RecordedMethods.Count(m => m == "Page.createIsolatedWorld"));
+        Assert.DoesNotContain(masterServer.RecordedPageWorldExpressions, e => e.Contains("__isles", StringComparison.Ordinal));
+        Assert.DoesNotContain(followerServer.RecordedExpressions, e => e.Contains("__isles", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 验证用户在主控切换页面时从属窗口跟随一次；从属窗口已自行到达同一地址时不再重新加载。
+    /// </summary>
+    /// <param name="followerAlreadyThere">从属窗口是否已在目标地址。</param>
+    /// <param name="expectedNavigations">从属窗口应收到的导航次数。</param>
+    /// <returns>异步测试任务。</returns>
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task CdpWindowSynchronizer_MirrorsMasterUrlChange_OnlyWhenFollowerIsElsewhere(bool followerAlreadyThere, int expectedNavigations)
+    {
+        const string Destination = "https://example.com/next";
+        var ct = TestContext.Current.CancellationToken;
+        await using var masterServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var followerServer = await MockInteractiveCdpServer.StartAsync(ct);
+        var masterId = Guid.NewGuid();
+        var followerId = Guid.NewGuid();
+        await using var sync = new CdpWindowSynchronizer(new StaticSessionsLauncher(new Dictionary<Guid, ProfileSessionInfo>
+        {
+            [masterId] = CreateSession(masterId, masterServer.Port),
+            [followerId] = CreateSession(followerId, followerServer.Port),
+        }));
+        await sync.StartAsync(masterId, [followerId], 0, 0, ct);
+        await WaitForDrainsAsync(masterServer, 2, ct);
+
+        if (followerAlreadyThere)
+        {
+            followerServer.CurrentUrl = Destination;
+        }
+
+        masterServer.CurrentUrl = Destination;
+        await WaitForDrainsAsync(masterServer, 3, ct);
+
+        Assert.Equal(expectedNavigations, followerServer.RecordedMethods.Count(m => m == "Page.navigate"));
+    }
+
+    /// <summary>
+    /// 验证实时镜像的每个动作都先经过闸门：单独拒绝只跳过该动作，撤销授权则结束同步。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpWindowSynchronizer_MirrorGate_CanSkipActionOrEndSync()
+    {
+        const string ScrollEvent = """{"kind":"scroll","dx":0,"dy":120}""";
+        var ct = TestContext.Current.CancellationToken;
+        await using var masterServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var followerServer = await MockInteractiveCdpServer.StartAsync(ct);
+        var masterId = Guid.NewGuid();
+        var followerId = Guid.NewGuid();
+        await using var sync = new CdpWindowSynchronizer(new StaticSessionsLauncher(new Dictionary<Guid, ProfileSessionInfo>
+        {
+            [masterId] = CreateSession(masterId, masterServer.Port),
+            [followerId] = CreateSession(followerId, followerServer.Port),
+        }));
+
+        var calls = new ConcurrentQueue<(Guid ProfileId, WindowSyncActionKind Kind)>();
+        await sync.StartAsync(
+            masterId,
+            [followerId],
+            0,
+            0,
+            (session, action, execute, gateCt) =>
+            {
+                calls.Enqueue((session.ProfileId, action.Kind));
+                return calls.Count switch
+                {
+                    1 => Task.FromException(new InvalidOperationException("denied")),
+                    2 => execute(gateCt),
+                    _ => Task.FromException(new UnauthorizedAccessException("revoked")),
+                };
+            },
+            ct);
+
+        masterServer.PendingMirrorEvents.Enqueue(ScrollEvent);
+        await WaitForDrainsAsync(masterServer, 3, ct);
+        var firstCall = Assert.Single(calls);
+        Assert.Equal(followerId, firstCall.ProfileId);
+        Assert.Equal(WindowSyncActionKind.Scroll, firstCall.Kind);
+        Assert.DoesNotContain("Input.dispatchMouseEvent", followerServer.RecordedMethods);
+
+        masterServer.PendingMirrorEvents.Enqueue(ScrollEvent);
+        await WaitForDrainsAsync(masterServer, 3, ct);
+        Assert.Single(followerServer.RecordedMethods, m => m == "Input.dispatchMouseEvent");
+        Assert.True(sync.GetStatus().Active);
+
+        masterServer.PendingMirrorEvents.Enqueue(ScrollEvent);
+        for (var i = 0; i < 100 && sync.GetStatus().Active; i++)
+        {
+            await Task.Delay(30, ct);
+        }
+
+        Assert.False(sync.GetStatus().Active);
+        Assert.Single(followerServer.RecordedMethods, m => m == "Input.dispatchMouseEvent");
+    }
+
+    /// <summary>
+    /// 回归测试：单个从属窗口卡住时，其他窗口与同步会话不受影响；恢复后补上错过的页面跳转并重新加入。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpWindowSynchronizer_FrozenFollower_OnlyPausesItselfAndRejoins()
+    {
+        const string ScrollEvent = """{"kind":"scroll","dx":0,"dy":120}""";
+        const string Destination = "https://example.com/next";
+        var ct = TestContext.Current.CancellationToken;
+        await using var masterServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var healthyServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var frozenServer = await MockInteractiveCdpServer.StartAsync(ct);
+        var masterId = Guid.NewGuid();
+        var healthyId = Guid.NewGuid();
+        var frozenId = Guid.NewGuid();
+        await using var sync = new CdpWindowSynchronizer(new StaticSessionsLauncher(new Dictionary<Guid, ProfileSessionInfo>
+        {
+            [masterId] = CreateSession(masterId, masterServer.Port),
+            [healthyId] = CreateSession(healthyId, healthyServer.Port),
+            [frozenId] = CreateSession(frozenId, frozenServer.Port),
+        }))
+        {
+            MirrorInteractionTimeout = TimeSpan.FromSeconds(2),
+            MirrorNavigationTimeout = TimeSpan.FromSeconds(2),
+        };
+
+        // 恢复后的第一次补跳转被拒绝（如窗口正被占用），应稍后再试而不是停在旧页面上继续接收动作。
+        var catchUpRequests = 0;
+        await sync.StartAsync(
+            masterId,
+            [healthyId, frozenId],
+            0,
+            0,
+            (session, action, execute, gateCt) =>
+                session.ProfileId == frozenId &&
+                action.Kind == WindowSyncActionKind.Navigate &&
+                Interlocked.Increment(ref catchUpRequests) == 1
+                    ? Task.FromException(new InvalidOperationException("busy"))
+                    : execute(gateCt),
+            ct);
+        await WaitForDrainsAsync(masterServer, 2, ct);
+
+        frozenServer.IsFrozen = true;
+        masterServer.PendingMirrorEvents.Enqueue(ScrollEvent);
+        await WaitUntilAsync(() => sync.GetStatus().UnresponsiveProfileIds is [var id] && id == frozenId, ct);
+        Assert.True(sync.GetStatus().Active);
+
+        // 暂停期间其他窗口照常执行，卡住的窗口不再收到动作。
+        masterServer.PendingMirrorEvents.Enqueue(ScrollEvent);
+        await WaitForDrainsAsync(masterServer, 3, ct);
+        masterServer.CurrentUrl = Destination;
+        await WaitForDrainsAsync(masterServer, 3, ct);
+        Assert.Equal(2, CountMouseEvents(healthyServer));
+        Assert.Equal(Destination, healthyServer.CurrentUrl);
+        Assert.DoesNotContain("Page.navigate", frozenServer.RecordedMethods);
+
+        // 恢复后先跳到主控当前页面，再继续接收动作。
+        frozenServer.IsFrozen = false;
+        await WaitUntilAsync(() => sync.GetStatus().UnresponsiveProfileIds is { Count: 0 }, ct);
+        Assert.Equal(Destination, frozenServer.CurrentUrl);
+        Assert.Single(frozenServer.RecordedMethods, m => m == "Page.navigate");
+        Assert.Equal(2, catchUpRequests);
+
+        var mouseEventsBefore = CountMouseEvents(frozenServer);
+        masterServer.PendingMirrorEvents.Enqueue(ScrollEvent);
+        await WaitForDrainsAsync(masterServer, 3, ct);
+        Assert.Equal(mouseEventsBefore + 1, CountMouseEvents(frozenServer));
+        Assert.Equal(3, CountMouseEvents(healthyServer));
+        Assert.True(sync.GetStatus().Active);
+    }
+
+    /// <summary>
+    /// 回归测试：主控页面卡住（如弹窗未关）超过单次等待时间时同步保持开启，恢复后继续镜像。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpWindowSynchronizer_FrozenMaster_KeepsSyncActive()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var masterServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var followerServer = await MockInteractiveCdpServer.StartAsync(ct);
+        var masterId = Guid.NewGuid();
+        var followerId = Guid.NewGuid();
+        await using var sync = new CdpWindowSynchronizer(new StaticSessionsLauncher(new Dictionary<Guid, ProfileSessionInfo>
+        {
+            [masterId] = CreateSession(masterId, masterServer.Port),
+            [followerId] = CreateSession(followerId, followerServer.Port),
+        }))
+        {
+            WindowTimeout = TimeSpan.FromSeconds(1),
+        };
+        await sync.StartAsync(masterId, [followerId], 0, 0, ct);
+        await WaitForDrainsAsync(masterServer, 2, ct);
+
+        masterServer.IsFrozen = true;
+        await WaitUntilAsync(() => sync.GetStatus().UnresponsiveProfileIds is [var id] && id == masterId, ct);
+        Assert.True(sync.GetStatus().Active);
+
+        masterServer.IsFrozen = false;
+        await WaitUntilAsync(() => sync.GetStatus().UnresponsiveProfileIds is { Count: 0 }, ct);
+        masterServer.PendingMirrorEvents.Enqueue("""{"kind":"scroll","dx":0,"dy":120}""");
+        await WaitForDrainsAsync(masterServer, 3, ct);
+        Assert.Equal(1, CountMouseEvents(followerServer));
+    }
+
+    /// <summary>
+    /// 回归测试：显式广播中单个从属窗口卡住只计入该窗口的失败结果，不使整次广播失败；恢复后补上该次页面跳转。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task CdpWindowSynchronizer_Broadcast_ReportsFrozenFollowerAsFailed()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var masterServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var healthyServer = await MockInteractiveCdpServer.StartAsync(ct);
+        await using var frozenServer = await MockInteractiveCdpServer.StartAsync(ct);
+        var masterId = Guid.NewGuid();
+        var healthyId = Guid.NewGuid();
+        var frozenId = Guid.NewGuid();
+        await using var sync = new CdpWindowSynchronizer(new StaticSessionsLauncher(new Dictionary<Guid, ProfileSessionInfo>
+        {
+            [masterId] = CreateSession(masterId, masterServer.Port),
+            [healthyId] = CreateSession(healthyId, healthyServer.Port),
+            [frozenId] = CreateSession(frozenId, frozenServer.Port),
+        }))
+        {
+            WindowTimeout = TimeSpan.FromSeconds(2),
+        };
+        await sync.StartAsync(masterId, [healthyId, frozenId], 0, 0, ct);
+
+        frozenServer.IsFrozen = true;
+        var result = await sync.BroadcastAsync(
+            new WindowSyncAction { Kind = WindowSyncActionKind.Navigate, Url = "https://example.com/synced" },
+            cancellationToken: ct);
+
+        Assert.True(result.MasterSucceeded);
+        Assert.Equal(healthyId, Assert.Single(result.SucceededFollowers));
+        Assert.Equal(frozenId.ToString("D"), Assert.Single(result.FailedFollowers).Key);
+        Assert.True(sync.GetStatus().Active);
+
+        frozenServer.IsFrozen = false;
+        await WaitUntilAsync(() => sync.GetStatus().UnresponsiveProfileIds is { Count: 0 }, ct);
+        Assert.Equal("https://example.com/synced", frozenServer.CurrentUrl);
+    }
+
+    /// <summary>统计模拟页面收到的鼠标事件（含滚轮）次数。</summary>
+    /// <param name="server">模拟服务端。</param>
+    /// <returns>鼠标事件次数。</returns>
+    private static int CountMouseEvents(MockInteractiveCdpServer server) =>
+        server.RecordedMethods.Count(m => m == "Input.dispatchMouseEvent");
+
+    /// <summary>构造一条由主控页面采集到的滚动操作。</summary>
+    /// <param name="atMs">发生时刻（Unix 毫秒）。</param>
+    /// <returns>JSON 对象文本。</returns>
+    private static string BuildScrollEvent(long atMs) =>
+        JsonSerializer.Serialize(new { kind = "scroll", dx = 0, dy = 120, at = atMs });
+
+    /// <summary>等待条件成立，最长 15 秒。</summary>
+    /// <param name="condition">待满足的条件。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>异步等待任务。</returns>
+    private static async Task WaitUntilAsync(Func<bool> condition, CancellationToken ct)
+    {
+        for (var i = 0; i < 500 && !condition(); i++)
+        {
+            await Task.Delay(30, ct);
+        }
+
+        Assert.True(condition(), "Timed out waiting for the expected synchronizer state.");
+    }
+
+    /// <summary>等待主控页面再被轮询指定次数，确保此前的变化已处理完。</summary>
+    /// <param name="server">主控模拟服务端。</param>
+    /// <param name="count">还需发生的轮询次数。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>异步等待任务。</returns>
+    internal static async Task WaitForDrainsAsync(MockInteractiveCdpServer server, int count, CancellationToken ct)
+    {
+        int Drains() => server.RecordedExpressions.Count(e => e.Contains("__islesSyncInstalled", StringComparison.Ordinal));
+        var target = Drains() + count;
+        for (var i = 0; i < 300 && Drains() < target; i++)
+        {
+            await Task.Delay(30, ct);
+        }
+
+        Assert.True(Drains() >= target, "Timed out waiting for the master page to be polled.");
+    }
+
     /// <summary>创建带指定回环 CDP 端口的运行会话快照。</summary>
     /// <param name="profileId">环境标识。</param>
     /// <param name="port">本地 CDP 端口。</param>
@@ -356,6 +753,7 @@ public sealed class CdpActionsAndWindowSyncTests
         private readonly HttpListener _listener;
         private readonly CancellationTokenSource _cts = new();
         private readonly Task _acceptLoop;
+        private volatile bool _isFrozen;
 
         /// <summary>初始化模拟服务端。</summary>
         /// <param name="listener">已启动的监听器。</param>
@@ -369,6 +767,37 @@ public sealed class CdpActionsAndWindowSyncTests
 
         /// <summary>获取监听端口。</summary>
         public int Port { get; }
+
+        /// <summary>获取或设置模拟页面的当前地址（收到 <c>Page.navigate</c> 时自动更新）。</summary>
+        public string CurrentUrl { get; set; } = "https://example.com/";
+
+        /// <summary>获取最近一次收到 <c>Page.navigate</c> 的时刻（Unix 毫秒）。</summary>
+        public long NavigatedAtMs { get; private set; }
+
+        /// <summary>获取或设置模拟页面是否卡住；卡住期间收到的命令一直不应答，恢复时断开这些连接。</summary>
+        public bool IsFrozen
+        {
+            get => _isFrozen;
+            set => _isFrozen = value;
+        }
+
+        /// <summary>获取或设置是否打开了 Agent 侧边栏（在页面列表中排在网页之前）。</summary>
+        public bool IsSidePanelOpen { get; set; }
+
+        /// <summary>获取或设置是否有一个用户从没看过的后台标签页（在页面列表中排在最前）。</summary>
+        public bool IsBackgroundTabOpen { get; set; }
+
+        /// <summary>获取或设置接下来有多少次求值以“执行上下文已销毁”失败（模拟页面正在跳转）。</summary>
+        public int PendingContextErrors { get; set; }
+
+        /// <summary>获取待由下一次主控采集返回的用户操作事件（JSON 对象文本）。</summary>
+        public ConcurrentQueue<string> PendingMirrorEvents { get; } = new();
+
+        /// <summary>获取已收到的 <c>Runtime.evaluate</c> 表达式记录。</summary>
+        public ConcurrentQueue<string> RecordedExpressions { get; } = new();
+
+        /// <summary>获取在网页自身环境（而非隔离环境）中执行的表达式记录。</summary>
+        public ConcurrentQueue<string> RecordedPageWorldExpressions { get; } = new();
 
         /// <summary>获取已收到的全部 CDP 方法名记录。</summary>
         public ConcurrentQueue<string> RecordedMethods { get; } = new();
@@ -463,13 +892,20 @@ public sealed class CdpActionsAndWindowSyncTests
                 if (ctx.Request.IsWebSocketRequest)
                 {
                     var wsCtx = await ctx.AcceptWebSocketAsync(null).ConfigureAwait(false);
-                    await HandleWebSocketAsync(wsCtx.WebSocket, ct).ConfigureAwait(false);
+                    var isBackgroundTab = wsCtx.RequestUri.AbsolutePath.EndsWith("/BACK-1", StringComparison.Ordinal);
+                    await HandleWebSocketAsync(wsCtx.WebSocket, isBackgroundTab, ct).ConfigureAwait(false);
                     return;
                 }
 
                 var path = ctx.Request.Url?.AbsolutePath ?? "/";
+                var sidePanel = IsSidePanelOpen
+                    ? $$"""{"id":"PANEL-1","type":"page","title":"Isles Agent Side Panel","url":"chrome-extension://hddmeapndnoilkeiheiklekkhhilejml/sidepanel.html","webSocketDebuggerUrl":"ws://127.0.0.1:{{Port}}/devtools/page/PANEL-1"},"""
+                    : string.Empty;
+                var backgroundTab = IsBackgroundTabOpen
+                    ? $$"""{"id":"BACK-1","type":"page","title":"Background","url":"https://example.org/","webSocketDebuggerUrl":"ws://127.0.0.1:{{Port}}/devtools/page/BACK-1"},"""
+                    : string.Empty;
                 var json = path == "/json/list"
-                    ? $$"""[{"id":"PAGE-1","type":"page","title":"Mock Page","url":"https://example.com/","webSocketDebuggerUrl":"ws://127.0.0.1:{{Port}}/devtools/page/PAGE-1"}]"""
+                    ? $$"""[{{sidePanel}}{{backgroundTab}}{"id":"PAGE-1","type":"page","title":"Mock Page","url":"https://example.com/","webSocketDebuggerUrl":"ws://127.0.0.1:{{Port}}/devtools/page/PAGE-1"}]"""
                     : $$"""{"Browser":"Chrome/159.0.8154.59","webSocketDebuggerUrl":"ws://127.0.0.1:{{Port}}/devtools/browser/mock"}""";
 
                 var bytes = Encoding.UTF8.GetBytes(json);
@@ -486,9 +922,10 @@ public sealed class CdpActionsAndWindowSyncTests
 
         /// <summary>处理 WebSocket JSON-RPC 命令循环。</summary>
         /// <param name="ws">WebSocket 实例。</param>
+        /// <param name="isBackgroundTab">连接的是否为后台标签页。</param>
         /// <param name="ct">取消令牌。</param>
         /// <returns>处理任务。</returns>
-        private async Task HandleWebSocketAsync(WebSocket ws, CancellationToken ct)
+        private async Task HandleWebSocketAsync(WebSocket ws, bool isBackgroundTab, CancellationToken ct)
         {
             using (ws)
             {
@@ -509,7 +946,18 @@ public sealed class CdpActionsAndWindowSyncTests
                     doc.RootElement.TryGetProperty("params", out var p);
                     RecordedMethods.Enqueue(method);
 
-                    var resp = BuildMockResponse(id, method, p);
+                    if (_isFrozen)
+                    {
+                        while (_isFrozen)
+                        {
+                            await Task.Delay(20, ct).ConfigureAwait(false);
+                        }
+
+                        ws.Abort();
+                        break;
+                    }
+
+                    var resp = BuildMockResponse(id, method, p, isBackgroundTab);
                     await ws.SendAsync(Encoding.UTF8.GetBytes(resp), WebSocketMessageType.Text, endOfMessage: true, ct).ConfigureAwait(false);
                 }
             }
@@ -519,13 +967,27 @@ public sealed class CdpActionsAndWindowSyncTests
         /// <param name="id">请求 ID。</param>
         /// <param name="method">CDP 方法名。</param>
         /// <param name="p">参数对象。</param>
+        /// <param name="isBackgroundTab">连接的是否为后台标签页。</param>
         /// <returns>JSON 响应文本。</returns>
-        private static string BuildMockResponse(int id, string method, JsonElement p)
+        private string BuildMockResponse(int id, string method, JsonElement p, bool isBackgroundTab)
         {
             var idText = id.ToString(CultureInfo.InvariantCulture);
             if (method == "Page.navigate")
             {
+                CurrentUrl = p.GetProperty("url").GetString() ?? CurrentUrl;
+                NavigatedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 return $"{{\"id\":{idText},\"result\":{{\"frameId\":\"FRAME-SYNC\"}}}}";
+            }
+
+            if (method == "Page.getFrameTree")
+            {
+                var frameTree = JsonSerializer.Serialize(new { frame = new { id = "FRAME-SYNC", loaderId = "LOADER " + CurrentUrl, url = CurrentUrl } });
+                return $"{{\"id\":{idText},\"result\":{{\"frameTree\":{frameTree}}}}}";
+            }
+
+            if (method == "Page.createIsolatedWorld")
+            {
+                return $"{{\"id\":{idText},\"result\":{{\"executionContextId\":7}}}}";
             }
 
             if (method == "Runtime.evaluate")
@@ -533,10 +995,32 @@ public sealed class CdpActionsAndWindowSyncTests
                 var expr = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("expression", out var e)
                     ? e.GetString() ?? string.Empty
                     : string.Empty;
+                RecordedExpressions.Enqueue(expr);
+                if (!p.TryGetProperty("contextId", out _))
+                {
+                    RecordedPageWorldExpressions.Enqueue(expr);
+                }
+
+                if (PendingContextErrors > 0)
+                {
+                    PendingContextErrors--;
+                    return $"{{\"id\":{idText},\"error\":{{\"code\":-32000,\"message\":\"Execution context was destroyed.\"}}}}";
+                }
+
+                if (expr.Contains("visibility-state", StringComparison.Ordinal))
+                {
+                    return $"{{\"id\":{idText},\"result\":{{\"result\":{{\"type\":\"boolean\",\"value\":{(isBackgroundTab ? "false" : "true")}}}}}}}";
+                }
 
                 if (expr.Contains("__islesSyncInstalled", StringComparison.Ordinal))
                 {
-                    return $"{{\"id\":{idText},\"result\":{{\"result\":{{\"type\":\"object\",\"value\":{{\"url\":\"https://example.com/\",\"events\":[]}}}}}}}}";
+                    var events = PendingMirrorEvents.TryDequeue(out var pending) ? pending : string.Empty;
+                    return $"{{\"id\":{idText},\"result\":{{\"result\":{{\"type\":\"object\",\"value\":{{\"url\":\"{CurrentUrl}\",\"events\":[{events}]}}}}}}}}";
+                }
+
+                if (expr.EndsWith("String(location.href || '')", StringComparison.Ordinal))
+                {
+                    return $"{{\"id\":{idText},\"result\":{{\"result\":{{\"type\":\"string\",\"value\":\"{CurrentUrl}\"}}}}}}";
                 }
 
                 if (expr.Contains("#never-exists", StringComparison.Ordinal))

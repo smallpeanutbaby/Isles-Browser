@@ -1,12 +1,19 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
+using IslesBrowser.Infrastructure.Agent;
 using IslesBrowser.Infrastructure.Logging;
 using IslesBrowser.Infrastructure.Networking;
 using IslesBrowser.Infrastructure.Security;
@@ -22,7 +29,7 @@ namespace IslesBrowser.Infrastructure.Kernel;
 public sealed class ProfileSessionManager : IProfileLauncher
 {
     private static readonly TimeSpan DefaultEarlyExitCheckDelay = TimeSpan.FromMilliseconds(750);
-    private static readonly TimeSpan DefaultGracefulStopTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan DefaultGracefulStopTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan KillConfirmTimeout = TimeSpan.FromSeconds(2);
 
     private readonly IProxyRepository _proxies;
@@ -33,11 +40,15 @@ public sealed class ProfileSessionManager : IProfileLauncher
     private readonly ICdpEndpointResolver _cdpResolver;
     private readonly IProfileLeaseManager _leaseManager;
     private readonly IProfileRepository? _profileRepository;
+    private readonly AgentRelayKillSwitchRegistry? _agentKillSwitches;
+    private readonly IAgentAuditSink? _agentAuditSink;
+    private readonly ISidePanelSessionProvisioner? _sidePanelProvisioner;
     private readonly TimeSpan _earlyExitCheckDelay;
     private readonly TimeSpan _gracefulStopTimeout;
     private readonly ILogger<ProfileSessionManager> _logger;
     private readonly ConcurrentDictionary<Guid, ManagedSession> _sessions = new();
     private readonly ConcurrentDictionary<Guid, SemaphoreSlim> _profileLocks = new();
+    private readonly ConcurrentDictionary<Guid, long> _sessionGenerations = new();
     private readonly ConcurrentDictionary<Guid, byte> _launchingProfiles = new();
     private readonly ConcurrentDictionary<int, Guid> _reservedCdpPorts = new();
     private readonly ConcurrentDictionary<long, Task> _inflightLaunches = new();
@@ -73,7 +84,7 @@ public sealed class ProfileSessionManager : IProfileLauncher
     /// 可选启动早期退出观察窗口时长（默认 750ms，供测试加速）。
     /// </param>
     /// <param name="gracefulStopTimeout">
-    /// 可选优雅关闭窗口等待超时（默认 3s，供测试加速）。
+    /// 可选优雅关闭窗口等待超时（默认 10s，供测试加速）。
     /// </param>
     /// <param name="cdpResolver">
     /// 可选本地回环 CDP 端点发现器（为空时使用默认 <see cref="CdpEndpointResolver"/>）。
@@ -83,6 +94,15 @@ public sealed class ProfileSessionManager : IProfileLauncher
     /// </param>
     /// <param name="profileRepository">
     /// 可选浏览器环境仓储；提供时在获取跨进程租约后原子复核数据库记录仍存在，杜绝启动预读与跨进程删除交错重建孤儿目录。
+    /// </param>
+    /// <param name="agentKillSwitches">
+    /// 可选进程内 Agent Relay Kill Switch 注册表（启用 Agent 受控会话时用于绑定真实 SOCKS5 出网闸门）。
+    /// </param>
+    /// <param name="agentAuditSink">
+    /// 可选 Agent 审计日志接收器。
+    /// </param>
+    /// <param name="sidePanelProvisioner">
+    /// 可选浏览器内零侵入 Agent 侧边栏（形态 2）会话级扩展物化与进程绑定器。
     /// </param>
     public ProfileSessionManager(
         IProxyRepository proxies,
@@ -95,7 +115,10 @@ public sealed class ProfileSessionManager : IProfileLauncher
         TimeSpan? gracefulStopTimeout = null,
         ICdpEndpointResolver? cdpResolver = null,
         IProfileLeaseManager? leaseManager = null,
-        IProfileRepository? profileRepository = null)
+        IProfileRepository? profileRepository = null,
+        AgentRelayKillSwitchRegistry? agentKillSwitches = null,
+        IAgentAuditSink? agentAuditSink = null,
+        ISidePanelSessionProvisioner? sidePanelProvisioner = null)
     {
         _proxies = proxies ?? throw new ArgumentNullException(nameof(proxies));
         _keyStore = keyStore ?? throw new ArgumentNullException(nameof(keyStore));
@@ -105,6 +128,9 @@ public sealed class ProfileSessionManager : IProfileLauncher
         _cdpResolver = cdpResolver ?? new CdpEndpointResolver();
         _leaseManager = leaseManager ?? new FileProfileLeaseManager(keyStore.LocksDirectory);
         _profileRepository = profileRepository;
+        _agentKillSwitches = agentKillSwitches;
+        _agentAuditSink = agentAuditSink;
+        _sidePanelProvisioner = sidePanelProvisioner;
         _logger = logger ?? NullLogger<ProfileSessionManager>.Instance;
         _earlyExitCheckDelay = earlyExitCheckDelay ?? DefaultEarlyExitCheckDelay;
         _gracefulStopTimeout = gracefulStopTimeout ?? DefaultGracefulStopTimeout;
@@ -163,12 +189,14 @@ public sealed class ProfileSessionManager : IProfileLauncher
         ArgumentNullException.ThrowIfNull(settings);
         options?.Validate();
 
-        var cdpRequested = options?.EnableRemoteDebugging switch
+        var agentControlled = options?.AgentControlled == true;
+        var sidePanelRequested = options?.EnableAgentSidePanel == true;
+        var cdpRequested = agentControlled || (options?.EnableRemoteDebugging switch
         {
             true => true,
             false => false,
             null => options?.RemoteDebuggingPort.HasValue == true || settings.EnableRemoteDebugging,
-        };
+        });
         var requestedCdpPort = cdpRequested ? (options?.RemoteDebuggingPort ?? 0) : (int?)null;
         var initialUrl = options?.InitialUrl;
         var headless = options?.Headless ?? false;
@@ -215,6 +243,31 @@ public sealed class ProfileSessionManager : IProfileLauncher
                                 false,
                                 null,
                                 "Profile still has an unterminated process from a previous failed launch. Wait for it to exit or stop it before relaunching.");
+                        }
+
+                        if (agentControlled && !existing.Info.IsAgentControlled)
+                        {
+                            return new ProfileLaunchResult(
+                                false,
+                                null,
+                                "Profile is already running as a standard non-Agent session. Stop it first before launching an Agent-controlled session.");
+                        }
+
+                        if (!agentControlled && existing.Info.IsAgentControlled)
+                        {
+                            // Agent 会话的网络仅在任务运行期间放行，复用它会得到一个打不开网页的窗口。
+                            return new ProfileLaunchResult(
+                                false,
+                                null,
+                                "Profile is already open in agent mode, where the network only works while an agent run is active. Close it first, then launch it normally.");
+                        }
+
+                        if (sidePanelRequested && !existing.Info.SidePanelEnabled)
+                        {
+                            return new ProfileLaunchResult(
+                                false,
+                                null,
+                                "Profile is already running without the Agent Side Panel enabled. Stop it first before relaunching with Side Panel.");
                         }
 
                         if (cdpRequested && existing.Info.CdpPort is null)
@@ -284,10 +337,25 @@ public sealed class ProfileSessionManager : IProfileLauncher
                                 $"Local CDP port {requestedCdpPort.Value} is already in use by another running profile.");
                         }
                     }
+
+                    if (!IsLoopbackPortFree(requestedCdpPort.Value))
+                    {
+                        _reservedCdpPorts.TryRemove(new KeyValuePair<int, Guid>(requestedCdpPort.Value, profile.Id));
+                        profileLease.Dispose();
+                        return new ProfileLaunchResult(
+                            false,
+                            null,
+                            $"Local CDP port {requestedCdpPort.Value} is already in use by another program. Choose a different port or close that program.");
+                    }
                 }
 
                 _launchingProfiles[profile.Id] = 0;
+                var sessionId = Guid.NewGuid();
                 IProxyRelay? relay = null;
+                IProxyRelay? upstreamProxyRelay = null;
+                AgentRelayKillSwitch? agentKillSwitch = null;
+                string? relayIdentity = null;
+                var sidePanelProvisioned = false;
                 IKernelProcess? process = null;
                 byte[]? osCryptKey = null;
                 var handedOff = false;
@@ -316,15 +384,46 @@ public sealed class ProfileSessionManager : IProfileLauncher
                             return new ProfileLaunchResult(false, null, "Bound proxy was not found in the local store.");
                         }
 
-                        relay = _relayFactory.Create(creds);
-                        relay.Start();
+                        upstreamProxyRelay = _relayFactory.Create(creds);
+                        upstreamProxyRelay.Start();
                     }
 
-                    // 2. 通过本地中继（或直连）尝试探测出口公网 IP、时区与经纬度（超时或离线自动回退，不阻断启动）。
-                    var egress = await _egressLookup.LookupAsync(
-                        settings.IpLookupUrl,
-                        relay?.Port,
-                        effectiveCt).ConfigureAwait(false);
+                    // 2. 通过本地中继（或直连）探测出口公网 IP、时区与经纬度；查询不完整时以该代理最近一次已知出口信息补全。
+                    var egress = await ResolveEgressAsync(profile, settings.IpLookupUrl, upstreamProxyRelay?.Port, effectiveCt).ConfigureAwait(false);
+                    var regionUnknown = !HasEgressRegion(egress) && !IsRegionPinned(profile.FingerprintOverrides);
+                    if (regionUnknown)
+                    {
+                        InfrastructureLog.EgressRegionUnknown(_logger, profile.Id);
+                        if (profile.ProxyId is not null && !string.IsNullOrWhiteSpace(settings.IpLookupUrl))
+                        {
+                            // 地区未知时继续启动会让默认美国人格经其他国家的出口访问网站，直接暴露伪装。
+                            return new ProfileLaunchResult(
+                                false,
+                                null,
+                                "The exit region of the bound proxy could not be determined and no earlier check is stored, so time zone and language cannot be matched to it. Check the proxy and try again, or set a region in the fingerprint settings.");
+                        }
+                    }
+
+                    // 2b. 若为 Agent 受控会话，以独立 Kill Switch + Pinned-IP AgentEgressRelay 作为唯一浏览器出网中继（默认闭合直至任务签发心跳）。
+                    if (agentControlled)
+                    {
+                        relayIdentity = $"agent-relay-{profile.Id:N}-{sessionId:N}";
+                        agentKillSwitch = new AgentRelayKillSwitch(relayIdentity, profile.Id);
+                        var agentRelay = new AgentEgressRelay(
+                            agentKillSwitch,
+                            options?.AgentAllowedDomains ?? AllowedDomainSet.DenyAll,
+                            _agentAuditSink,
+                            upstreamSocks5Relay: upstreamProxyRelay);
+                        agentRelay.Start();
+                        relay = agentRelay;
+                        upstreamProxyRelay = null;
+                        _agentKillSwitches?.Register(agentKillSwitch);
+                    }
+                    else
+                    {
+                        relay = upstreamProxyRelay;
+                        upstreamProxyRelay = null;
+                    }
 
                     // 3. 读取或首次生成本环境专属的 32 字节 os_crypt 密钥，并构建通过强校验的指纹人格 JSON。
                     osCryptKey = await _keyStore.GetOrCreateKeyAsync(profile.Id, effectiveCt).ConfigureAwait(false);
@@ -341,19 +440,56 @@ public sealed class ProfileSessionManager : IProfileLauncher
                     Directory.CreateDirectory(userDataDir);
 
                     // 非破坏性同步该环境的预置书签到 Default/Bookmarks（受管 Isles Presets 文件夹，保留用户手动书签）；
-                    // 若既有 Bookmarks 文件损坏或被独占锁定则 Fail-Closed 跳过写入并保留原字节。
+                    // 若既有 Bookmarks 文件损坏、结构异常或被独占锁定则 Fail-Closed 跳过写入并保留原字节，不影响启动。
                     try
                     {
                         ChromiumBookmarksSeeder.Seed(userDataDir, profile.Bookmarks);
                     }
-                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException)
                     {
                         InfrastructureLog.BookmarksSeedSkipped(_logger, ex, profile.Id);
                     }
 
+                    try
+                    {
+                        ChromiumWindowPlacementSeeder.Seed(userDataDir, persona);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        InfrastructureLog.WindowPlacementSeedSkipped(_logger, ex, profile.Id);
+                    }
+
                     var effectiveStartupUrls = ResolveEffectiveStartupUrls(initialUrl, options?.AdditionalStartupUrls, profile.StartupUrls);
-                    var effectiveExtensions = ProfileExtensionValidator.NormalizeExtensionPaths(
-                        (profile.ExtensionPaths ?? []).Concat(options?.AdditionalExtensionPaths ?? []));
+                    var extensionCandidates = new List<string>();
+                    if (profile.ExtensionPaths is not null)
+                    {
+                        extensionCandidates.AddRange(profile.ExtensionPaths);
+                    }
+
+                    if (options?.AdditionalExtensionPaths is not null)
+                    {
+                        extensionCandidates.AddRange(options.AdditionalExtensionPaths);
+                    }
+
+                    var sessionGeneration = _sessionGenerations.AddOrUpdate(profile.Id, 1, static (_, g) => g + 1);
+                    if (sidePanelRequested)
+                    {
+                        if (_sidePanelProvisioner is null)
+                        {
+                            return new ProfileLaunchResult(false, null, "This host cannot provide the Agent side panel. Use the desktop app or launch without the side panel.");
+                        }
+
+                        var provisionedPath = _sidePanelProvisioner.ProvisionSessionExtension(profile.Id, sessionId, relayIdentity, sessionGeneration);
+                        if (string.IsNullOrWhiteSpace(provisionedPath))
+                        {
+                            return new ProfileLaunchResult(false, null, "Agent Side Panel extension assets could not be provisioned.");
+                        }
+
+                        sidePanelProvisioned = true;
+                        extensionCandidates.Add(provisionedPath);
+                    }
+
+                    var effectiveExtensions = ProfileExtensionValidator.NormalizeExtensionPaths(extensionCandidates);
                     if (!ProfileExtensionValidator.ValidateExistingExtensionDirectories(effectiveExtensions, out var extensionError))
                     {
                         return new ProfileLaunchResult(false, null, extensionError);
@@ -373,7 +509,19 @@ public sealed class ProfileSessionManager : IProfileLauncher
                     // 4. 创建子进程前先落盘启动未完成标记，拉起内核后立即强一致登记子进程 PID（任何登记 I/O 失败均不得静默报成功）。
                     profileLease.MarkLaunching();
 
-                    process = effectiveExtensions is { Count: > 0 }
+                    process = agentControlled
+                        ? _processLauncher.StartWithPipes(
+                            kernel.ExecutablePath,
+                            userDataDir,
+                            fingerprintJson,
+                            osCryptKey,
+                            relay?.Port,
+                            effectiveStartupUrls,
+                            requestedCdpPort,
+                            headless,
+                            effectiveExtensions,
+                            agentStrictEgress: true)
+                        : effectiveExtensions is { Count: > 0 }
                         ? _processLauncher.StartWithPipes(
                             kernel.ExecutablePath,
                             userDataDir,
@@ -448,6 +596,11 @@ public sealed class ProfileSessionManager : IProfileLauncher
                         }
                     }
 
+                    if (sidePanelProvisioned && _sidePanelProvisioner is not null)
+                    {
+                        _sidePanelProvisioner.BindSessionProcess(profile.Id, sessionId, process.ProcessId, cdpEndpoint?.WebSocketUrl);
+                    }
+
                     var info = new ProfileSessionInfo(
                         profile.Id,
                         process.ProcessId,
@@ -460,16 +613,35 @@ public sealed class ProfileSessionManager : IProfileLauncher
                         cdpEndpoint?.Port,
                         cdpEndpoint?.HttpUrl,
                         cdpEndpoint?.WebSocketUrl,
-                        SessionId: Guid.NewGuid(),
-                        ReusedExisting: false);
+                        SessionId: sessionId,
+                        ReusedExisting: false,
+                        IsAgentControlled: agentControlled,
+                        RelayIdentity: relayIdentity,
+                        SidePanelEnabled: sidePanelProvisioned,
+                        SessionGeneration: sessionGeneration,
+                        StartupWarning: DescribeEgressGap(regionUnknown, egress, profile.FingerprintOverrides));
 
+                    var capturedRelayId = relayIdentity;
+                    var capturedSidePanel = sidePanelProvisioned;
                     var managed = new ManagedSession(
                         info,
                         process,
                         relay,
                         profileLease,
                         isPendingCleanup: false,
-                        reservedExplicitCdpPort: requestedCdpPort is > 0 ? requestedCdpPort : null);
+                        reservedExplicitCdpPort: requestedCdpPort is > 0 ? requestedCdpPort : null,
+                        onCleanup: () =>
+                        {
+                            if (!string.IsNullOrWhiteSpace(capturedRelayId))
+                            {
+                                _agentKillSwitches?.UnregisterAndRevoke(capturedRelayId, "session_stopped");
+                            }
+
+                            if (capturedSidePanel)
+                            {
+                                _sidePanelProvisioner?.ReleaseSession(profile.Id, sessionId);
+                            }
+                        });
 
                     // 在全局生命周期锁内原子核查停机/销毁标记并登记会话，杜绝与 StopAllAsync / Dispose 竞态逃逸。
                     bool registered;
@@ -540,6 +712,21 @@ public sealed class ProfileSessionManager : IProfileLauncher
 
                         if (!handedOff)
                         {
+                            if (!string.IsNullOrWhiteSpace(relayIdentity))
+                            {
+                                _agentKillSwitches?.UnregisterAndRevoke(relayIdentity, "launch_aborted");
+                            }
+
+                            if (sidePanelProvisioned)
+                            {
+                                _sidePanelProvisioner?.ReleaseSession(profile.Id, sessionId);
+                            }
+
+                            if (upstreamProxyRelay is not null)
+                            {
+                                await upstreamProxyRelay.DisposeAsync().ConfigureAwait(false);
+                            }
+
                             await CleanupUnownedResourcesOrRetainAsync(
                                 profile.Id,
                                 kernel.Version,
@@ -716,7 +903,7 @@ public sealed class ProfileSessionManager : IProfileLauncher
         {
             try
             {
-                activeStop.Wait(_gracefulStopTimeout);
+                activeStop.Wait(_gracefulStopTimeout + KillConfirmTimeout);
             }
             catch (AggregateException)
             {
@@ -736,29 +923,41 @@ public sealed class ProfileSessionManager : IProfileLauncher
 
         var snapshot = _sessions.ToArray();
 
-        foreach (var (profileId, managed) in snapshot)
+        // 先向全部浏览器发出关闭请求再共用一个等待时限，避免多个环境逐个耗尽优雅退出时间。
+        foreach (var (_, managed) in snapshot)
         {
             managed.BeginExplicitStop();
+            if (!managed.IsAlive)
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(managed.Info.CdpWebSocketUrl))
+            {
+                try
+                {
+                    _cdpResolver.TryCloseGracefullyAsync(managed.Info.CdpWebSocketUrl, CancellationToken.None)
+                        .GetAwaiter()
+                        .GetResult();
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException)
+                {
+                }
+            }
+
+            TryCloseMainWindow(managed.Process);
+        }
+
+        var closeWait = Stopwatch.StartNew();
+        foreach (var (profileId, managed) in snapshot)
+        {
             var confirmedExited = false;
             try
             {
                 if (managed.IsAlive)
                 {
-                    if (!string.IsNullOrWhiteSpace(managed.Info.CdpWebSocketUrl))
-                    {
-                        try
-                        {
-                            _cdpResolver.TryCloseGracefullyAsync(managed.Info.CdpWebSocketUrl, CancellationToken.None)
-                                .GetAwaiter()
-                                .GetResult();
-                        }
-                        catch (Exception ex) when (ex is InvalidOperationException or IOException or OperationCanceledException)
-                        {
-                        }
-                    }
-
-                    TryCloseMainWindow(managed.Process);
-                    if (!managed.Process.WaitForExit(_gracefulStopTimeout) && managed.IsAlive)
+                    var remaining = _gracefulStopTimeout - closeWait.Elapsed;
+                    if (!managed.Process.WaitForExit(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero) && managed.IsAlive)
                     {
                         TryKillProcess(managed.Process, profileId);
                         managed.Process.WaitForExit(KillConfirmTimeout);
@@ -949,17 +1148,18 @@ public sealed class ProfileSessionManager : IProfileLauncher
     {
         if (process is not null)
         {
-            try
+            if (!IsProcessConfirmedExited(process))
             {
-                if (!IsProcessConfirmedExited(process))
+                // 进程树部分终止失败时主进程可能仍在退出途中，因此无论强杀是否报错都要等待确认。
+                TryKillProcess(process, profileId);
+                try
                 {
-                    process.Kill(entireProcessTree: true);
                     process.WaitForExit(KillConfirmTimeout);
                 }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or ObjectDisposedException)
-            {
-                InfrastructureLog.CleanupKillFailed(_logger, ex);
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+                {
+                    InfrastructureLog.CleanupKillFailed(_logger, ex);
+                }
             }
 
             if (!IsProcessConfirmedExited(process))
@@ -1023,6 +1223,133 @@ public sealed class ProfileSessionManager : IProfileLauncher
         }
 
         profileLease?.Dispose();
+    }
+
+    /// <summary>
+    /// 探测启动出口信息；绑定代理且查询失败或不完整时，以该代理最近一次已知出口信息补全，查询成功时同步更新该信息。
+    /// </summary>
+    /// <param name="profile">待启动环境。</param>
+    /// <param name="lookupUrl">出口查询接口地址。</param>
+    /// <param name="localSocks5Port">可选本机 SOCKS5 中继端口。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>可用的出口信息；完全未知时返回 <see langword="null"/>。</returns>
+    private async Task<EgressNetworkInfo?> ResolveEgressAsync(
+        BrowserProfile profile,
+        string lookupUrl,
+        int? localSocks5Port,
+        CancellationToken cancellationToken)
+    {
+        var lookupWatch = Stopwatch.StartNew();
+        var lookedUp = await _egressLookup.LookupAsync(lookupUrl, localSocks5Port, cancellationToken).ConfigureAwait(false);
+        lookupWatch.Stop();
+
+        // 查询客户端会把取消吞成空结果，不能当作出口未知继续启动。
+        cancellationToken.ThrowIfCancellationRequested();
+        if (profile.ProxyId is not Guid proxyId)
+        {
+            return lookedUp;
+        }
+
+        var resolved = lookedUp;
+        if (!HasEgressRegion(lookedUp) || !FingerprintPersonaGenerator.IsValidIpv4(lookedUp.PublicIp))
+        {
+            var proxy = await _proxies.GetByIdAsync(proxyId, cancellationToken).ConfigureAwait(false);
+            if (proxy?.LastHealth is { EgressIp: string knownIp } known)
+            {
+                resolved = lookedUp ?? new EgressNetworkInfo(knownIp, known.CountryCode, known.Timezone, Latitude: null, Longitude: null);
+                if (!HasEgressRegion(resolved))
+                {
+                    resolved = resolved with { CountryCode = known.CountryCode, Timezone = known.Timezone };
+                }
+
+                if (!FingerprintPersonaGenerator.IsValidIpv4(resolved.PublicIp) &&
+                    FingerprintPersonaGenerator.IsValidIpv4(knownIp) &&
+                    string.Equals(resolved.CountryCode, known.CountryCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    resolved = resolved with { PublicIp = knownIp };
+                }
+
+                InfrastructureLog.EgressFallbackUsed(_logger, profile.Id, known.CheckedAtUtc);
+            }
+        }
+
+        if (lookedUp is not null && resolved is not null)
+        {
+            var latencyMs = (int)Math.Clamp(lookupWatch.ElapsedMilliseconds, 1, int.MaxValue);
+            try
+            {
+                await _proxies.UpdateHealthAsync(
+                    proxyId,
+                    new ProxyHealthSnapshot(true, latencyMs, resolved.PublicIp, resolved.CountryCode, resolved.Timezone, DateTimeOffset.UtcNow),
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                InfrastructureLog.ProxyEgressSaveFailed(_logger, ex, proxyId);
+            }
+        }
+
+        return resolved;
+    }
+
+    /// <summary>
+    /// 判断出口信息是否足以确定地区人格（国家或时区至少一项已知）。
+    /// </summary>
+    /// <param name="egress">出口信息。</param>
+    /// <returns>地区已知返回 <see langword="true"/>。</returns>
+    private static bool HasEgressRegion([NotNullWhen(true)] EgressNetworkInfo? egress) =>
+        egress is not null && (egress.CountryCode is not null || egress.Timezone is not null);
+
+    /// <summary>
+    /// 判断环境是否已通过指纹覆写固定地区，从而不依赖出口查询结果。
+    /// </summary>
+    /// <param name="overrides">可选指纹覆写。</param>
+    /// <returns>已固定地区返回 <see langword="true"/>。</returns>
+    private static bool IsRegionPinned(FingerprintOverrides? overrides) =>
+        overrides is not null && (overrides.RegionCode is not null || (overrides.Timezone is not null && overrides.Locale is not null));
+
+    /// <summary>
+    /// 描述本次启动的人格与真实出口之间可能存在的差异。
+    /// </summary>
+    /// <param name="regionUnknown">出口地区是否未知且未被覆写固定。</param>
+    /// <param name="egress">出口信息。</param>
+    /// <param name="overrides">可选指纹覆写。</param>
+    /// <returns>可读提示；无差异时返回 <see langword="null"/>。</returns>
+    private static string? DescribeEgressGap(bool regionUnknown, EgressNetworkInfo? egress, FingerprintOverrides? overrides)
+    {
+        if (regionUnknown)
+        {
+            return "The exit region could not be determined, so the default United States time zone and language are in use. Set a region in the fingerprint settings to match the real exit.";
+        }
+
+        return overrides?.WebRtcPublicIp is null && !FingerprintPersonaGenerator.IsValidIpv4(egress?.PublicIp)
+            ? "The exit IPv4 address is unknown, so WebRTC reports a placeholder address."
+            : null;
+    }
+
+    /// <summary>
+    /// 检查本机回环端口当前是否可绑定。
+    /// </summary>
+    /// <param name="port">待检查端口。</param>
+    /// <returns>未被占用返回 <see langword="true"/>。</returns>
+    private static bool IsLoopbackPortFree(int port)
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, port);
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // 与 Chromium 的独占绑定方式一致，否则其他程序占用 0.0.0.0 时会误判为空闲。
+                probe.ExclusiveAddressUse = true;
+            }
+
+            probe.Start();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -1231,37 +1558,28 @@ public sealed class ProfileSessionManager : IProfileLauncher
     private sealed class ManagedSession
     {
         private readonly Lock _cleanupLock = new();
+        private readonly Action? _onCleanup;
         private Task? _cleanupTask;
         private int _explicitStop;
 
         /// <summary>
-        /// 初始化受管会话对象。
+        /// 初始化受管会话包装对象。
         /// </summary>
-        /// <param name="info">
-        /// 对外公开的只读会话快照。
-        /// </param>
-        /// <param name="process">
-        /// 浏览器主进程抽象句柄。
-        /// </param>
-        /// <param name="relay">
-        /// 可选本地 SOCKS5 中继对象。
-        /// </param>
-        /// <param name="lease">
-        /// 跨进程环境独占租约（进程彻底退出且资源释放后再归还）。
-        /// </param>
-        /// <param name="isPendingCleanup">
-        /// 指示该记录是否来源于失败启动后未能确认退出的待清理进程（此类记录不可作为正常会话复用）。
-        /// </param>
-        /// <param name="reservedExplicitCdpPort">
-        /// 本次启动声明占用的显式 CDP 端口（在进程确认退出前持续阻止其他环境复用同一端口）。
-        /// </param>
+        /// <param name="info">会话快照信息。</param>
+        /// <param name="process">内核进程抽象。</param>
+        /// <param name="relay">可选本地代理中继。</param>
+        /// <param name="lease">跨进程独占环境租约。</param>
+        /// <param name="isPendingCleanup">是否为失败启动遗留的待清理进程。</param>
+        /// <param name="reservedExplicitCdpPort">失败遗留时需继续占用的显式 CDP 端口。</param>
+        /// <param name="onCleanup">可选会话清理回调（用于撤销 Agent Kill Switch 与释放侧边栏扩展目录）。</param>
         public ManagedSession(
             ProfileSessionInfo info,
             IKernelProcess process,
             IProxyRelay? relay,
             IProfileLease? lease,
             bool isPendingCleanup = false,
-            int? reservedExplicitCdpPort = null)
+            int? reservedExplicitCdpPort = null,
+            Action? onCleanup = null)
         {
             Info = info;
             Process = process;
@@ -1269,6 +1587,7 @@ public sealed class ProfileSessionManager : IProfileLauncher
             Lease = lease;
             IsPendingCleanup = isPendingCleanup;
             ReservedExplicitCdpPort = reservedExplicitCdpPort;
+            _onCleanup = onCleanup;
         }
 
         /// <summary>
@@ -1365,6 +1684,14 @@ public sealed class ProfileSessionManager : IProfileLauncher
             }
             finally
             {
+                try
+                {
+                    _onCleanup?.Invoke();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                }
+
                 try
                 {
                     Process.Dispose();

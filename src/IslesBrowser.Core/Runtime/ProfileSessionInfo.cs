@@ -42,6 +42,21 @@ namespace IslesBrowser.Core.Runtime;
 /// <param name="ReusedExisting">
 /// 指示本次启动调用是否复用了已处于运行态的既有会话（用于调用方区分归属权）。
 /// </param>
+/// <param name="IsAgentControlled">
+/// 指示本次会话是否以 Agent 专属受控安全模式启动（绑定独立 Relay Kill Switch 与严格出网策略，区别于普通人工会话）。
+/// </param>
+/// <param name="RelayIdentity">
+/// 当 <see cref="IsAgentControlled"/> 为 <see langword="true"/> 时，绑定到该会话的独立出网中继身份标识。
+/// </param>
+/// <param name="SidePanelEnabled">
+/// 指示本次会话是否挂载了零侵入浏览器内置 Agent 侧边栏扩展（形态 2）。
+/// </param>
+/// <param name="SessionGeneration">
+/// 单环境递增会话代次（每次新启动递增，用于强制失效跨会话复用的旧能力令牌与审批授权）。
+/// </param>
+/// <param name="StartupWarning">
+/// 启动成功但人格与真实出口可能不一致时的可读提示（如出口地区未知）；没有时为 <see langword="null"/>。
+/// </param>
 public sealed record ProfileSessionInfo(
     Guid ProfileId,
     int ProcessId,
@@ -55,4 +70,9 @@ public sealed record ProfileSessionInfo(
     string? CdpHttpUrl = null,
     string? CdpWebSocketUrl = null,
     Guid SessionId = default,
-    bool ReusedExisting = false);
+    bool ReusedExisting = false,
+    bool IsAgentControlled = false,
+    string? RelayIdentity = null,
+    bool SidePanelEnabled = false,
+    long SessionGeneration = 1,
+    string? StartupWarning = null);

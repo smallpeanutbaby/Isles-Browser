@@ -152,6 +152,24 @@ function Copy-RepoReleaseDocs([string]$rootPath, [string]$stageDir) {
       Copy-Item -LiteralPath $src -Destination $dst -Force
     }
   }
+
+  $extSrc = Join-Path $rootPath "extensions\isles-agent-sidepanel"
+  $extDst = Join-Path $stageDir "extensions\isles-agent-sidepanel"
+  foreach ($relExt in @(
+    "manifest.json",
+    "background.js",
+    "sidepanel.html",
+    "sidepanel.css",
+    "sidepanel.js"
+  )) {
+    $src = Join-Path $extSrc $relExt
+    if (Test-Path -LiteralPath $src -PathType Leaf) {
+      if (-not (Test-Path -LiteralPath $extDst -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $extDst | Out-Null
+      }
+      Copy-Item -LiteralPath $src -Destination (Join-Path $extDst $relExt) -Force
+    }
+  }
 }
 
 function Assert-ReleaseStageCompliant([string]$stageDir, [string]$flavorName) {
@@ -181,6 +199,11 @@ function Assert-ReleaseStageCompliant([string]$stageDir, [string]$flavorName) {
     "automation\isles-runtime.mjs",
     "automation\runner.mjs",
     "automation\examples\check-fingerprint.mjs",
+    "extensions\isles-agent-sidepanel\manifest.json",
+    "extensions\isles-agent-sidepanel\background.js",
+    "extensions\isles-agent-sidepanel\sidepanel.html",
+    "extensions\isles-agent-sidepanel\sidepanel.css",
+    "extensions\isles-agent-sidepanel\sidepanel.js",
     "docs\ROADMAP.md",
     "docs\ROADMAP.en.md",
     "docs\openapi.yaml",

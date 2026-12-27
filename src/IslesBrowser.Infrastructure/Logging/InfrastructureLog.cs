@@ -207,6 +207,32 @@ internal static partial class InfrastructureLog
     public static partial void BackupImported(ILogger logger, int profileCount, int proxyCount);
 
     /// <summary>
+    /// 记录出口查询缺失信息后改用代理最近一次已知出口信息。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="profileId">环境唯一标识。</param>
+    /// <param name="checkedAt">已知出口信息的检测时间。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Egress lookup was incomplete for profile {ProfileId}; using the proxy's last known exit data from {CheckedAt}")]
+    public static partial void EgressFallbackUsed(ILogger logger, Guid profileId, DateTimeOffset checkedAt);
+
+    /// <summary>
+    /// 记录出口地区未知而中止或以默认地区启动。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="profileId">环境唯一标识。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Exit region is unknown for profile {ProfileId}")]
+    public static partial void EgressRegionUnknown(ILogger logger, Guid profileId);
+
+    /// <summary>
+    /// 记录保存代理出口快照失败（不影响启动）。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    /// <param name="proxyId">代理唯一标识。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to store the exit data of proxy {ProxyId}")]
+    public static partial void ProxyEgressSaveFailed(ILogger logger, Exception exception, Guid proxyId);
+
+    /// <summary>
     /// 记录等待本地回环 CDP 调试端点就绪超时。
     /// </summary>
     /// <param name="logger">目标日志记录器。</param>
@@ -248,6 +274,15 @@ internal static partial class InfrastructureLog
     public static partial void BookmarksSeedSkipped(ILogger logger, Exception exception, Guid profileId);
 
     /// <summary>
+    /// 记录初始窗口位置写入失败；浏览器将使用自身默认窗口大小。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    /// <param name="profileId">环境唯一标识。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not write the initial window placement for profile {ProfileId}; the browser default size is used")]
+    public static partial void WindowPlacementSeedSkipped(ILogger logger, Exception exception, Guid profileId);
+
+    /// <summary>
     /// 记录多窗口同步器因单字段超长或单轮 UTF-8 字节预算超限而丢弃主控页面事件（不记录原始文本或 URL）。
     /// </summary>
     /// <param name="logger">目标日志记录器。</param>
@@ -255,6 +290,22 @@ internal static partial class InfrastructureLog
     /// <param name="payloadBytes">估算 UTF-8 字节数。</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Dropped oversized window sync mirror event ({Reason}, {PayloadBytes} bytes)")]
     public static partial void WindowSyncEventDropped(ILogger logger, string reason, int payloadBytes);
+
+    /// <summary>
+    /// 记录多窗口同步中单个窗口超时未响应；其他窗口继续同步。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="profileId">环境唯一标识。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Window sync paused for unresponsive profile {ProfileId}; other windows keep syncing")]
+    public static partial void WindowSyncWindowUnresponsive(ILogger logger, Guid profileId);
+
+    /// <summary>
+    /// 记录此前无响应的从属窗口已恢复并重新加入同步。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="profileId">环境唯一标识。</param>
+    [LoggerMessage(Level = LogLevel.Information, Message = "Window sync resumed for profile {ProfileId}")]
+    public static partial void WindowSyncWindowRecovered(ILogger logger, Guid profileId);
 
     /// <summary>
     /// 记录本机定时自动化任务后台触发失败告警。

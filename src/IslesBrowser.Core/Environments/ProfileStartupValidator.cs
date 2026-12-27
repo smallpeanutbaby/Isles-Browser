@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 namespace IslesBrowser.Core.Environments;
@@ -153,7 +154,8 @@ public static class ProfileStartupValidator
     }
 
     /// <summary>
-    /// 解析多行书签文本（支持 <c>标题 | https://...</c> 或纯 <c>https://...</c> 格式，忽略空行与 <c>#</c> 注释）。
+    /// 解析多行书签文本（支持 <c>标题 | https://...</c> 或纯 <c>https://...</c> 格式，忽略空行与 <c>#</c> 注释）；
+    /// 标题或分组中的 <c>|</c>、行首 <c>#</c> 与反斜杠可写作 <c>\|</c>、<c>\#</c>、<c>\\</c>。
     /// </summary>
     /// <param name="multilineText">多行书签文本。</param>
     /// <returns>归一化后的书签列表，空文本返回 <see langword="null"/>。</returns>
@@ -174,26 +176,14 @@ public static class ProfileStartupValidator
                 continue;
             }
 
-            var sep = trimmed.IndexOf('|', StringComparison.Ordinal);
-            if (sep > 0)
+            var fields = SplitBookmarkFields(trimmed);
+            if (fields.Count > 1)
             {
-                var title = trimmed[..sep].Trim();
-                var rest = trimmed[(sep + 1)..].Trim();
-                var folderSep = rest.IndexOf('|', StringComparison.Ordinal);
-                if (folderSep > 0)
-                {
-                    var url = rest[..folderSep].Trim();
-                    var folder = rest[(folderSep + 1)..].Trim();
-                    list.Add(new ProfileBookmark(title, url, folder));
-                }
-                else
-                {
-                    list.Add(new ProfileBookmark(title, rest));
-                }
+                list.Add(new ProfileBookmark(fields[0], fields[1], fields.Count > 2 ? fields[2] : null));
             }
             else
             {
-                var validUrl = ValidateHttpUrl(trimmed, nameof(multilineText));
+                var validUrl = ValidateHttpUrl(fields[0], nameof(multilineText));
                 var hostTitle = new Uri(validUrl).Host;
                 list.Add(new ProfileBookmark(hostTitle, validUrl));
             }
@@ -225,8 +215,54 @@ public static class ProfileStartupValidator
         return string.Join(
             "\n",
             bookmarks.Select(b => string.IsNullOrWhiteSpace(b.Folder)
-                ? $"{b.Title} | {b.Url}"
-                : $"{b.Title} | {b.Url} | {b.Folder}"));
+                ? $"{EscapeBookmarkField(b.Title)} | {EscapeBookmarkField(b.Url)}"
+                : $"{EscapeBookmarkField(b.Title)} | {EscapeBookmarkField(b.Url)} | {EscapeBookmarkField(b.Folder)}"));
+    }
+
+    /// <summary>
+    /// 按未转义的 <c>|</c> 将书签行拆分为至多三个字段并还原转义字符；其余位置的反斜杠按原文保留。
+    /// </summary>
+    /// <param name="line">已去除首尾空白的非空书签行。</param>
+    /// <returns>一至三个已去除首尾空白的字段。</returns>
+    private static List<string> SplitBookmarkFields(string line)
+    {
+        var fields = new List<string>(3);
+        var current = new StringBuilder(line.Length);
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch == '\\' && i + 1 < line.Length && (line[i + 1] is '\\' or '|' or '#'))
+            {
+                i++;
+                current.Append(line[i]);
+            }
+            else if (ch == '|' && fields.Count < 2)
+            {
+                fields.Add(current.ToString().Trim());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+
+        fields.Add(current.ToString().Trim());
+        return fields;
+    }
+
+    /// <summary>
+    /// 转义书签字段中会被解析为分隔符、注释或换行的字符。
+    /// </summary>
+    /// <param name="value">字段原文。</param>
+    /// <returns>可安全写入单行书签文本的字段。</returns>
+    private static string EscapeBookmarkField(string value)
+    {
+        var escaped = value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("|", "\\|", StringComparison.Ordinal)
+            .ReplaceLineEndings(" ");
+        return escaped.StartsWith('#') ? "\\" + escaped : escaped;
     }
 
     /// <summary>将启动页列表序列化为紧凑 JSON（为空时返回 <see langword="null"/>）。</summary>

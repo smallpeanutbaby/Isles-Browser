@@ -90,12 +90,7 @@ internal static class DeleteProxyDialogView
                                         new ArcDialogDescription { Children = [new Text(ShellLocalization.T(locale, "dialog.deleteProxy.desc"))] },
                                     ],
                                 },
-                                new Div
-                                {
-                                    Class = "isles-dialog-close-btn",
-                                    OnClick = _ => onOpenChanged(false),
-                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
-                                },
+                                DialogCloseButton.Build(locale, () => onOpenChanged(false)),
                             ],
                         },
                         new Div
@@ -121,7 +116,7 @@ internal static class DeleteProxyDialogView
                                 new ArcButton
                                 {
                                     Key = $"delete-proxy-confirm-{confirmationGeneration}",
-                                    Variant = ButtonVariant.Primary,
+                                    Variant = ButtonVariant.Danger,
                                     Size = ControlSize.Small,
                                     Disabled = busy,
                                     Rest = new AttributeDictionary { ["onkeydown"] = suppressRepeatActivation },

@@ -186,10 +186,38 @@ public sealed class SqliteProfileRepository : IProfileRepository
     public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DELETE FROM profiles WHERE id = $id;";
-        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
-        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            // 外键会把任务的目标环境置空，而空目标表示“全部环境”；必须先停用并标记，避免任务改为对所有环境执行。
+            await using (var orphan = conn.CreateCommand())
+            {
+                orphan.Transaction = tx;
+                orphan.CommandText = """
+                    UPDATE automation_schedules
+                    SET enabled = 0,
+                        target_deleted = 1,
+                        updated_at = $updated_at
+                    WHERE target_profile_id = $id;
+                    """;
+                orphan.Parameters.AddWithValue("$id", id.ToString("D"));
+                orphan.Parameters.AddWithValue("$updated_at", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
+                await orphan.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "DELETE FROM profiles WHERE id = $id;";
+            cmd.Parameters.AddWithValue("$id", id.ToString("D"));
+            var deleted = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return deleted;
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <inheritdoc />

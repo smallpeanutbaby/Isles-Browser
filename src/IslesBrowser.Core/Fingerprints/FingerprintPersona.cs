@@ -221,6 +221,16 @@ public sealed record FingerprintPersona
     public double BatteryLevel { get; init; } = 1.0;
 
     /// <summary>
+    /// 距离充满的秒数（负值表示 <c>Infinity</c>）。
+    /// </summary>
+    public double BatteryChargingTime { get; init; }
+
+    /// <summary>
+    /// 距离电量耗尽的秒数（负值表示 <c>Infinity</c>）。
+    /// </summary>
+    public double BatteryDischargingTime { get; init; } = -1;
+
+    /// <summary>
     /// 网络有效类型（<c>slow-2g</c>、<c>2g</c>、<c>3g</c> 或 <c>4g</c>）。
     /// </summary>
     public string NetEffectiveType { get; init; } = "4g";

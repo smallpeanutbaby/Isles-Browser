@@ -69,7 +69,7 @@ public sealed class FileAutomationReceiptStore : IAutomationReceiptStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return records;
+            // 扫描中途有文件被删除等情况：仍列出已找到的部分。
         }
 
         foreach (var file in files.OrderByDescending(f => f.LastWriteTimeUtc))
@@ -223,8 +223,9 @@ public sealed class FileAutomationReceiptStore : IAutomationReceiptStore
                 SucceededProfiles: ok ? 1 : 0,
                 FailedProfiles: ok ? 0 : 1);
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
+            // 字符串含无效字符时 JsonElement 抛出 InvalidOperationException；单个坏文件只跳过自己。
             return null;
         }
     }
@@ -265,8 +266,11 @@ public sealed class FileAutomationReceiptStore : IAutomationReceiptStore
     /// <param name="b">备选键名。</param>
     /// <param name="value">输出元素。</param>
     /// <returns>命中返回 <see langword="true"/>。</returns>
-    private static bool TryGetProp(JsonElement obj, string a, string b, out JsonElement value) =>
-        obj.TryGetProperty(a, out value) || obj.TryGetProperty(b, out value);
+    private static bool TryGetProp(JsonElement obj, string a, string b, out JsonElement value)
+    {
+        value = default;
+        return obj.ValueKind == JsonValueKind.Object && (obj.TryGetProperty(a, out value) || obj.TryGetProperty(b, out value));
+    }
 
     /// <summary>按备选键名读取字符串属性。</summary>
     /// <param name="obj">JSON 对象。</param>

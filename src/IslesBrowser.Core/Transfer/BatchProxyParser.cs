@@ -164,34 +164,27 @@ public static class BatchProxyParser
             return $"{schemePrefix}***@{hostPart}";
         }
 
+        // 不含冒号的行可能是被换行拆出的单独一段密码，同样不可回显。
         if (body.Contains('[', StringComparison.Ordinal) ||
             body.Contains(']', StringComparison.Ordinal) ||
             body.Contains('/', StringComparison.Ordinal) ||
             body.Contains('?', StringComparison.Ordinal) ||
-            body.Contains('#', StringComparison.Ordinal))
+            body.Contains('#', StringComparison.Ordinal) ||
+            CountChar(body, ':') != 1)
         {
             return RedactedPlaceholder;
         }
 
-        var colonCount = CountChar(body, ':');
-        if (colonCount >= 2)
+        var colonIdx = body.IndexOf(':', StringComparison.Ordinal);
+        var hostSegment = body[..colonIdx];
+        var afterColon = body[(colonIdx + 1)..];
+        if (hostSegment.Length == 0 ||
+            hostSegment.Any(char.IsWhiteSpace) ||
+            afterColon.Length == 0 ||
+            !ushort.TryParse(afterColon, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedPort) ||
+            parsedPort == 0)
         {
             return RedactedPlaceholder;
-        }
-
-        if (colonCount == 1)
-        {
-            var colonIdx = body.IndexOf(':', StringComparison.Ordinal);
-            var hostSegment = body[..colonIdx];
-            var afterColon = body[(colonIdx + 1)..];
-            if (hostSegment.Length == 0 ||
-                hostSegment.Any(char.IsWhiteSpace) ||
-                afterColon.Length == 0 ||
-                !ushort.TryParse(afterColon, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsedPort) ||
-                parsedPort == 0)
-            {
-                return RedactedPlaceholder;
-            }
         }
 
         var display = $"{schemePrefix}{body}";

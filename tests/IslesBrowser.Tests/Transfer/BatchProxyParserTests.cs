@@ -65,12 +65,13 @@ public sealed class BatchProxyParserTests
             http://198.51.100.10:8080/nested://FakeMarker
             socks5://demo:fake@tail:0
             socks5://demo:fake@[not-ipv6]:1080
+            WrappedSecret00
             """;
 
         var result = BatchProxyParser.ParseLines(input);
 
         Assert.Single(result.ValidDrafts);
-        Assert.Equal(14, result.Errors.Count);
+        Assert.Equal(15, result.Errors.Count);
         Assert.All(result.Errors, e =>
         {
             Assert.DoesNotContain("TopSecretPass99", e.RawLine, StringComparison.Ordinal);
@@ -93,5 +94,6 @@ public sealed class BatchProxyParserTests
         Assert.Equal("[redacted malformed proxy]", result.Errors[11].RawLine);
         Assert.Equal("[redacted malformed proxy]", result.Errors[12].RawLine);
         Assert.Equal("[redacted malformed proxy]", result.Errors[13].RawLine);
+        Assert.Equal("[redacted malformed proxy]", result.Errors[14].RawLine);
     }
 }

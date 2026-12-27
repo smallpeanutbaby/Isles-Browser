@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using IslesBrowser.Core.Fingerprints;
@@ -13,7 +14,10 @@ namespace IslesBrowser.Infrastructure.Networking;
 public static class EgressIpLookupService
 {
     private const int MaxResponseBytes = 64 * 1024;
-    private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DirectLookupTimeout = TimeSpan.FromSeconds(5);
+
+    // 住宅代理的建连加 TLS 握手常超过 5 秒，超时会让地区人格与出口脱节。
+    private static readonly TimeSpan ProxiedLookupTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// 发起一次出口 IP 与地理位置探测请求。
@@ -34,7 +38,7 @@ public static class EgressIpLookupService
         string lookupUrl,
         int? localSocks5Port,
         CancellationToken cancellationToken = default) =>
-        LookupAsync(lookupUrl, localSocks5Port, LookupTimeout, cancellationToken);
+        LookupAsync(lookupUrl, localSocks5Port, localSocks5Port.HasValue ? ProxiedLookupTimeout : DirectLookupTimeout, cancellationToken);
 
     /// <summary>
     /// 使用指定端到端总超时时长发起一次出口 IP 与地理位置探测请求（总超时覆盖建连、响应头与完整响应体读取）。
@@ -149,7 +153,7 @@ public static class EgressIpLookupService
     /// 原始响应 JSON 文本。
     /// </param>
     /// <returns>
-    /// 解析出的 <see cref="EgressNetworkInfo"/>；无法提取有效 IPv4 时返回 <see langword="null"/>。
+    /// 解析出的 <see cref="EgressNetworkInfo"/>；无法提取有效 IP 地址时返回 <see langword="null"/>。
     /// </returns>
     public static EgressNetworkInfo? ParsePayload(string json)
     {
@@ -172,8 +176,8 @@ public static class EgressIpLookupService
                 return null;
             }
 
-            var ip = TryReadString(root, "ip") ?? TryReadString(root, "query");
-            if (!FingerprintPersonaGenerator.IsValidIpv4(ip))
+            var ip = NormalizePublicIp(TryReadString(root, "ip") ?? TryReadString(root, "query"));
+            if (ip is null)
             {
                 return null;
             }
@@ -213,12 +217,32 @@ public static class EgressIpLookupService
                 }
             }
 
-            return new EgressNetworkInfo(ip!.Trim(), country, timezone, lat, lon);
+            return new EgressNetworkInfo(ip, country, timezone, lat, lon);
         }
         catch (JsonException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 校验并归一化出口 IP 文本（IPv4 点分十进制或 IPv6）。
+    /// </summary>
+    /// <param name="raw">原始 IP 文本。</param>
+    /// <returns>规范 IP 文本；非法时返回 <see langword="null"/>。</returns>
+    private static string? NormalizePublicIp(string? raw)
+    {
+        if (raw is null || FingerprintPersonaGenerator.IsValidIpv4(raw))
+        {
+            return raw?.Trim();
+        }
+
+        if (!IPAddress.TryParse(raw, out var parsed) || parsed.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return null;
+        }
+
+        return (parsed.IsIPv4MappedToIPv6 ? parsed.MapToIPv4() : parsed).ToString();
     }
 
     /// <summary>

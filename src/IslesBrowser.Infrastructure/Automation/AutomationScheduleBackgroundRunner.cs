@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Infrastructure.Logging;
 using Microsoft.Extensions.Logging;
@@ -14,9 +16,14 @@ namespace IslesBrowser.Infrastructure.Automation;
 /// </summary>
 public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBackgroundRunner
 {
+    private static readonly TimeSpan DefaultClaimLeaseDuration = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan ClockDriftTolerance = TimeSpan.FromMinutes(1);
+
     private readonly IAutomationScheduleRepository _schedules;
     private readonly IAutomationTaskRunner _runner;
     private readonly TimeSpan _pollInterval;
+    private readonly TimeSpan _claimLeaseDuration;
+    private readonly string _schedulerOwnerId;
     private readonly ILogger<AutomationScheduleBackgroundRunner> _logger;
     private readonly ConcurrentDictionary<Guid, byte> _inFlightScheduleIds = new();
     private readonly ConcurrentDictionary<long, Task> _trackedRuns = new();
@@ -36,11 +43,15 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
     /// <param name="runner">自动化脚本执行器。</param>
     /// <param name="pollInterval">轮询检查周期（默认 30 秒）。</param>
     /// <param name="logger">可选日志记录器。</param>
+    /// <param name="ownerId">可选调度器跨进程实例标识（用于 SQLite 原子 <c>claim</c> 归属标记）。</param>
+    /// <param name="claimLeaseDuration">可选跨进程任务租约有效期（默认 2 分钟，执行期间自动按 1/3 周期续租心跳）。</param>
     public AutomationScheduleBackgroundRunner(
         IAutomationScheduleRepository schedules,
         IAutomationTaskRunner runner,
         TimeSpan? pollInterval = null,
-        ILogger<AutomationScheduleBackgroundRunner>? logger = null)
+        ILogger<AutomationScheduleBackgroundRunner>? logger = null,
+        string? ownerId = null,
+        TimeSpan? claimLeaseDuration = null)
     {
         _schedules = schedules ?? throw new ArgumentNullException(nameof(schedules));
         _runner = runner ?? throw new ArgumentNullException(nameof(runner));
@@ -51,6 +62,10 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
         }
 
         _pollInterval = interval;
+        _claimLeaseDuration = claimLeaseDuration is { } d && d > TimeSpan.Zero ? d : DefaultClaimLeaseDuration;
+        _schedulerOwnerId = string.IsNullOrWhiteSpace(ownerId)
+            ? $"sched-{Environment.ProcessId}-{Guid.NewGuid():N}"
+            : ownerId.Trim();
         _logger = logger ?? NullLogger<AutomationScheduleBackgroundRunner>.Instance;
     }
 
@@ -85,7 +100,10 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
 
         var baseline = schedule.LastRunAtUtc ?? schedule.CreatedAt;
         var interval = TimeSpan.FromMinutes(Math.Clamp(schedule.IntervalMinutes, AutomationScheduleDraft.MinIntervalMinutes, AutomationScheduleDraft.MaxIntervalMinutes));
-        return utcNow - baseline >= interval;
+        var elapsed = utcNow - baseline;
+
+        // 上次运行时间明显在将来，说明系统时间被调回过；按到期处理，否则任务会一直停到原来的时间。
+        return elapsed >= interval || elapsed < -ClockDriftTolerance;
     }
 
     /// <inheritdoc />
@@ -107,12 +125,13 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
     }
 
     /// <inheritdoc />
-    public Task<(bool Succeeded, int ExitCode, string Summary)> RunScheduleNowAsync(
+    public async Task<(bool Succeeded, int ExitCode, string Summary)> RunScheduleNowAsync(
         AutomationSchedule schedule,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(schedule);
-        return ExecuteTrackedScheduleAsync(schedule, rejectIfAlreadyRunning: true, cancellationToken);
+        var (_, result) = await TryExecuteTrackedScheduleInternalAsync(schedule, requireEnabledClaim: false, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
+        return result;
     }
 
     /// <inheritdoc />
@@ -157,20 +176,24 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
     /// <returns>本轮实际触发执行的任务数量。</returns>
     public async Task<int> ExecuteDueSchedulesOnceAsync(DateTimeOffset utcNow, CancellationToken cancellationToken = default)
     {
+        var startedAt = Stopwatch.GetTimestamp();
         var all = await _schedules.ListAsync(cancellationToken).ConfigureAwait(false);
         var executed = 0;
 
         foreach (var schedule in all)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsScheduleDue(schedule, utcNow))
+
+            // 前面的任务可能已运行了很久，按现在的时刻判断和计算租约，否则租约一到手就已过期。
+            var nowUtc = utcNow + Stopwatch.GetElapsedTime(startedAt);
+            if (!IsScheduleDue(schedule, nowUtc))
             {
                 continue;
             }
 
             try
             {
-                var (ran, _) = await TryExecuteTrackedScheduleInternalAsync(schedule, cancellationToken).ConfigureAwait(false);
+                var (ran, _) = await TryExecuteTrackedScheduleInternalAsync(schedule, requireEnabledClaim: true, nowUtc, cancellationToken).ConfigureAwait(false);
                 if (ran)
                 {
                     executed++;
@@ -403,34 +426,17 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
     }
 
     /// <summary>
-    /// 在共享按 ID 单飞闸门与停机追踪集合中执行单条定时任务。
+    /// 原子登记进程内单飞锁、跨进程 SQLite <c>BEGIN IMMEDIATE</c> 租约与在途追踪表并执行指定定时任务；若同 ID 已在途或被其他进程抢占则返回 <c>(false, default)</c>。
     /// </summary>
     /// <param name="schedule">定时任务记录。</param>
-    /// <param name="rejectIfAlreadyRunning">若同 ID 任务正在运行，是否直接返回忙错误。</param>
-    /// <param name="cancellationToken">调用方取消令牌。</param>
-    /// <returns>任务执行结果。</returns>
-    private async Task<(bool Succeeded, int ExitCode, string Summary)> ExecuteTrackedScheduleAsync(
-        AutomationSchedule schedule,
-        bool rejectIfAlreadyRunning,
-        CancellationToken cancellationToken)
-    {
-        var (ran, result) = await TryExecuteTrackedScheduleInternalAsync(schedule, cancellationToken).ConfigureAwait(false);
-        if (!ran && rejectIfAlreadyRunning)
-        {
-            return (false, 1, $"Schedule '{schedule.Name}' is already running.");
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// 原子登记单飞锁与在途追踪表并执行指定定时任务；若同 ID 已在途则返回 <c>(false, default)</c>。
-    /// </summary>
-    /// <param name="schedule">定时任务记录。</param>
+    /// <param name="requireEnabledClaim">是否在抢占租约时要求任务处于启用态。</param>
+    /// <param name="claimTimeUtc">抢占参考 UTC 时间。</param>
     /// <param name="callerToken">调用方取消令牌。</param>
     /// <returns>是否实际发起执行及对应结果。</returns>
     private Task<(bool Ran, (bool Succeeded, int ExitCode, string Summary) Result)> TryExecuteTrackedScheduleInternalAsync(
         AutomationSchedule schedule,
+        bool requireEnabledClaim,
+        DateTimeOffset claimTimeUtc,
         CancellationToken callerToken)
     {
         CancellationToken runToken;
@@ -456,14 +462,16 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
             _trackedRuns[runKey] = tcs.Task;
         }
 
-        _ = RunTrackedScheduleCoreAsync(runKey, tcs, schedule, runToken, callerToken);
+        _ = RunTrackedScheduleCoreAsync(runKey, tcs, schedule, requireEnabledClaim, claimTimeUtc, runToken, callerToken);
         return tcs.Task;
     }
 
-    /// <summary>执行已登记的定时任务并在完成时释放单飞锁、移除追踪并广播事件。</summary>
+    /// <summary>执行已登记的定时任务（先获取跨进程 SQLite 原子租约并维持心跳续租，完成或异常时按令牌精确释放）。</summary>
     /// <param name="runKey">追踪表键。</param>
     /// <param name="tcs">结果完成源。</param>
     /// <param name="schedule">目标任务。</param>
+    /// <param name="requireEnabledClaim">是否在抢占租约时要求任务启用。</param>
+    /// <param name="claimTimeUtc">抢占参考 UTC 时间。</param>
     /// <param name="shutdownToken">调度器停机取消令牌。</param>
     /// <param name="callerToken">调用方取消令牌。</param>
     /// <returns>后台包装任务。</returns>
@@ -471,28 +479,198 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
         long runKey,
         TaskCompletionSource<(bool Ran, (bool Succeeded, int ExitCode, string Summary) Result)> tcs,
         AutomationSchedule schedule,
+        bool requireEnabledClaim,
+        DateTimeOffset claimTimeUtc,
         CancellationToken shutdownToken,
         CancellationToken callerToken)
     {
+        AutomationScheduleClaim? claim = null;
+        var claimState = ClaimState.Held;
+        var completed = false;
+        var ran = false;
+        (bool Succeeded, int ExitCode, string Summary) result = default;
+        Exception? failure = null;
+        var cancelledByCaller = false;
+        var wasCancelled = false;
+
         try
         {
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken, callerToken);
-            var res = await _runner.RunScheduleAsync(schedule, linkedCts.Token).ConfigureAwait(false);
-            ScheduleExecuted?.Invoke(this, EventArgs.Empty);
-            tcs.TrySetResult((true, res));
+            var claimedAt = Stopwatch.GetTimestamp();
+            claim = await _schedules.TryClaimScheduleAsync(
+                schedule.Id,
+                _schedulerOwnerId,
+                _claimLeaseDuration,
+                claimTimeUtc,
+                requireEnabledClaim,
+                linkedCts.Token).ConfigureAwait(false);
+            if (claim is null)
+            {
+                completed = true;
+                result = (false, 1, $"Schedule '{schedule.Name}' is already claimed by another Isles Browser instance.");
+                return;
+            }
+
+            // 传入的记录可能是同一轮里前面的任务开始前读到的：占住任务后重新读取，避免按旧设置执行，或把别处刚跑完的任务再跑一遍。
+            var current = await _schedules.GetByIdAsync(schedule.Id, linkedCts.Token).ConfigureAwait(false);
+            if (current is null)
+            {
+                completed = true;
+                result = (false, 1, $"Schedule '{schedule.Name}' no longer exists.");
+                return;
+            }
+
+            if (requireEnabledClaim && !IsScheduleDue(current, claimTimeUtc))
+            {
+                completed = true;
+                result = (false, 1, $"Schedule '{schedule.Name}' is no longer due.");
+                return;
+            }
+
+            (claimState, result) = await RunWhileClaimedAsync(current, claim, claimedAt, linkedCts.Token).ConfigureAwait(false);
+            ran = true;
+            completed = true;
+            if (claimState == ClaimState.Held)
+            {
+                ScheduleExecuted?.Invoke(this, EventArgs.Empty);
+            }
         }
         catch (OperationCanceledException)
         {
-            tcs.TrySetCanceled(callerToken.IsCancellationRequested ? callerToken : CancellationToken.None);
+            wasCancelled = true;
+            cancelledByCaller = callerToken.IsCancellationRequested;
         }
         catch (Exception ex)
         {
-            tcs.TrySetException(ex);
+            failure = ex;
         }
         finally
         {
+            // 已被其他实例接管的租约不归我方释放（仓储 SQL 亦再次按 claim_token 精确匹配）。
+            if (claim is not null && claimState != ClaimState.TakenOver)
+            {
+                try
+                {
+                    var stillOurs = await _schedules.ReleaseClaimAsync(schedule.Id, claim.ClaimToken, CancellationToken.None).ConfigureAwait(false);
+                    if (stillOurs && claimState == ClaimState.Expired)
+                    {
+                        // 记为失败，等到下个周期再跑，而不是下一轮检查时立即从头重来。
+                        await _schedules.RecordRunResultAsync(schedule.Id, DateTimeOffset.UtcNow, false, result.Summary, CancellationToken.None).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                }
+            }
+
             _inFlightScheduleIds.TryRemove(schedule.Id, out _);
             _trackedRuns.TryRemove(runKey, out _);
+
+            if (completed)
+            {
+                tcs.TrySetResult((ran, result));
+            }
+            else if (wasCancelled)
+            {
+                tcs.TrySetCanceled(cancelledByCaller ? callerToken : CancellationToken.None);
+            }
+            else if (failure is not null)
+            {
+                tcs.TrySetException(failure);
+            }
+        }
+    }
+
+    /// <summary>在租约有效期间执行任务并持续续租；租约失效时立即终止任务，避免两个实例同时运行同一任务。</summary>
+    /// <param name="schedule">占住任务后重新读取的任务记录。</param>
+    /// <param name="claim">我方持有的租约。</param>
+    /// <param name="claimedAt">申请租约时的 <see cref="Stopwatch"/> 时间戳。</param>
+    /// <param name="ct">停机与调用方取消令牌。</param>
+    /// <returns>结束时的租约状态与任务结果。</returns>
+    private async Task<(ClaimState State, (bool Succeeded, int ExitCode, string Summary) Result)> RunWhileClaimedAsync(
+        AutomationSchedule schedule,
+        AutomationScheduleClaim claim,
+        long claimedAt,
+        CancellationToken ct)
+    {
+        using var execCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var heartbeatCts = new CancellationTokenSource();
+        var heartbeat = KeepClaimAliveAsync(claim, claimedAt, execCts, heartbeatCts.Token);
+        (bool Succeeded, int ExitCode, string Summary) result = default;
+        ExceptionDispatchInfo? failure = null;
+        try
+        {
+            result = await _runner.RunScheduleAsync(schedule, execCts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            failure = ExceptionDispatchInfo.Capture(ex);
+        }
+
+        await heartbeatCts.CancelAsync().ConfigureAwait(false);
+        var state = await heartbeat.ConfigureAwait(false);
+        if (state != ClaimState.Held)
+        {
+            return (state, (false, 1, $"Schedule '{schedule.Name}' claim lease was lost during execution; run aborted."));
+        }
+
+        failure?.Throw();
+        return (state, result);
+    }
+
+    /// <summary>
+    /// 定期续租直到任务结束。续租报错（如数据库暂时繁忙）不代表租约已丢，会一直重试到租约真正可能过期为止。
+    /// </summary>
+    /// <param name="claim">我方持有的租约。</param>
+    /// <param name="claimedAt">申请租约时的 <see cref="Stopwatch"/> 时间戳。</param>
+    /// <param name="execCts">租约失效时用于终止任务的取消源。</param>
+    /// <param name="stopToken">任务结束时取消的令牌。</param>
+    /// <returns>停止续租时的租约状态。</returns>
+    private async Task<ClaimState> KeepClaimAliveAsync(
+        AutomationScheduleClaim claim,
+        long claimedAt,
+        CancellationTokenSource execCts,
+        CancellationToken stopToken)
+    {
+        var interval = TimeSpan.FromMilliseconds(Math.Max(50, _claimLeaseDuration.TotalMilliseconds / 3.0));
+        var retryDelay = interval / 4;
+        var renewedAt = claimedAt;
+        var delay = interval;
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(delay, stopToken).ConfigureAwait(false);
+                var attemptAt = Stopwatch.GetTimestamp();
+                var renewed = await _schedules.RenewClaimHeartbeatAsync(
+                    claim.ScheduleId,
+                    claim.ClaimToken,
+                    _claimLeaseDuration,
+                    DateTimeOffset.UtcNow,
+                    stopToken).ConfigureAwait(false);
+                if (!renewed)
+                {
+                    await execCts.CancelAsync().ConfigureAwait(false);
+                    return ClaimState.TakenOver;
+                }
+
+                renewedAt = attemptAt;
+                delay = interval;
+            }
+            catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+            {
+                return ClaimState.Held;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (Stopwatch.GetElapsedTime(renewedAt) + retryDelay >= _claimLeaseDuration)
+                {
+                    await execCts.CancelAsync().ConfigureAwait(false);
+                    return ClaimState.Expired;
+                }
+
+                delay = retryDelay;
+            }
         }
     }
 
@@ -532,5 +710,18 @@ public sealed class AutomationScheduleBackgroundRunner : IAutomationScheduleBack
         {
             _trackedRuns.TryRemove(runKey, out _);
         }
+    }
+
+    /// <summary>任务结束时我方租约的状态。</summary>
+    private enum ClaimState
+    {
+        /// <summary>仍由我方持有。</summary>
+        Held,
+
+        /// <summary>已被其他实例接管。</summary>
+        TakenOver,
+
+        /// <summary>长时间无法续租，可能已经过期。</summary>
+        Expired,
     }
 }

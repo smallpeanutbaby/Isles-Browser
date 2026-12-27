@@ -7,9 +7,9 @@
 **版本里程碑、已交付能力全景与后续演进规划**
 
 <p>
-  <a href="../README.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.1-16A34A?style=flat-square" alt="Current Release v0.2.1" /></a>
-  <img src="https://img.shields.io/badge/Milestones-Step%201%20~%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
-  <img src="https://img.shields.io/badge/Tests-302%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="302 Tests" />
+  <a href="../README.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.2-16A34A?style=flat-square" alt="Current Release v0.2.2" /></a>
+  <img src="https://img.shields.io/badge/Milestones-Step%201%20~%208%20Done-0F766E?style=flat-square" alt="Steps 1-8 Done" />
+  <img src="https://img.shields.io/badge/Tests-689%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="689 Tests" />
 </p>
 
 **简体中文** · [English](ROADMAP.en.md) · [← 返回项目主页](../README.md)
@@ -28,7 +28,8 @@ flowchart LR
     S4 --> S5["第 5 步 (v0.1.0)<br/>细粒度指纹与自动发布"]
     S5 --> S6["第 6 步 (v0.2.0)<br/>效率套件 / SDK / 跨平台"]
     S6 --> S7["第 7 步 (v0.2.1)<br/>扩展隔离 / 任务中心 / CIG / UX"]
-    S7 -.-> S8["后续规划<br/>全平台内核 / 自托管加密同步"]
+    S7 --> S8["第 8 步 (v0.2.2)<br/>内置 AI Agent / 侧边栏 / Studio UI"]
+    S8 -.-> S9["后续规划<br/>全平台内核 / 自托管加密同步"]
 ```
 
 ---
@@ -73,7 +74,13 @@ flowchart LR
 - **纵深安全硬化闭环**：`CdpWindowSynchronizer` 强制执行单字段长度上限与单轮 64 KB UTF-8 载荷预算（超限丢弃并记录脱敏告警）；`PosixSecretProtector` 启动加载已有 `.isles-master.key`/`.salt` 时复检并强制收紧至严格 `0600` 权限（无法验证时 Fail-Closed）。
 - **按环境/模板隔离的本地未打包扩展管理**：新增 `ProfileExtensionValidator`（路径防注入与启动前 Fail-Closed `manifest.json` 校验）、Windows/POSIX `--disable-extensions-except` + `--load-extension` 隔离注入、SQLite `user_version = 4` 迁移、`.islesbackup` 加密备份往返、第 40 个 HTTP API 端点 `POST /api/v1/profiles/bulk-extensions`、TS/Python SDK、CLI `--extension` 与 MCP `isles_update_profile` `extensionPaths` `oneOf` 契约。
 - **桌面自动化任务中心与本机轻量定时调度**：新增「自动化」一级页面（`AutomationPageView`），自动扫描 `<dataDir>/artifacts/` 展示单任务 `receipt.json` 与批量 `batch-report.json` 历史回执及一键重跑，并支持 SQLite `automation_schedules` CRUD 与防并发重叠后台调度（`AutomationScheduleBackgroundRunner`）。
-- **高频桌面 UX、壳层重构与 Node 24 / Coverlet CI**：将 `MainShellView` 按职责拆分为多份分部文件并抽离纯逻辑服务（`ProfileGroupFilter` / `ShellShortcutDispatcher` / `DesktopTrayManager`）；新增环境分组快捷筛选胶囊、五组全局快捷键（`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`）与可选「关闭时最小化至系统托盘」；全工作流升级为 Node 24 原生 40 位 SHA、macOS 矩阵切至 `macos-15-intel`、接入 `coverlet.collector` `XPlat Code Coverage`，全量 **302 项自动化测试**。
+- **高频桌面 UX、壳层重构与 Node 24 / Coverlet CI**：将 `MainShellView` 按职责拆分为多份分部文件并抽离纯逻辑服务（`ProfileGroupFilter` / `ShellShortcutDispatcher` / `DesktopTrayManager`）；新增环境分组快捷筛选胶囊、五组全局快捷键（`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`）与可选「关闭时最小化至系统托盘」；全工作流升级为 Node 24 原生 40 位 SHA、macOS 矩阵切至 `macos-15-intel`、接入 `coverlet.collector` `XPlat Code Coverage`，该阶段交付 **302 项自动化测试**。
+
+### [x] 第 8 步（`v0.2.2`）：内置 AI Agent 安全底座、零侵入侧边栏、Per-Profile Subagent 与全界面 Studio 焕新
+- **纵深安全 Agent 运行时（Phase 0 ~ Phase 2）**：落地唯一工具总闸 `BrowserToolRuntime`、HMAC `Capability Token`（绑定 `ProfileId`/`SessionGeneration`/`Audience`/`ConnectionNonce`）、独立 `AgentRelayKillSwitch` 心跳断路器与 Pinned-IP `AgentEgressRelay` 防 DNS Rebinding / SSRF 出网闸门、两阶段人工审批（`PreActionGrant` + `PostNavigationRecheck`）与 CAS `ProfileActionLease` 串行动作租约、`workspace-host.lock` 独占宿主状态机、持久长连 `CdpSessionHub`（AXTree + open Shadow DOM / Iframe `Ref` 快照、`DocumentEpoch` 过期拦截、弹窗与上传/下载沙箱）以及 SQLite `user_version = 5` 跨进程迁移与 `agent_runs` / `agent_steps` / `FileAgentSecretStore` / `FileAgentArtifactStore`。
+- **双形态交互体验（形态 1 桌面工作台 + 形态 2 浏览器内置零侵入 MV3 侧边栏）**：桌面端交付免滚动对话式 AI Agent 工作台、独立「运营商配置 / 模型配置 / 技能配置 / 插件配置」模块与防长按误批人工审批弹窗；浏览器端内置 `extensions/isles-agent-sidepanel`（零 `content_scripts`、零 `debugger`、零页面指纹污染，通过 OS ACL 本地命名管道 + 父进程谱系校验直连宿主并与桌面工作台双向实时同步）。
+- **Per-Profile Subagent 并发编排与跨进程调度租约（Phase 4）**：新增 `depth=1` 的 `AgentSubagentCoordinator`（单环境固定并发 1、独占环境/会话租约与独立预算，`isles agent batch` + HTTP API `/api/v1/agent/*` 扩至 **43 个 OpenAPI 端点**），以及基于 `BEGIN IMMEDIATE` + 心跳续租的跨进程 `automation_schedules` 原子认领。
+- **全站 Studio 级视觉与无障碍焕新**：重构深浅双套主题令牌与侧边栏导航层级，消除输入框双层边框与高对比度刺眼描边，补齐键盘可达性、乐观并发冲突无损保留与双语 `1200×760` / `960×620` 几何零溢出测试，全量扩充至 **689 项自动化测试**。
 
 ---
 

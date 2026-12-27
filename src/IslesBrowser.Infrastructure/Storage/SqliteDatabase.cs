@@ -11,11 +11,15 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
     /// <summary>
     /// 当前支持的最新本地数据库结构版本号（v2 新增 <c>profiles.fingerprint_overrides</c>，
     /// v3 新增启动页/书签、代理健康快照与 <c>profile_templates</c>，
-    /// v4 新增环境/模板隔离扩展列 <c>extension_paths_json</c> 及 <c>automation_schedules</c> 本地定时任务表）。
+    /// v4 新增环境/模板隔离扩展列 <c>extension_paths_json</c> 及 <c>automation_schedules</c> 本地定时任务表，
+    /// v5 新增 Agent 信任根/模型预设/技能/运行与步骤审计表及 <c>automation_schedules</c> 跨进程原子 <c>claim</c> 列，
+    /// v6 新增 <c>automation_schedules.target_deleted</c>，区分“目标环境已删除”与“面向全部环境”，
+    /// v7 新增 <c>agent_operators</c> 供应商表与 <c>agent_providers.operator_id</c>，供应商凭据与模型分开保存）。
     /// </summary>
-    public const int CurrentSchemaVersion = 4;
+    public const int CurrentSchemaVersion = 7;
 
     private const int BusyTimeoutMilliseconds = 5000;
+    private const string MigrationLockFileName = "sqlite-migration.lock";
 
     private readonly AppPaths _paths;
     private readonly string _connectionString;
@@ -52,11 +56,19 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
     {
         _paths.EnsureDirectories();
         var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await using var pragma = connection.CreateCommand();
-        pragma.CommandText = $"PRAGMA foreign_keys = ON; PRAGMA busy_timeout = {BusyTimeoutMilliseconds};";
-        await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        return connection;
+        try
+        {
+            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var pragma = connection.CreateCommand();
+            pragma.CommandText = $"PRAGMA foreign_keys = ON; PRAGMA busy_timeout = {BusyTimeoutMilliseconds};";
+            await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>
@@ -70,11 +82,18 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
     /// </returns>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
+        Directory.CreateDirectory(_paths.LocksDirectory);
+        var migrationLockPath = Path.Combine(_paths.LocksDirectory, MigrationLockFileName);
+
+        // 跨进程独占迁移锁：防止 Desktop 与 CLI 同时冷启动时并发执行 DDL 触发 SQLITE_BUSY，并在任意进程中途崩溃后自动释放支持幂等恢复。
+        using var migrationLock = await CrossProcessFileLock.AcquireAsync(migrationLockPath, TimeSpan.FromSeconds(10), cancellationToken)
+            .ConfigureAwait(false);
+
         await using var conn = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 
         await using (var walCmd = conn.CreateCommand())
         {
-            walCmd.CommandText = "PRAGMA journal_mode = WAL;";
+            walCmd.CommandText = "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 1000;";
             await walCmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -103,6 +122,21 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
         if (version < 4)
         {
             await ApplyMigrationV4Async(conn, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (version < 5)
+        {
+            await ApplyMigrationV5Async(conn, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (version < 6)
+        {
+            await ApplyMigrationV6Async(conn, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (version < 7)
+        {
+            await ApplyMigrationV7Async(conn, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -339,6 +373,236 @@ public sealed class SqliteDatabase : IWorkspaceInitializer
                 );
                 CREATE INDEX IF NOT EXISTS idx_automation_schedules_created_at ON automation_schedules(created_at DESC);
                 PRAGMA user_version = 4;
+                """,
+                cancellationToken).ConfigureAwait(false);
+
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 在单个写事务（<c>BEGIN IMMEDIATE</c>）中执行 v5 结构迁移：
+    /// 创建 <c>agent_trust_roots</c>、<c>agent_providers</c>、<c>agent_skills</c>、<c>agent_runs</c> 与 <c>agent_run_steps</c>（含外键级联与唯一索引），
+    /// 并幂等为 <c>automation_schedules</c> 增加跨进程原子抢占列（<c>claim_token</c>/<c>claim_owner</c>/<c>claim_expires_at</c>/<c>claim_heartbeat_at</c>）及可选 Agent 技能关联列。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>迁移完成后的异步任务。</returns>
+    private static async Task ApplyMigrationV5Async(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            await ExecuteNonQueryAsync(
+                conn,
+                tx,
+                """
+                CREATE TABLE IF NOT EXISTS agent_trust_roots (
+                    id                  TEXT PRIMARY KEY,
+                    name                TEXT NOT NULL,
+                    public_key_material TEXT NOT NULL,
+                    active              INTEGER NOT NULL DEFAULT 1,
+                    revoked_at          TEXT NULL,
+                    created_at          TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS agent_providers (
+                    id                TEXT PRIMARY KEY,
+                    name              TEXT NOT NULL,
+                    protocol          TEXT NOT NULL,
+                    base_url          TEXT NOT NULL,
+                    model             TEXT NOT NULL,
+                    secret_ref        TEXT NULL,
+                    default_max_steps INTEGER NOT NULL DEFAULT 25,
+                    timeout_seconds   INTEGER NOT NULL DEFAULT 60,
+                    llm_proxy_url     TEXT NULL,
+                    created_at        TEXT NOT NULL,
+                    updated_at        TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_providers_created_at ON agent_providers(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS agent_skills (
+                    id                   TEXT PRIMARY KEY,
+                    name                 TEXT NOT NULL,
+                    version              TEXT NOT NULL,
+                    source               TEXT NOT NULL,
+                    trust_root           TEXT NOT NULL,
+                    prompt_template      TEXT NOT NULL,
+                    allowed_domains_json TEXT NOT NULL,
+                    approval_policy      TEXT NOT NULL,
+                    content_sha256       TEXT NOT NULL,
+                    signature            TEXT NULL,
+                    revoked_at           TEXT NULL,
+                    created_at           TEXT NOT NULL,
+                    updated_at           TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_skills_created_at ON agent_skills(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS agent_runs (
+                    id            TEXT PRIMARY KEY,
+                    parent_run_id TEXT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+                    profile_id    TEXT NULL REFERENCES profiles(id) ON DELETE SET NULL,
+                    provider_id   TEXT NULL REFERENCES agent_providers(id) ON DELETE SET NULL,
+                    skill_id      TEXT NULL REFERENCES agent_skills(id) ON DELETE SET NULL,
+                    goal          TEXT NOT NULL,
+                    status        TEXT NOT NULL,
+                    owner_id      TEXT NOT NULL,
+                    current_step  INTEGER NOT NULL DEFAULT 0,
+                    max_steps     INTEGER NOT NULL DEFAULT 25,
+                    input_tokens  INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    final_summary TEXT NULL,
+                    last_error    TEXT NULL,
+                    started_at    TEXT NOT NULL,
+                    finished_at   TEXT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_runs_parent_id ON agent_runs(parent_run_id);
+                CREATE INDEX IF NOT EXISTS idx_agent_runs_profile_status ON agent_runs(profile_id, status, started_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_agent_runs_started_at ON agent_runs(started_at DESC);
+
+                CREATE TABLE IF NOT EXISTS agent_run_steps (
+                    id                      TEXT PRIMARY KEY,
+                    run_id                  TEXT NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+                    step_index              INTEGER NOT NULL,
+                    thought_summary         TEXT NOT NULL,
+                    tool_name               TEXT NOT NULL,
+                    tool_args_redacted_json TEXT NOT NULL,
+                    risk_tier               INTEGER NOT NULL,
+                    approval_state          TEXT NOT NULL,
+                    result_redacted_json    TEXT NOT NULL,
+                    screenshot_rel_path     TEXT NULL,
+                    duration_ms             INTEGER NOT NULL DEFAULT 0,
+                    created_at              TEXT NOT NULL
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_run_steps_run_step ON agent_run_steps(run_id, step_index);
+                """,
+                cancellationToken).ConfigureAwait(false);
+
+            var schedCols = await ReadColumnNamesAsync(conn, tx, "automation_schedules", cancellationToken).ConfigureAwait(false);
+            if (!schedCols.Contains("claim_token"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE automation_schedules ADD COLUMN claim_token TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!schedCols.Contains("claim_owner"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE automation_schedules ADD COLUMN claim_owner TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!schedCols.Contains("claim_expires_at"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE automation_schedules ADD COLUMN claim_expires_at TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!schedCols.Contains("claim_heartbeat_at"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE automation_schedules ADD COLUMN claim_heartbeat_at TEXT NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!schedCols.Contains("agent_skill_id"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE automation_schedules ADD COLUMN agent_skill_id TEXT NULL REFERENCES agent_skills(id) ON DELETE SET NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!schedCols.Contains("agent_provider_id"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE automation_schedules ADD COLUMN agent_provider_id TEXT NULL REFERENCES agent_providers(id) ON DELETE SET NULL;", cancellationToken).ConfigureAwait(false);
+            }
+
+            await ExecuteNonQueryAsync(conn, tx, "PRAGMA user_version = 5;", cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 在单个事务中执行 v6 结构迁移：为 <c>automation_schedules</c> 幂等添加 <c>target_deleted</c> 列并写入 <c>user_version = 6</c>。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>迁移完成后的异步任务。</returns>
+    private static async Task ApplyMigrationV6Async(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            var schedCols = await ReadColumnNamesAsync(conn, tx, "automation_schedules", cancellationToken).ConfigureAwait(false);
+            if (!schedCols.Contains("target_deleted"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE automation_schedules ADD COLUMN target_deleted INTEGER NOT NULL DEFAULT 0;", cancellationToken).ConfigureAwait(false);
+            }
+
+            await ExecuteNonQueryAsync(conn, tx, "PRAGMA user_version = 6;", cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await tx.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// 在单个事务中执行 v7 结构迁移：创建 <c>agent_operators</c> 供应商表，为 <c>agent_providers</c> 幂等添加 <c>operator_id</c> 列，
+    /// 并把既有模型按“接口地址 + 密钥引用”归并为供应商（不同密钥绝不合并），最后写入 <c>user_version = 7</c>。
+    /// </summary>
+    /// <param name="conn">已打开的 SQLite 连接。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>迁移完成后的异步任务。</returns>
+    private static async Task ApplyMigrationV7Async(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        await using var tx = conn.BeginTransaction(deferred: false);
+        try
+        {
+            await ExecuteNonQueryAsync(
+                conn,
+                tx,
+                """
+                CREATE TABLE IF NOT EXISTS agent_operators (
+                    id         TEXT PRIMARY KEY,
+                    name       TEXT NOT NULL,
+                    base_url   TEXT NOT NULL,
+                    secret_ref TEXT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """,
+                cancellationToken).ConfigureAwait(false);
+
+            var providerCols = await ReadColumnNamesAsync(conn, tx, "agent_providers", cancellationToken).ConfigureAwait(false);
+            if (!providerCols.Contains("operator_id"))
+            {
+                await ExecuteNonQueryAsync(conn, tx, "ALTER TABLE agent_providers ADD COLUMN operator_id TEXT NULL REFERENCES agent_operators(id) ON DELETE CASCADE;", cancellationToken).ConfigureAwait(false);
+            }
+
+            // 供应商 ID 直接沿用组内一个模型的 GUID：两表主键互相独立，且 SQLite 无内置 GUID 生成函数。
+            await ExecuteNonQueryAsync(
+                conn,
+                tx,
+                """
+                INSERT INTO agent_operators (id, name, base_url, secret_ref, created_at, updated_at)
+                SELECT MIN(id), MIN(name), base_url, secret_ref, MIN(created_at), MAX(updated_at)
+                FROM agent_providers
+                WHERE operator_id IS NULL
+                GROUP BY base_url, secret_ref;
+
+                UPDATE agent_providers SET operator_id = (
+                    SELECT o.id FROM agent_operators o
+                    WHERE o.base_url = agent_providers.base_url AND o.secret_ref IS agent_providers.secret_ref
+                    LIMIT 1)
+                WHERE operator_id IS NULL;
+
+                CREATE INDEX IF NOT EXISTS idx_agent_providers_operator_id ON agent_providers(operator_id);
+                PRAGMA user_version = 7;
                 """,
                 cancellationToken).ConfigureAwait(false);
 

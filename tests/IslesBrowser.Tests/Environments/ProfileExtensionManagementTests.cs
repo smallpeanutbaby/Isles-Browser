@@ -1,20 +1,15 @@
 using System.Text;
 using System.Text.Json;
 using IslesBrowser.Cli;
-using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
-using IslesBrowser.Core.Proxies;
-using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
 using IslesBrowser.Core.Storage;
-using IslesBrowser.Core.Transfer;
 using IslesBrowser.Infrastructure.Automation;
 using IslesBrowser.Infrastructure.Kernel;
 using IslesBrowser.Infrastructure.Networking;
 using IslesBrowser.Infrastructure.Security;
-using IslesBrowser.Infrastructure.Settings;
 using IslesBrowser.Infrastructure.Storage;
 using IslesBrowser.Infrastructure.Transfer;
 using Microsoft.Extensions.DependencyInjection;
@@ -156,7 +151,7 @@ public sealed class ProfileExtensionManagementTests : IDisposable
         await db.InitializeAsync(ct);
         await using (var conn = await db.OpenConnectionAsync(ct))
         {
-            Assert.Equal(4, await SqliteDatabase.ReadSchemaVersionAsync(conn, ct));
+            Assert.Equal(SqliteDatabase.CurrentSchemaVersion, await SqliteDatabase.ReadSchemaVersionAsync(conn, ct));
         }
 
         var protector = new StubProtector();
@@ -268,7 +263,7 @@ public sealed class ProfileExtensionManagementTests : IDisposable
                 $"{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"isles_update_profile\",\"arguments\":{{\"profile\":\"{p1.Id:D}\",\"extensionPaths\":null}}}}}}");
             using var stdin = new StringReader(mcpLines);
             using var stdout = new StringWriter();
-            var mcp = new McpServer(sp, stdin, stdout);
+            var mcp = new McpServer(sp, stdin, stdout, new McpServerOptions(AgentSafeMode: false));
             await mcp.RunAsync(ct);
 
             var lines = stdout.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

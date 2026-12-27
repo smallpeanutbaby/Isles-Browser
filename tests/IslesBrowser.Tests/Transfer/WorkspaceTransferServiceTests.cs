@@ -248,6 +248,43 @@ public sealed class WorkspaceTransferServiceTests : IDisposable
     }
 
     /// <summary>
+    /// 验证恢复备份沿用原环境标识，未覆写的确定性指纹保持不变；标识已被占用时分配新标识并在结果中列出环境名称。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task ImportEncryptedBackupAsync_KeepsProfileIdentityAndReportsReidentifiedProfiles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = new SqliteDatabase(new AppPaths(_sourceDir));
+        await db.InitializeAsync(ct);
+        var protector = new TaggedSecretProtector("M1:");
+        var profiles = new SqliteProfileRepository(db);
+        var transfer = new WorkspaceTransferService(db, protector, profiles, new SqliteProxyRepository(db, protector));
+
+        var original = await profiles.CreateAsync(new ProfileDraft("Shop-01"), ct);
+        var archive = await transfer.ExportEncryptedBackupAsync("pass-123456", includeProxyPasswords: true, ct);
+        Assert.True(await profiles.DeleteAsync(original.Id, ct));
+
+        var restored = await transfer.ImportEncryptedBackupAsync(archive, "pass-123456", ct);
+
+        Assert.Null(restored.ReidentifiedProfiles);
+        var reloaded = Assert.Single(await profiles.ListAsync(ct));
+        Assert.Equal(original.Id, reloaded.Id);
+        Assert.Equal(
+            FingerprintPersonaGenerator.Generate(original, "159.0.8154.59").CanvasSeed,
+            FingerprintPersonaGenerator.Generate(reloaded, "159.0.8154.59").CanvasSeed);
+
+        var duplicated = await transfer.ImportEncryptedBackupAsync(archive, "pass-123456", ct);
+
+        Assert.Equal(1, duplicated.ImportedProfiles);
+        Assert.Equal("Shop-01", Assert.Single(duplicated.ReidentifiedProfiles!));
+        var all = await profiles.ListAsync(ct);
+        Assert.Equal(2, all.Count);
+        Assert.Contains(all, p => p.Id == original.Id);
+        Assert.Contains(all, p => p.Id != original.Id);
+    }
+
+    /// <summary>
     /// 清理测试创建的源与目标临时目录。
     /// </summary>
     public void Dispose()

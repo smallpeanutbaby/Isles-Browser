@@ -94,6 +94,25 @@ public sealed class ChromiumBookmarksSeederTests : IDisposable
         Assert.Equal(originalBytes, File.ReadAllBytes(bookmarksPath));
     }
 
+    /// <summary>
+    /// 验证书签栏中存在字段类型异常的节点时仍可写入预置书签，且异常节点原样保留。
+    /// </summary>
+    [Fact]
+    public void Seed_ToleratesNodesWithUnexpectedFieldTypes()
+    {
+        var userDataDir = Path.Combine(_tempDir, "odd-types");
+        var bookmarksPath = Path.Combine(userDataDir, "Default", "Bookmarks");
+        Directory.CreateDirectory(Path.GetDirectoryName(bookmarksPath)!);
+        File.WriteAllText(bookmarksPath, """{"roots":{"bookmark_bar":{"children":[{"type":7,"name":["x"]}]}}}""");
+
+        ChromiumBookmarksSeeder.Seed(userDataDir, [new ProfileBookmark("Dashboard", "https://dash.example.com")]);
+
+        var children = JsonNode.Parse(File.ReadAllText(bookmarksPath))!["roots"]!["bookmark_bar"]!["children"]!.AsArray();
+        Assert.Equal(2, children.Count);
+        Assert.Equal(7, children[0]!["type"]!.GetValue<int>());
+        Assert.Equal("Isles Presets", children[1]!["name"]!.GetValue<string>());
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {

@@ -12,6 +12,7 @@ namespace IslesBrowser.Core.Automation;
 /// <param name="JitterMinMs">拟人随机延迟下限（毫秒）。</param>
 /// <param name="JitterMaxMs">拟人随机延迟上限（毫秒）。</param>
 /// <param name="StartedAtUtc">同步开始时间（UTC）。</param>
+/// <param name="UnresponsiveProfileIds">暂时无响应、恢复后会自动继续同步的窗口（主控或从属）环境标识列表。</param>
 public sealed record WindowSyncStatus(
     [property: JsonPropertyName("active")] bool Active,
     [property: JsonPropertyName("masterProfileId")] Guid? MasterProfileId,
@@ -19,4 +20,5 @@ public sealed record WindowSyncStatus(
     [property: JsonPropertyName("syncedActionsCount")] long SyncedActionsCount,
     [property: JsonPropertyName("jitterMinMs")] int JitterMinMs,
     [property: JsonPropertyName("jitterMaxMs")] int JitterMaxMs,
-    [property: JsonPropertyName("startedAtUtc")] DateTimeOffset? StartedAtUtc);
+    [property: JsonPropertyName("startedAtUtc")] DateTimeOffset? StartedAtUtc,
+    [property: JsonPropertyName("unresponsiveProfileIds")] IReadOnlyList<Guid>? UnresponsiveProfileIds = null);

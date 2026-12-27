@@ -3,8 +3,10 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
@@ -23,6 +25,9 @@ namespace IslesBrowser.Cli;
 /// </summary>
 public static class CliApplication
 {
+    /// <summary>被 Ctrl+C 或终止信号中断时的退出码（POSIX 约定的 128 + SIGINT）。</summary>
+    private const int InterruptedExitCode = 130;
+
     /// <summary>
     /// 执行单次 CLI 命令并返回进程退出码（<c>0</c> 表示成功，非 <c>0</c> 表示参数错误或执行失败）。
     /// </summary>
@@ -89,7 +94,18 @@ public static class CliApplication
         ArgumentNullException.ThrowIfNull(stdout);
         ArgumentNullException.ThrowIfNull(stderr);
 
-        var (dataDir, jsonOutput, commandArgs) = ExtractGlobalOptions(args);
+        string? dataDir;
+        bool jsonOutput;
+        List<string> commandArgs;
+        try
+        {
+            (dataDir, jsonOutput, commandArgs) = ExtractGlobalOptions(args);
+        }
+        catch (ArgumentException ex)
+        {
+            return await FailAsync(stderr, ex.Message).ConfigureAwait(false);
+        }
+
         if (commandArgs.Count == 0 ||
             IsHelpToken(commandArgs[0]))
         {
@@ -97,19 +113,47 @@ public static class CliApplication
             return 0;
         }
 
-        using var services = (serviceFactory ?? CliServices.Build)(dataDir);
-        await services.GetRequiredService<IWorkspaceInitializer>().InitializeAsync(cancellationToken).ConfigureAwait(false);
+        // 形态 2 浏览器内置 Side Panel Native Messaging 宿主模式：
+        // 支持显式 --sidepanel-native-host 或 Chromium 直启真实 isles.exe 时传入的固定扩展来源参数（零 .cmd 包装脚本），
+        // 严格 Fail-Closed 仅转发至活动宿主命名管道，绝不实例化本地 ProfileSessionManager。
+        if (string.Equals(commandArgs[0], "--sidepanel-native-host", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(commandArgs[0], $"chrome-extension://{SidePanelExtensionConstants.FixedExtensionId}/", StringComparison.OrdinalIgnoreCase))
+        {
+            return await CliSidePanelNativeHost.RunAsync(
+                new AppPaths(dataDir),
+                Console.OpenStandardInput(),
+                Console.OpenStandardOutput(),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        // 帮助与选项校验都在打开工作区之前完成，写错的命令不会产生任何作用。
+        if (commandArgs.Skip(1).Any(static token => token is "--help" or "-h"))
+        {
+            await WriteUsageAsync(stdout).ConfigureAwait(false);
+            return 0;
+        }
+
+        if (CliCommandOptions.Validate(commandArgs) is { } optionError)
+        {
+            return await FailAsync(stderr, optionError).ConfigureAwait(false);
+        }
 
         var command = commandArgs[0].ToLowerInvariant();
         var rest = commandArgs.Skip(1).ToList();
 
+        // 常驻服务以中断作为正常停止方式，其余命令被中断说明工作没有做完。
+        var isService = command is "serve" or "mcp";
+
         try
         {
-            return command switch
+            using var services = (serviceFactory ?? CliServices.Build)(dataDir);
+            await services.GetRequiredService<IWorkspaceInitializer>().InitializeAsync(cancellationToken).ConfigureAwait(false);
+
+            var exitCode = command switch
             {
                 "diagnose" => await HandleDiagnoseAsync(services, jsonOutput, stdout, cancellationToken).ConfigureAwait(false),
                 "serve" => await HandleServeAsync(services, rest, jsonOutput, stdout, cancellationToken).ConfigureAwait(false),
-                "mcp" => await HandleMcpAsync(services, stdin, stdout, cancellationToken).ConfigureAwait(false),
+                "mcp" => await HandleMcpAsync(services, rest, stdin, stdout, cancellationToken).ConfigureAwait(false),
                 "profiles" => await HandleProfilesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "proxies" => await HandleProxiesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "templates" => await HandleTemplatesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
@@ -125,12 +169,14 @@ public static class CliApplication
                 "cookies" => await HandleCookiesAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "run" => await HandleRunScriptAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 "batch" => await HandleBatchAsync(services, rest, jsonOutput, stdout, stderr, cancellationToken).ConfigureAwait(false),
+                "agent" => await CliAgentCommands.HandleAsync(services, rest, jsonOutput, stdin, stdout, stderr, cancellationToken).ConfigureAwait(false),
                 _ => await FailAsync(stderr, $"Unknown command '{command}'. Run 'isles --help' for usage.").ConfigureAwait(false),
             };
+            return exitCode != 0 && !isService && cancellationToken.IsCancellationRequested ? InterruptedExitCode : exitCode;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return 0;
+            return isService ? 0 : InterruptedExitCode;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -229,7 +275,7 @@ public static class CliApplication
                 daemonRunning = health.Ok;
                 activeSessions = health.ActiveSessions;
             }
-            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
             {
                 daemonRunning = false;
             }
@@ -316,7 +362,7 @@ public static class CliApplication
         finally
         {
             await apiHost.StopAsync(CancellationToken.None).ConfigureAwait(false);
-            using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var stopCts = new CancellationTokenSource(CliServices.BrowserStopTimeout);
             try
             {
                 await launcher.StopAllAsync(stopCts.Token).ConfigureAwait(false);
@@ -330,20 +376,30 @@ public static class CliApplication
     }
 
     /// <summary>
-    /// 执行 <c>isles mcp</c> 启动标准输入输出 MCP 服务器。
+    /// 执行 <c>isles mcp [--allow-admin-tools] [--require-host]</c> 启动标准输入输出 MCP 服务器
+    /// （默认以安全 Agent Allowlist 模式启动，隐藏并拦截 Tier 3 管理员工具；仅在显式指定 <c>--allow-admin-tools</c> 时允许签发受验能力令牌）。
     /// </summary>
     /// <param name="services">服务容器。</param>
+    /// <param name="args">子命令参数。</param>
     /// <param name="stdin">输入流。</param>
     /// <param name="stdout">输出流。</param>
     /// <param name="ct">取消令牌。</param>
     /// <returns>退出码。</returns>
     private static async Task<int> HandleMcpAsync(
         IServiceProvider services,
+        List<string> args,
         TextReader stdin,
         TextWriter stdout,
         CancellationToken ct)
     {
-        var server = new McpServer(services, stdin, stdout);
+        var allowAdminTools = HasFlag(args, "--allow-admin-tools");
+        var requireHost = HasFlag(args, "--require-host");
+        var options = new McpServerOptions(
+            AgentSafeMode: !allowAdminTools,
+            RequireExplicitStandalone: requireHost,
+            AllowStandalone: !requireHost,
+            AllowExplicitAdminCapabilityMint: allowAdminTools);
+        using var server = new McpServer(services, stdin, stdout, options);
         await server.RunAsync(ct).ConfigureAwait(false);
         return 0;
     }
@@ -515,9 +571,17 @@ public static class CliApplication
                 await stdout.WriteLineAsync(JsonSerializer.Serialize(deleted, AutomationApiJsonContext.Default.DeleteProfileResponse))
                     .ConfigureAwait(false);
             }
+            else if (!deleted.Deleted)
+            {
+                return await FailAsync(stderr, $"Profile '{profile.Name}' ({profile.Id:D}) no longer exists.").ConfigureAwait(false);
+            }
             else
             {
                 await stdout.WriteLineAsync($"Deleted profile '{profile.Name}' ({profile.Id:D})").ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(deleted.DiskCleanupError))
+                {
+                    await stderr.WriteLineAsync($"Warning: some local data of this profile could not be removed: {deleted.DiskCleanupError}").ConfigureAwait(false);
+                }
             }
 
             return deleted.Deleted ? 0 : 1;
@@ -543,30 +607,7 @@ public static class CliApplication
             }
             else
             {
-                var cloneName = string.IsNullOrWhiteSpace(newName) ? $"{source.Name} (Copy)" : newName.Trim();
-                var cloneOverrides = source.FingerprintOverrides;
-                if (cloneOverrides is not null &&
-                    (cloneOverrides.CanvasSeed.HasValue || cloneOverrides.ClientRectsSeed.HasValue || cloneOverrides.AudioSeed.HasValue))
-                {
-                    Span<byte> bytes = stackalloc byte[12];
-                    RandomNumberGenerator.Fill(bytes);
-                    cloneOverrides = cloneOverrides with
-                    {
-                        CanvasSeed = cloneOverrides.CanvasSeed.HasValue ? BitConverter.ToInt32(bytes[..4]) : null,
-                        ClientRectsSeed = cloneOverrides.ClientRectsSeed.HasValue ? BitConverter.ToInt32(bytes[4..8]) : null,
-                        AudioSeed = cloneOverrides.AudioSeed.HasValue ? BitConverter.ToInt32(bytes[8..12]) : null,
-                    };
-                }
-
-                var draft = new ProfileDraft(
-                    cloneName,
-                    source.GroupName,
-                    includeProxy ? source.ProxyId : null,
-                    source.Notes,
-                    cloneOverrides,
-                    source.StartupUrls,
-                    source.Bookmarks,
-                    source.ExtensionPaths);
+                var draft = BuildCloneDraft(source, newName, includeProxy);
                 cloned = await services.GetRequiredService<IProfileRepository>().CreateAsync(draft, ct).ConfigureAwait(false);
             }
 
@@ -990,6 +1031,28 @@ public static class CliApplication
                 "No running Isles automation daemon found. Start one with 'isles serve' (or enable Local Automation API in Desktop Settings), or pass '--wait' to host this session in the foreground.").ConfigureAwait(false);
         }
 
+        // 前台托管同样会启动浏览器，必须先成为本工作区唯一宿主，不能与桌面端或其他宿主并行管理同一批环境。
+        var locksDirectory = services.GetRequiredService<AppPaths>().LocksDirectory;
+        using var hostLock = WorkspaceHostLockManager.TryAcquire(
+            locksDirectory,
+            WorkspaceHostMode.ExplicitStandalone,
+            ownerId: "cli-launch-wait",
+            publishesDiscovery: false,
+            out var lockFileError);
+        if (lockFileError is not null)
+        {
+            return await FailAsync(stderr, $"Cannot use the workspace-host.lock file: {lockFileError.Message}").ConfigureAwait(false);
+        }
+
+        if (hostLock is null)
+        {
+            var owner = WorkspaceHostLockManager.TryReadActiveRecord(locksDirectory);
+            var ownerText = owner is null ? string.Empty : $" (PID {owner.ProcessId})";
+            return await FailAsync(
+                stderr,
+                $"Another Isles Browser host{ownerText} already manages this workspace (workspace-host.lock). Enable Local Automation API in Desktop Settings so this command can use it, or close that host first.").ConfigureAwait(false);
+        }
+
         var settings = await services.GetRequiredService<ISettingsStore>().LoadAsync(ct).ConfigureAwait(false);
         var kernel = services.GetRequiredService<IKernelLocator>().Locate(settings.KernelPath);
         if (kernel is null)
@@ -1051,7 +1114,8 @@ public static class CliApplication
         finally
         {
             launcher.SessionsChanged -= OnSessionsChanged;
-            using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            hostLock.TryBeginDrain();
+            using var stopCts = new CancellationTokenSource(CliServices.BrowserStopTimeout);
             try
             {
                 await launcher.StopAllAsync(stopCts.Token).ConfigureAwait(false);
@@ -1252,6 +1316,11 @@ public static class CliApplication
             {
                 await stdout.WriteLineAsync($"Sync ACTIVE  Master={status.MasterProfileId:D}  Followers={status.FollowerProfileIds.Count}  Jitter={status.JitterMinMs}-{status.JitterMaxMs}ms  Synced={status.SyncedActionsCount}")
                     .ConfigureAwait(false);
+                if (status.UnresponsiveProfileIds is { Count: > 0 } unresponsiveIds)
+                {
+                    await stdout.WriteLineAsync($"Not responding: {string.Join(", ", unresponsiveIds.Select(id => id.ToString("D")))} (syncing resumes automatically once the window responds)")
+                        .ConfigureAwait(false);
+                }
             }
 
             return 0;
@@ -1611,7 +1680,7 @@ public static class CliApplication
                     Directory.CreateDirectory(parent);
                 }
 
-                await File.WriteAllTextAsync(fullOut, serialized, ct).ConfigureAwait(false);
+                await WriteOwnerOnlyTextAsync(fullOut, serialized, ct).ConfigureAwait(false);
                 var fileResult = new CliOutputModels.CookieExportFileResult(profile.Id, envelope.Cookies.Count, fullOut);
                 if (jsonOutput)
                 {
@@ -1712,7 +1781,7 @@ public static class CliApplication
         var keepOpen = HasFlag(args, "--keep-open");
         var nodeExecutable = ParseOptionalStringFlag(args, "--node") ?? "node";
 
-        var liveDiscovery = AutomationDiscoveryStore.TryReadLive(paths.AutomationDiscoveryPath);
+        var liveDiscovery = AutomationTaskHostHandoff.TryConsume() ?? AutomationDiscoveryStore.TryReadLive(paths.AutomationDiscoveryPath);
         using var externalApi = liveDiscovery is not null ? new AutomationApiClient(liveDiscovery) : null;
         if (keepOpen && externalApi is null)
         {
@@ -1846,7 +1915,7 @@ public static class CliApplication
             if (ephemeralHost is not null)
             {
                 await ephemeralHost.StopAsync(CancellationToken.None).ConfigureAwait(false);
-                using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var stopCts = new CancellationTokenSource(CliServices.BrowserStopTimeout);
                 try
                 {
                     await localLauncher.StopAllAsync(stopCts.Token).ConfigureAwait(false);
@@ -1937,7 +2006,7 @@ public static class CliApplication
             : Path.Combine(paths.DataDirectory, "artifacts", $"batch-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"[..28]);
         Directory.CreateDirectory(artifactsRoot);
 
-        var liveDiscovery = AutomationDiscoveryStore.TryReadLive(paths.AutomationDiscoveryPath);
+        var liveDiscovery = AutomationTaskHostHandoff.TryConsume() ?? AutomationDiscoveryStore.TryReadLive(paths.AutomationDiscoveryPath);
         using var externalApi = liveDiscovery is not null ? new AutomationApiClient(liveDiscovery) : null;
 
         IReadOnlyList<BrowserProfile> allProfiles = externalApi is not null
@@ -2144,7 +2213,9 @@ public static class CliApplication
                         Succeeded: runnerProc.ExitCode == 0,
                         DurationMs: itemSw.ElapsedMilliseconds,
                         ArtifactsDirectory: itemArtifacts,
-                        Error: runnerProc.ExitCode == 0 ? null : FirstNonEmptyLine(runnerErr) ?? $"Script exited with code {runnerProc.ExitCode}.");
+                        Error: runnerProc.ExitCode == 0
+                            ? null
+                            : ReadReceiptError(runnerOut) ?? FirstNonEmptyLine(runnerErr) ?? $"Script exited with code {runnerProc.ExitCode}.");
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
                 {
@@ -2159,27 +2230,27 @@ public static class CliApplication
                 }
                 finally
                 {
-                    await TerminateRunnerProcessAsync(runnerProc, outTask, errTask).ConfigureAwait(false);
-
-                    if (launchedByThisItem)
+                    try
                     {
-                        try
+                        await TerminateRunnerProcessAsync(runnerProc, outTask, errTask).ConfigureAwait(false);
+
+                        if (launchedByThisItem && externalApi is not null)
                         {
-                            if (externalApi is not null)
-                            {
-                                await externalApi.StopProfileAsync(profile.Id, ownedSessionId, CancellationToken.None).ConfigureAwait(false);
-                            }
-                            else
-                            {
-                                await localLauncher.StopWithOutcomeAsync(profile.Id, ownedSessionId, CancellationToken.None).ConfigureAwait(false);
-                            }
+                            await externalApi.StopProfileAsync(profile.Id, ownedSessionId, CancellationToken.None).ConfigureAwait(false);
                         }
-                        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+                        else if (launchedByThisItem)
                         {
+                            await localLauncher.StopWithOutcomeAsync(profile.Id, ownedSessionId, CancellationToken.None).ConfigureAwait(false);
                         }
                     }
-
-                    gate.Release();
+                    catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException)
+                    {
+                    }
+                    finally
+                    {
+                        // 清理出任何问题都要让出名额，否则排队的环境会一直等下去。
+                        gate.Release();
+                    }
                 }
             }).ToArray();
 
@@ -2258,7 +2329,7 @@ public static class CliApplication
             if (ephemeralHost is not null)
             {
                 await ephemeralHost.StopAsync(CancellationToken.None).ConfigureAwait(false);
-                using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var stopCts = new CancellationTokenSource(CliServices.BrowserStopTimeout);
                 try
                 {
                     await localLauncher.StopAllAsync(stopCts.Token).ConfigureAwait(false);
@@ -2267,6 +2338,100 @@ public static class CliApplication
                 {
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// 按服务端克隆接口的同一规则生成克隆草稿：噪声种子全部重摇，默认名称不超过长度上限。
+    /// </summary>
+    /// <param name="source">源环境。</param>
+    /// <param name="newName">可选新名称。</param>
+    /// <param name="includeProxy">是否保留代理绑定。</param>
+    /// <returns>已校验的环境草稿。</returns>
+    private static ProfileDraft BuildCloneDraft(BrowserProfile source, string? newName, bool includeProxy)
+    {
+        FingerprintOverrides? overrides = null;
+        if (source.FingerprintOverrides is { IsEmpty: false } original)
+        {
+            Span<byte> bytes = stackalloc byte[12];
+            RandomNumberGenerator.Fill(bytes);
+            overrides = original with
+            {
+                CanvasSeed = BitConverter.ToInt32(bytes[..4]),
+                ClientRectsSeed = BitConverter.ToInt32(bytes[4..8]),
+                AudioSeed = BitConverter.ToInt32(bytes[8..12]),
+            };
+        }
+
+        const string suffix = " (Copy)";
+        var baseName = source.Name.Trim();
+        var maxBaseLength = ProfileDraft.MaxNameLength - suffix.Length;
+        var name = !string.IsNullOrWhiteSpace(newName)
+            ? newName.Trim()
+            : (baseName.Length > maxBaseLength ? baseName[..maxBaseLength] : baseName) + suffix;
+
+        return new ProfileDraft(
+            name,
+            source.GroupName,
+            includeProxy ? source.ProxyId : null,
+            source.Notes,
+            overrides,
+            source.StartupUrls,
+            source.Bookmarks,
+            source.ExtensionPaths).NormalizeAndValidate();
+    }
+
+    /// <summary>
+    /// 写入仅当前用户可读写的文本文件（Cookie 等同于登录凭据；Windows 由用户目录的访问控制保护）。
+    /// </summary>
+    /// <param name="path">目标路径。</param>
+    /// <param name="content">文件内容。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>写入完成任务。</returns>
+    private static async Task WriteOwnerOnlyTextAsync(string path, string content, CancellationToken ct)
+    {
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = ownerOnly;
+        }
+
+        await using var stream = new FileStream(path, options);
+        if (!OperatingSystem.IsWindows())
+        {
+            // 创建权限只对新文件生效，覆盖旧文件时要在写入内容前收紧。
+            File.SetUnixFileMode(stream.SafeFileHandle, ownerOnly);
+        }
+
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(content), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 从运行器最后一行输出的执行回执中读取脚本错误。
+    /// </summary>
+    /// <param name="runnerOut">运行器标准输出（脚本自己的输出在前，回执在最后一行）。</param>
+    /// <returns>脚本错误；没有回执或回执未记录错误时返回 <see langword="null"/>。</returns>
+    private static string? ReadReceiptError(string runnerOut)
+    {
+        var lastLine = runnerOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).LastOrDefault();
+        if (lastLine is null || !lastLine.StartsWith('{'))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var receipt = JsonDocument.Parse(lastLine);
+            return receipt.RootElement.TryGetProperty("error", out var error) &&
+                error.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(error.GetString())
+                    ? error.GetString()
+                    : null;
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 
@@ -2314,7 +2479,9 @@ public static class CliApplication
         foreach (var r in summary.Results)
         {
             var name = r.ProfileName.Replace("|", "\\|", StringComparison.Ordinal);
-            var err = (r.Error ?? string.Empty).Replace("|", "\\|", StringComparison.Ordinal);
+            var err = (r.Error ?? string.Empty)
+                .Replace("|", "\\|", StringComparison.Ordinal)
+                .ReplaceLineEndings(" ");
             sb.AppendLine(CultureInfo.InvariantCulture, $"| {name} (`{r.ProfileId:D}`) | {(r.Succeeded ? "OK" : "FAIL")} | {r.ExitCode} | {r.DurationMs} | {err} |");
         }
 
@@ -2423,6 +2590,11 @@ public static class CliApplication
         {
             await stdout.WriteLineAsync($"Relay   : socks5://127.0.0.1:{session.LocalRelayPort.Value}").ConfigureAwait(false);
         }
+
+        if (session.StartupWarning is not null)
+        {
+            await stdout.WriteLineAsync($"Warning : {session.StartupWarning}").ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -2441,11 +2613,13 @@ public static class CliApplication
             var token = args[i];
             if (token.Equals("--data-dir", StringComparison.OrdinalIgnoreCase))
             {
-                if (i + 1 < args.Length)
+                // 漏写路径时若继续执行，会悄悄操作默认工作区。
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                 {
-                    dataDir = args[++i];
+                    throw new ArgumentException("Option '--data-dir' requires a value.");
                 }
 
+                dataDir = args[++i];
                 continue;
             }
 
@@ -2474,7 +2648,7 @@ public static class CliApplication
             var token = args[i];
             if (token.StartsWith("--", StringComparison.Ordinal))
             {
-                if (IsValueFlag(token) && i + 1 < args.Count)
+                if (CliCommandOptions.IsValueFlag(token) && i + 1 < args.Count)
                 {
                     i++;
                 }
@@ -2498,39 +2672,6 @@ public static class CliApplication
         var positionals = GetPositionals(args);
         return positionals.Count > 0 ? positionals[0] : null;
     }
-
-    /// <summary>
-    /// 判断指定开关名是否属于带后续值的 CLI 选项。
-    /// </summary>
-    /// <param name="flag">开关名称。</param>
-    /// <returns>带值开关返回 <see langword="true"/>。</returns>
-    private static bool IsValueFlag(string flag) =>
-        flag.Equals("--port", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--group", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--proxy", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--notes", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--name", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--desc", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--from-profile", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--lookup-url", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--concurrency", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--mode", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--cols", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--jitter-min", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--jitter-max", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--profiles", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--report-out", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--markdown-out", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--in", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--out", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--url", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--cdp-port", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--target", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--screenshot", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--profile", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--artifacts", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--extension", StringComparison.OrdinalIgnoreCase) ||
-        flag.Equals("--node", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// 读取可重复出现的字符串选项值列表（如多次 <c>--extension &lt;dir&gt;</c>）。
@@ -2579,7 +2720,7 @@ public static class CliApplication
     /// <param name="args">参数列表。</param>
     /// <param name="flagName">选项名。</param>
     /// <returns>整型值或 <see langword="null"/>。</returns>
-    private static int? ParseOptionalIntFlag(List<string> args, string flagName)
+    internal static int? ParseOptionalIntFlag(List<string> args, string flagName)
     {
         var raw = ParseOptionalStringFlag(args, flagName);
         if (string.IsNullOrWhiteSpace(raw))
@@ -2715,7 +2856,8 @@ public static class CliApplication
             Commands:
               diagnose               Inspect kernel, SQLite workspace, and automation API daemon health
               serve [--port <p>]     Run headless local loopback Automation HTTP API daemon (127.0.0.1 + Bearer)
-              mcp                    Run native MCP Server over stdio (JSON-RPC 2.0, 20 tools)
+              mcp [--require-host] [--allow-admin-tools]
+                                     Run native MCP Server over stdio (admin tools: evaluate, cookies, delete, extension/proxy changes)
 
               profiles list          List browser profiles and running CDP endpoints
               profiles create <name> [--group <g>] [--proxy <guid>] [--notes <n>] [--extension <dir>]...
@@ -2746,5 +2888,15 @@ public static class CliApplication
 
               run <script.mjs> --profile <id|name> [--artifacts <dir>] [--url <url>] [--headless] [--keep-open]
               batch run <script.mjs> (--profiles <a,b> | --group <g> | --all) [--concurrency 3] [--headless] [--report-out <json>] [--markdown-out <md>]
+
+              agent providers list|delete <id>|test <id>
+              agent providers add --name <n> --base-url <url> --model <m> [--api-key-stdin | --api-key-env <VAR>] [--llm-proxy <url>] [--max-steps <n>]
+              agent skills list|add|delete
+              agent runs
+              agent audit [--limit <n>]
+              agent run --profile <id|name> --provider <id|name> [--model <m>] --goal <text> [--allow-domain <d>... | --allow-any-public]
+                        [--max-steps <n>] [--auto-launch] [--headless] [--sidepanel] [--standalone]
+              agent batch --profiles <a,b> --provider <id|name> [--model <m>] --goal <text> [--allow-domain <d>... | --allow-any-public]
+                        [--concurrency 2] [--max-steps <n>] [--auto-launch] [--headless] [--export-format json|csv|md]
             """);
 }

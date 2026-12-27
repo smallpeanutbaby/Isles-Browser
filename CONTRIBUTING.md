@@ -62,7 +62,7 @@ Repository maintainers (admins) may push directly to `main` after local verifica
 | `src/IslesBrowser.Core` | Pure domain models, validation rules, automation contracts, and interfaces | Zero UI, filesystem, SQLite, or network dependencies (`IsAotCompatible=true`) |
 | `src/IslesBrowser.Infrastructure` | Storage, DPAPI protection, cross-process file leases, kernel discovery, proxy relay, CDP/HTTP automation runtime, rolling logs, OS integrations | Implements `Core` abstractions (`IsAotCompatible=true`) |
 | `src/IslesBrowser.Desktop` | Thin `AwAUI` + `AwA.Arc` presentation shell (`Views/*` + `WorkspaceController`) | `WorkspaceController` depends on `Core` only; only `AppServices` wires `Infrastructure` |
-| `src/IslesBrowser.Cli`, `automation/` & `sdk/` | Headless CLI (`isles`), loopback HTTP API daemon (`serve`), stdio MCP server (`mcp`, 20 tools), Node.js runner (`automation/runner.mjs`), OpenAPI 3.1 (`docs/openapi.yaml`), and zero-dependency TypeScript & Python SDKs (`sdk/`) | `IsAotCompatible=true` on `Cli`; zero runtime dependencies in `automation/` and `sdk/` |
+| `src/IslesBrowser.Cli`, `automation/` & `sdk/` | Headless CLI (`isles`), loopback HTTP API daemon (`serve`), stdio MCP server (`mcp`), Node.js runner (`automation/runner.mjs`), OpenAPI 3.1 (`docs/openapi.yaml`), and zero-dependency TypeScript & Python SDKs (`sdk/`) | `IsAotCompatible=true` on `Cli`; zero runtime dependencies in `automation/` and `sdk/` |
 
 ---
 

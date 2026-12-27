@@ -41,13 +41,29 @@ public sealed class EgressIpLookupTests
     }
 
     /// <summary>
-    /// 验证 <c>success: false</c> 或 IPv6 地址均安全返回 <see langword="null"/>（内核要求点分 IPv4）。
+    /// 验证 IPv6 出口仍保留国家与时区信息，映射形式的 IPv4 被还原为点分十进制。
     /// </summary>
     [Fact]
-    public void ParsePayload_RejectsFailureOrIpv6()
+    public void ParsePayload_AcceptsIpv6Egress()
+    {
+        var info = EgressIpLookupService.ParsePayload(
+            """{"ip":"2001:DB8::1","country_code":"JP","timezone":"Asia/Tokyo"}""");
+
+        Assert.NotNull(info);
+        Assert.Equal("2001:db8::1", info.PublicIp);
+        Assert.Equal("JP", info.CountryCode);
+        Assert.Equal("Asia/Tokyo", info.Timezone);
+        Assert.Equal("203.0.113.9", EgressIpLookupService.ParsePayload("""{"ip":"::ffff:203.0.113.9"}""")?.PublicIp);
+    }
+
+    /// <summary>
+    /// 验证 <c>success: false</c>、非法 IP 或非 JSON 报文均安全返回 <see langword="null"/>。
+    /// </summary>
+    [Fact]
+    public void ParsePayload_RejectsFailureOrInvalidIp()
     {
         Assert.Null(EgressIpLookupService.ParsePayload("""{"success":false,"ip":"203.0.113.1"}"""));
-        Assert.Null(EgressIpLookupService.ParsePayload("""{"ip":"2001:db8::1","country_code":"US"}"""));
+        Assert.Null(EgressIpLookupService.ParsePayload("""{"ip":"203.0.113","country_code":"US"}"""));
         Assert.Null(EgressIpLookupService.ParsePayload("not-json"));
     }
 

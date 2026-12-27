@@ -274,6 +274,33 @@ public sealed class CrossPlatformSupportTests : IDisposable
         Assert.Equal(profileId, reclaimed.ProfileId);
     }
 
+    /// <summary>
+    /// 验证断电后被 NUL 填充（整体或尾部）的锁文件不会让环境永久无法打开，且正常释放后锁文件不再留有记录（Windows 上直接移除）。
+    /// </summary>
+    /// <param name="durableText">断电前已落盘的开头文本。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("state=launching\npid=1\nhostSta")]
+    public void FileProfileLeaseManager_NulFilledLockFile_IsReclaimed(string durableText)
+    {
+        var paths = new AppPaths(Path.Combine(_tempDir, "lease-nul"));
+        Directory.CreateDirectory(paths.LocksDirectory);
+        var leaseManager = new FileProfileLeaseManager(paths);
+        var profileId = Guid.NewGuid();
+        var lockPath = Path.Combine(paths.LocksDirectory, $"{profileId:D}.lock");
+        File.WriteAllText(lockPath, durableText.PadRight(120, '\0'));
+
+        var lease = leaseManager.TryAcquire(profileId);
+        Assert.NotNull(lease);
+        Assert.Null(leaseManager.TryAcquire(profileId));
+
+        lease.Dispose();
+        Assert.Equal(!OperatingSystem.IsWindows(), File.Exists(lockPath));
+        Assert.True(OperatingSystem.IsWindows() || new FileInfo(lockPath).Length == 0);
+        using var next = leaseManager.TryAcquire(profileId);
+        Assert.NotNull(next);
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {

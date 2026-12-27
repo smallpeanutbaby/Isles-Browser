@@ -1,4 +1,7 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using IslesBrowser.Cli;
@@ -24,8 +27,8 @@ using Xunit;
 namespace IslesBrowser.Tests.Automation;
 
 /// <summary>
-/// 端到端集成测试：覆盖全部新增 HTTP API 路由、20 项 MCP 工具（含 6 项新增工具）、CLI 新增命令与
-/// <c>isles batch run</c> 并发报告生成、OpenAPI 3.1 契约完整性、TypeScript SDK 实连通、
+/// 端到端集成测试：覆盖全部新增 HTTP API 路由、MCP 工具、CLI 新增命令与
+/// <c>isles batch run</c> 并发报告生成、OpenAPI 3.1 契约完整性、TypeScript / Python SDK 实连通、
 /// 以及 <see cref="FingerprintFormState"/> / <see cref="WorkspaceController"/> 新增工作流。
 /// </summary>
 public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
@@ -102,7 +105,9 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
                 const detail = await client.getProfile({{JsonSerializer.Serialize(created.Id.ToString("D"))}});
                 const corpus = await client.getHardwareCorpus();
                 const bulk = await client.bulkAssignGroup([{{JsonSerializer.Serialize(created.Id.ToString("D"))}}, {{JsonSerializer.Serialize(cloned.Id.ToString("D"))}}], 'SdkGroup');
-                console.log(JSON.stringify({ ok: health.ok, detailName: detail.profile.Name, gpus: corpus.gpuPresets.length, archetypes: corpus.archetypes.length, updatedCount: bulk.updatedCount }));
+                const scriptClient = new IslesClient({ baseUrl: client.baseUrl, token: client.token });
+                const denied = await scriptClient.evaluate({{JsonSerializer.Serialize(created.Id.ToString("D"))}}, 'true').catch((err) => err);
+                console.log(JSON.stringify({ ok: health.ok, detailName: detail.profile.Name, gpus: corpus.gpuPresets.length, archetypes: corpus.archetypes.length, updatedCount: bulk.updatedCount, deniedStatus: denied.status, deniedMessage: denied.message }));
                 """,
                 ct);
 
@@ -114,6 +119,8 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
             Assert.Equal(18, doc.RootElement.GetProperty("gpus").GetInt32());
             Assert.Equal(14, doc.RootElement.GetProperty("archetypes").GetInt32());
             Assert.Equal(2, doc.RootElement.GetProperty("updatedCount").GetInt32());
+            Assert.Equal(403, doc.RootElement.GetProperty("deniedStatus").GetInt32());
+            Assert.Contains("no admin token", doc.RootElement.GetProperty("deniedMessage").GetString(), StringComparison.Ordinal);
 
             Assert.True((await client.DeleteTemplateAsync(tpl.Id, ct)).Deleted);
         }
@@ -124,11 +131,233 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
     }
 
     /// <summary>
-    /// 验证 <see cref="McpServer"/> 暴露全部 20 项工具并能执行 <c>isles_update_profile</c> 与 <c>isles_arrange_windows</c>。
+    /// 回归测试：零依赖 Python SDK 的会话操作会自动申请能力令牌，不再被服务端以 403 拒绝；
+    /// 仅管理员可用的脚本求值在缺少管理员凭证时仍须拒绝。
     /// </summary>
     /// <returns>异步测试任务。</returns>
     [Fact]
-    public async Task McpServer_ExposesAll20ToolsAndExecutesUpdateAndArrange()
+    public async Task PythonSdk_SessionOperations_ObtainCapabilityAutomatically()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var python = await FindPythonAsync(ct);
+        if (python is null)
+        {
+            Assert.Skip("Python 3 is not installed; skipping Python SDK live smoke test.");
+        }
+
+        await using var mockCdp = await CdpActionsAndWindowSyncTests.MockInteractiveCdpServer.StartAsync(ct);
+        using var sp = BuildTestServices(_tempDir, mockCdp.Port);
+        await sp.GetRequiredService<IWorkspaceInitializer>().InitializeAsync(ct);
+
+        using var server = sp.GetRequiredService<LocalAutomationApiServer>();
+        var discovery = await server.StartAsync(0, mode: "test", writeDiscoveryFile: true, ct);
+        using var client = new AutomationApiClient(discovery);
+
+        try
+        {
+            var created = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Python-Sdk" }, ct);
+            var follower = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Python-Sdk-Follower" }, ct);
+            _ = await client.LaunchProfileAsync(created.Id, cancellationToken: ct);
+            _ = await client.LaunchProfileAsync(follower.Id, cancellationToken: ct);
+
+            var script = Path.Combine(_tempDir, "sdk-smoke.py");
+            await File.WriteAllTextAsync(
+                script,
+                $$"""
+                import json
+                import sys
+
+                sys.path.insert(0, {{JsonSerializer.Serialize(Path.Combine(FindRepoRoot(), "sdk", "python"))}})
+                from isles_browser import IslesApiError, IslesClient
+
+                profile_id = {{JsonSerializer.Serialize(created.Id.ToString("D"))}}
+                client = IslesClient.discover(data_dir={{JsonSerializer.Serialize(_tempDir)}})
+                targets = client.list_targets(profile_id)["targets"]
+                navigated = client.navigate(profile_id, "https://example.org/dashboard")["targetId"]
+                evaluated = client.evaluate(profile_id, "true")["value"]
+
+                client.start_sync(profile_id, [{{JsonSerializer.Serialize(follower.Id.ToString("D"))}}], jitter_min_ms=0, jitter_max_ms=0)
+                synced = client.broadcast_sync_action({"kind": "Evaluate", "expression": "true"})["succeededFollowers"]
+                client.stop_sync()
+
+                client.admin_token = None
+                try:
+                    client.evaluate(profile_id, "true")
+                    denied_status = 200
+                except IslesApiError as exc:
+                    denied_status = exc.status
+
+                print(json.dumps({"targets": len(targets), "navigated": navigated, "evaluated": evaluated, "synced": len(synced), "deniedStatus": denied_status}))
+                """,
+                ct);
+
+            var (rc, stdout, stderr) = await RunProcessAsync(python, ["-B", script], ct);
+            Assert.True(rc == 0, $"Python SDK live smoke failed (rc={rc}): {stderr}");
+            using var doc = JsonDocument.Parse(stdout.Trim());
+            Assert.Equal(1, doc.RootElement.GetProperty("targets").GetInt32());
+            Assert.Equal("PAGE-1", doc.RootElement.GetProperty("navigated").GetString());
+            Assert.True(doc.RootElement.GetProperty("evaluated").GetBoolean());
+            Assert.Equal(1, doc.RootElement.GetProperty("synced").GetInt32());
+            Assert.Equal(403, doc.RootElement.GetProperty("deniedStatus").GetInt32());
+        }
+        finally
+        {
+            await server.StopAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// 回归测试：<c>/api/v1/sync/action</c> 不得绕过能力令牌、脚本管理员权限、出网策略与动作租约，且每个窗口各自核验。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task SyncAction_RequiresCapability_AndChecksEveryWindow()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var mockCdp = await CdpActionsAndWindowSyncTests.MockInteractiveCdpServer.StartAsync(ct);
+        using var sp = BuildTestServices(_tempDir, mockCdp.Port);
+        await sp.GetRequiredService<IWorkspaceInitializer>().InitializeAsync(ct);
+
+        using var server = sp.GetRequiredService<LocalAutomationApiServer>();
+        var discovery = await server.StartAsync(0, mode: "test", writeDiscoveryFile: false, ct);
+        using var client = new AutomationApiClient(discovery);
+        using var http = new HttpClient();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", discovery.Token);
+
+        try
+        {
+            var master = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Sync-Master" }, ct);
+            var follower = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Sync-Follower" }, ct);
+            _ = await client.LaunchProfileAsync(master.Id, cancellationToken: ct);
+            _ = await client.LaunchProfileAsync(follower.Id, cancellationToken: ct);
+            _ = await client.StartWindowSyncAsync(master.Id, [follower.Id], 0, 0, ct);
+
+            var navigate = new WindowSyncAction { Kind = WindowSyncActionKind.Navigate, Url = "https://example.com/synced" };
+            var evaluate = new WindowSyncAction { Kind = WindowSyncActionKind.Evaluate, Expression = "true" };
+
+            // 1. 无令牌、普通令牌执行脚本、令牌属于其他环境，均须拒绝。
+            Assert.Equal(HttpStatusCode.Forbidden, await PostSyncActionAsync(http, discovery.BaseUrl, "Navigate", null, ct));
+            Assert.Equal(HttpStatusCode.Forbidden, await PostSyncActionAsync(http, discovery.BaseUrl, "Evaluate", null, ct));
+            Assert.Equal(HttpStatusCode.Forbidden, await PostSyncActionAsync(http, discovery.BaseUrl, "Evaluate", master.Id, ct));
+            Assert.Equal(HttpStatusCode.Forbidden, await PostSyncActionAsync(http, discovery.BaseUrl, "Navigate", follower.Id, ct));
+            using (var safeClient = new AutomationApiClient(discovery, allowInteractiveAdminCapabilities: false))
+            {
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => safeClient.BroadcastWindowSyncAsync(evaluate, cancellationToken: ct));
+            }
+
+            // 2. 令牌有效也不能借广播访问本机地址。
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                client.BroadcastWindowSyncAsync(navigate with { Url = "http://127.0.0.1:19422/" }, cancellationToken: ct));
+            Assert.DoesNotContain("Page.navigate", mockCdp.RecordedMethods);
+
+            // 3. 正常调用在主控与从属窗口各执行一次。
+            var navigated = await client.BroadcastWindowSyncAsync(navigate, cancellationToken: ct);
+            Assert.True(navigated.MasterSucceeded);
+            Assert.Equal([follower.Id], navigated.SucceededFollowers);
+            Assert.Equal(2, mockCdp.RecordedMethods.Count(m => m == "Page.navigate"));
+
+            var evaluated = await client.BroadcastWindowSyncAsync(evaluate, cancellationToken: ct);
+            Assert.True(evaluated.MasterSucceeded);
+            Assert.Equal([follower.Id], evaluated.SucceededFollowers);
+
+            // 4. 从属窗口正被 Agent 占用时只跳过该窗口；主控被占用时整次广播不执行。
+            var sessions = sp.GetRequiredService<IProfileLauncher>().GetRunningSessions();
+            var followerLease = await server.LeaseCoordinator.TryAcquireAsync(
+                follower.Id, sessions[follower.Id].SessionId.ToString("D"), "agent-run:test", TimeSpan.FromMilliseconds(50), ct);
+            Assert.True(followerLease.Succeeded);
+            var partial = await client.BroadcastWindowSyncAsync(navigate, cancellationToken: ct);
+            Assert.True(partial.MasterSucceeded);
+            Assert.Empty(partial.SucceededFollowers);
+            Assert.True(partial.FailedFollowers.ContainsKey(follower.Id.ToString("D")));
+            Assert.Equal(3, mockCdp.RecordedMethods.Count(m => m == "Page.navigate"));
+            server.LeaseCoordinator.Release(followerLease.Lease!);
+
+            var masterLease = await server.LeaseCoordinator.TryAcquireAsync(
+                master.Id, sessions[master.Id].SessionId.ToString("D"), "agent-run:test", TimeSpan.FromMilliseconds(50), ct);
+            Assert.True(masterLease.Succeeded);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.BroadcastWindowSyncAsync(navigate, cancellationToken: ct));
+            Assert.Equal(3, mockCdp.RecordedMethods.Count(m => m == "Page.navigate"));
+        }
+        finally
+        {
+            await server.StopAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// 回归测试：<c>/api/v1/sync/start</c> 须持有主控环境的能力令牌；经 API 启动的实时镜像逐窗口核验，宿主停止后随之结束。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task SyncStart_RequiresCapability_AndMirroringRespectsFollowerLease()
+    {
+        const string ScrollEvent = """{"kind":"scroll","dx":0,"dy":120}""";
+        var ct = TestContext.Current.CancellationToken;
+        await using var mockCdp = await CdpActionsAndWindowSyncTests.MockInteractiveCdpServer.StartAsync(ct);
+        using var sp = BuildTestServices(_tempDir, mockCdp.Port);
+        await sp.GetRequiredService<IWorkspaceInitializer>().InitializeAsync(ct);
+
+        using var server = sp.GetRequiredService<LocalAutomationApiServer>();
+        var discovery = await server.StartAsync(0, mode: "test", writeDiscoveryFile: false, ct);
+        using var client = new AutomationApiClient(discovery);
+        using var http = new HttpClient();
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", discovery.Token);
+        var sync = sp.GetRequiredService<IWindowSynchronizer>();
+
+        try
+        {
+            var master = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Mirror-Master" }, ct);
+            var follower = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Mirror-Follower" }, ct);
+            _ = await client.LaunchProfileAsync(master.Id, cancellationToken: ct);
+            _ = await client.LaunchProfileAsync(follower.Id, cancellationToken: ct);
+
+            // 1. 无令牌或令牌属于其他环境时不得启动。
+            var startJson = $"{{\"masterProfileId\":\"{master.Id:D}\",\"followerProfileIds\":[\"{follower.Id:D}\"],\"jitterMinMs\":0,\"jitterMaxMs\":0}}";
+            Assert.Equal(HttpStatusCode.Forbidden, await PostSyncAsync(http, discovery.BaseUrl, "start", startJson, null, ct));
+            Assert.Equal(HttpStatusCode.Forbidden, await PostSyncAsync(http, discovery.BaseUrl, "start", startJson, follower.Id, ct));
+            Assert.False(sync.GetStatus().Active);
+
+            // 2. 正常启动后，用户滚动会镜像到从属窗口，且不逐条写入审计。
+            Assert.True((await client.StartWindowSyncAsync(master.Id, [follower.Id], 0, 0, ct)).Active);
+            mockCdp.PendingMirrorEvents.Enqueue(ScrollEvent);
+            await CdpActionsAndWindowSyncTests.WaitForDrainsAsync(mockCdp, 3, ct);
+            Assert.Single(mockCdp.RecordedMethods, m => m == "Input.dispatchMouseEvent");
+            Assert.Contains(server.AuditSink.GetRecent(), r => r.ProfileId == follower.Id && r.MatchedPolicyRules.Contains("api.sync.mirror_started"));
+            Assert.DoesNotContain(server.AuditSink.GetRecent(), r => r.ToolName == "scroll");
+
+            // 3. 从属窗口正被 Agent 占用时不得镜像。
+            var session = sp.GetRequiredService<IProfileLauncher>().GetRunningSessions()[follower.Id];
+            var lease = await server.LeaseCoordinator.TryAcquireAsync(
+                follower.Id, session.SessionId.ToString("D"), "agent-run:test", TimeSpan.FromMilliseconds(50), ct);
+            Assert.True(lease.Succeeded);
+            mockCdp.PendingMirrorEvents.Enqueue(ScrollEvent);
+            await CdpActionsAndWindowSyncTests.WaitForDrainsAsync(mockCdp, 3, ct);
+            Assert.Single(mockCdp.RecordedMethods, m => m == "Input.dispatchMouseEvent");
+            server.LeaseCoordinator.Release(lease.Lease!);
+
+            // 4. 授权它的 API 宿主停止后，镜像遇到下一个动作即结束。
+            await server.StopAsync(CancellationToken.None);
+            mockCdp.PendingMirrorEvents.Enqueue(ScrollEvent);
+            for (var i = 0; i < 100 && sync.GetStatus().Active; i++)
+            {
+                await Task.Delay(30, ct);
+            }
+
+            Assert.False(sync.GetStatus().Active);
+            Assert.Single(mockCdp.RecordedMethods, m => m == "Input.dispatchMouseEvent");
+        }
+        finally
+        {
+            await server.StopAsync(CancellationToken.None);
+        }
+    }
+
+    /// <summary>
+    /// 验证管理员模式下的 <see cref="McpServer"/> 暴露全部工具并能执行 <c>isles_update_profile</c> 与 <c>isles_arrange_windows</c>。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task McpServer_AdminModeExposesAllToolsAndExecutesUpdateAndArrange()
     {
         var ct = TestContext.Current.CancellationToken;
         using var sp = BuildTestServices(_tempDir);
@@ -147,7 +376,7 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
 
         using var input = new StringReader(requests);
         using var output = new StringWriter();
-        var server = new McpServer(sp, input, output);
+        using var server = new McpServer(sp, input, output, new McpServerOptions(AgentSafeMode: false, AllowExplicitAdminCapabilityMint: true));
         await server.RunAsync(ct);
 
         var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -159,6 +388,17 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
             .Select(t => t.GetProperty("name").GetString()!)
             .ToList();
         Assert.Equal(20, tools.Count);
+
+        // 同时验证默认安全模式隐藏 Tier 3 工具与删除环境。
+        using (var safeIn = new StringReader("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""))
+        using (var safeOut = new StringWriter())
+        using (var safeServer = new McpServer(sp, safeIn, safeOut))
+        {
+            await safeServer.RunAsync(ct);
+            using var safeDoc = JsonDocument.Parse(safeOut.ToString().Trim());
+            Assert.Equal(16, safeDoc.RootElement.GetProperty("result").GetProperty("tools").GetArrayLength());
+        }
+
         Assert.Contains("isles_update_profile", tools);
         Assert.Contains("isles_click", tools);
         Assert.Contains("isles_type", tools);
@@ -242,6 +482,45 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
         Assert.Contains("| Profile | Status |", mdText, StringComparison.Ordinal);
         Assert.Contains("Batch-A", mdText, StringComparison.Ordinal);
         Assert.Contains("Batch-B", mdText, StringComparison.Ordinal);
+
+        // 脚本先向标准错误输出无关日志再抛错时，报告必须给出脚本自己的错误；返回值无法直接序列化也不能让整次执行失败。
+        var failingScript = Path.Combine(_tempDir, "failing-batch.mjs");
+        await File.WriteAllTextAsync(
+            failingScript,
+            """
+            export default async function () {
+              console.error('retrying request');
+              throw new Error('checkout button missing');
+            }
+            """,
+            ct);
+        var (rcFailing, failingOut, _) = await RunCliAsync(
+            ["--data-dir", _tempDir, "--json", "batch", "run", failingScript, "--profiles", "Batch-A"],
+            factory,
+            ct);
+        Assert.Equal(1, rcFailing);
+        Assert.Contains("checkout button missing", failingOut, StringComparison.Ordinal);
+        Assert.DoesNotContain("retrying request", failingOut, StringComparison.Ordinal);
+
+        var bigIntScript = Path.Combine(_tempDir, "bigint-batch.mjs");
+        await File.WriteAllTextAsync(
+            bigIntScript,
+            """
+            export default async function () {
+              const result = { total: 12345678901234567890n };
+              result.self = result;
+              return result;
+            }
+            """,
+            ct);
+        var bigIntArtifacts = Path.Combine(_tempDir, "bigint-artifacts");
+        var (rcBigInt, bigIntOut, bigIntErr) = await RunCliAsync(
+            ["--data-dir", _tempDir, "--json", "run", bigIntScript, "--profile", "Batch-A", "--artifacts", bigIntArtifacts],
+            factory,
+            ct);
+        Assert.True(rcBigInt == 0, $"Run failed: {bigIntErr}\n{bigIntOut}");
+        using var receiptDoc = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(bigIntArtifacts, "receipt.json"), ct));
+        Assert.Equal("12345678901234567890", receiptDoc.RootElement.GetProperty("result").GetProperty("total").GetString());
     }
 
     /// <summary>
@@ -569,6 +848,29 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
         return (rc, stdout.ToString(), stderr.ToString());
     }
 
+    /// <summary>查找可用的 Python 3 命令（Windows 应用商店占位程序会以非零退出码结束，视为不可用）。</summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>命令名；未安装时返回 <see langword="null"/>。</returns>
+    private static async Task<string?> FindPythonAsync(CancellationToken ct)
+    {
+        foreach (var name in new[] { "python3", "python" })
+        {
+            try
+            {
+                var (rc, _, _) = await RunProcessAsync(name, ["-c", "import sys; sys.exit(sys.version_info < (3, 10))"], ct);
+                if (rc == 0)
+                {
+                    return name;
+                }
+            }
+            catch (Win32Exception)
+            {
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>运行外部命令（如 <c>node</c>）并捕获输出。</summary>
     /// <param name="fileName">可执行文件名。</param>
     /// <param name="arguments">参数列表。</param>
@@ -597,6 +899,69 @@ public sealed class ExtendedApiCliMcpAndSdkTests : IDisposable
         var errTask = proc.StandardError.ReadToEndAsync(ct);
         await proc.WaitForExitAsync(ct);
         return (proc.ExitCode, await outTask, await errTask);
+    }
+
+    /// <summary>不经 SDK 直接调用 <c>/api/v1/sync/action</c>，可选附带为指定环境签发的普通（Tier 1）能力令牌。</summary>
+    /// <param name="http">已设置 Bearer 的客户端。</param>
+    /// <param name="baseUrl">API 基础地址。</param>
+    /// <param name="kind">同步动作类型。</param>
+    /// <param name="capabilityProfileId">令牌绑定的环境；为空时不带令牌。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>响应状态码。</returns>
+    private static Task<HttpStatusCode> PostSyncActionAsync(
+        HttpClient http,
+        string baseUrl,
+        string kind,
+        Guid? capabilityProfileId,
+        CancellationToken ct) =>
+        PostSyncAsync(
+            http,
+            baseUrl,
+            "action",
+            $"{{\"action\":{{\"kind\":\"{kind}\",\"url\":\"https://example.com/synced\",\"expression\":\"true\"}}}}",
+            capabilityProfileId,
+            ct);
+
+    /// <summary>不经 SDK 直接调用 <c>/api/v1/sync</c> 下的端点，可选附带为指定环境签发的普通（Tier 1）能力令牌。</summary>
+    /// <param name="http">已设置 Bearer 的客户端。</param>
+    /// <param name="baseUrl">API 基础地址。</param>
+    /// <param name="endpoint">端点名（<c>start</c> 或 <c>action</c>）。</param>
+    /// <param name="json">请求正文。</param>
+    /// <param name="capabilityProfileId">令牌绑定的环境；为空时不带令牌。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>响应状态码。</returns>
+    private static async Task<HttpStatusCode> PostSyncAsync(
+        HttpClient http,
+        string baseUrl,
+        string endpoint,
+        string json,
+        Guid? capabilityProfileId,
+        CancellationToken ct)
+    {
+        const string Nonce = "sync-action-test-nonce";
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/sync/{endpoint}")
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+        if (capabilityProfileId is Guid profileId)
+        {
+            using var issue = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/api/v1/capabilities/issue")
+            {
+                Content = new StringContent(
+                    $"{{\"profileId\":\"{profileId:D}\",\"audience\":\"api\",\"maxTier\":\"tier1\"}}",
+                    Encoding.UTF8,
+                    "application/json"),
+            };
+            issue.Headers.Add("X-Isles-Connection-Nonce", Nonce);
+            using var issued = await http.SendAsync(issue, ct);
+            Assert.Equal(HttpStatusCode.OK, issued.StatusCode);
+            using var doc = JsonDocument.Parse(await issued.Content.ReadAsStringAsync(ct));
+            request.Headers.Add("X-Isles-Capability", doc.RootElement.GetProperty("token").GetString());
+            request.Headers.Add("X-Isles-Connection-Nonce", Nonce);
+        }
+
+        using var response = await http.SendAsync(request, ct);
+        return response.StatusCode;
     }
 
     /// <summary>构建使用跨平台假启动器与假窗口排布的测试服务容器。</summary>

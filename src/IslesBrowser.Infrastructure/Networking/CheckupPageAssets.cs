@@ -163,15 +163,15 @@ self.onmessage = async () => {
   button.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
   button.primary:hover { opacity: 0.9; }
   .summary {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
     gap: 12px; margin: 18px 0 22px;
   }
   .stat {
-    padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border);
+    min-width: 0; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border);
     background: var(--surface);
   }
   .stat-k { font-size: 11px; color: var(--fg-muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .stat-v { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .stat-v { font-size: 22px; font-weight: 700; margin-top: 4px; overflow-wrap: anywhere; }
   .card {
     border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
     margin-bottom: 16px; overflow: hidden;
@@ -228,6 +228,7 @@ self.onmessage = async () => {
     <div class="stat"><div class="stat-k" id="t-stat-profile">当前环境</div><div class="stat-v" id="v-profile" style="font-size:15px;margin-top:8px;">—</div></div>
     <div class="stat"><div class="stat-k" id="t-stat-pass">通过项</div><div class="stat-v" id="v-pass">0</div></div>
     <div class="stat"><div class="stat-k" id="t-stat-warn">告警项</div><div class="stat-v" id="v-warn">0</div></div>
+    <div class="stat"><div class="stat-k" id="t-stat-info">参考项</div><div class="stat-v" id="v-info">0</div></div>
     <div class="stat"><div class="stat-k" id="t-stat-ctx">安全上下文</div><div class="stat-v" id="v-ctx" style="font-size:15px;margin-top:8px;">—</div></div>
   </div>
 
@@ -316,6 +317,7 @@ self.onmessage = async () => {
       statProfile: '当前环境',
       statPass: '通过项',
       statWarn: '告警项',
+      statInfo: '参考项',
       statCtx: '安全上下文',
       defaultProfile: '本地隔离环境',
       c1: '1. 主文档 / Dedicated Worker / 同源 Iframe 一致性矩阵',
@@ -329,6 +331,36 @@ self.onmessage = async () => {
       pass: '通过',
       warn: '异常',
       info: '参考',
+      themeDark: '深色',
+      themeLight: '浅色',
+      secure: '安全 (127.0.0.1)',
+      insecure: '不安全',
+      unavailable: '不可用',
+      available: '可用',
+      timedOut: '超时',
+      missingContext: '超时 / 不可用',
+      error: '错误：',
+      yes: '是',
+      no: '否',
+      none: '无 (0)',
+      webglVendor: 'WebGL 厂商',
+      webglRenderer: 'WebGL 渲染器',
+      webgpuSupported: '支持 WebGPU',
+      webgpuVendor: 'WebGPU 厂商',
+      webgpuDevice: 'WebGPU 架构 / 设备',
+      run1: '第 1 次',
+      run2: '第 2 次',
+      quantized: '1/64px 量化目标',
+      delta: '|差值|',
+      iceCount: '收集到的 ICE 候选数',
+      exposedIps: '暴露的本机地址',
+      sampleCandidate: '候选示例',
+      markers: '自动化痕迹（window / document）',
+      clientHints: 'Client Hints（高熵）',
+      display: '屏幕与 DPR',
+      voices: '语音数量（speechSynthesis）',
+      pdfViewer: '内置 PDF 查看器',
+      fonts: '检出的本地字体',
     },
     'en-US': {
       title: 'Isles Browser Offline Fingerprint Checkup',
@@ -339,6 +371,7 @@ self.onmessage = async () => {
       statProfile: 'Profile',
       statPass: 'Passed',
       statWarn: 'Warnings',
+      statInfo: 'Informational',
       statCtx: 'Secure Context',
       defaultProfile: 'Isolated Profile',
       c1: '1. Main Frame / Dedicated Worker / Same-Origin Iframe Consistency',
@@ -352,6 +385,36 @@ self.onmessage = async () => {
       pass: 'PASS',
       warn: 'WARN',
       info: 'INFO',
+      themeDark: 'Dark',
+      themeLight: 'Light',
+      secure: 'Secure (127.0.0.1)',
+      insecure: 'Insecure',
+      unavailable: 'Unavailable',
+      available: 'Available',
+      timedOut: 'Timed out',
+      missingContext: 'TIMEOUT / UNAVAILABLE',
+      error: 'Error: ',
+      yes: 'Yes',
+      no: 'No',
+      none: 'None (0)',
+      webglVendor: 'WebGL Vendor',
+      webglRenderer: 'WebGL Renderer',
+      webgpuSupported: 'WebGPU Supported',
+      webgpuVendor: 'WebGPU Vendor',
+      webgpuDevice: 'WebGPU Arch / Device',
+      run1: 'Run 1',
+      run2: 'Run 2',
+      quantized: '1/64px Quantized Target',
+      delta: '|Delta|',
+      iceCount: 'ICE Candidates Observed',
+      exposedIps: 'Exposed Local Addresses',
+      sampleCandidate: 'Sample Candidate',
+      markers: 'Automation Window/Doc Markers',
+      clientHints: 'Client Hints (High Entropy)',
+      display: 'Display & DPR',
+      voices: 'speechSynthesis Voices',
+      pdfViewer: 'PDF Viewer Enabled',
+      fonts: 'Checked Local Fonts',
     },
   };
 
@@ -363,12 +426,13 @@ self.onmessage = async () => {
     document.getElementById('t-title').textContent = t.title;
     document.getElementById('t-sub').textContent = t.sub;
     document.getElementById('btn-lang').textContent = lang === 'zh-CN' ? 'EN' : '中文';
-    document.getElementById('btn-theme').textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? 'Light' : 'Dark';
+    document.getElementById('btn-theme').textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? t.themeLight : t.themeDark;
     document.getElementById('btn-copy').textContent = t.copy;
     document.getElementById('btn-rerun').textContent = t.rerun;
     document.getElementById('t-stat-profile').textContent = t.statProfile;
     document.getElementById('t-stat-pass').textContent = t.statPass;
     document.getElementById('t-stat-warn').textContent = t.statWarn;
+    document.getElementById('t-stat-info').textContent = t.statInfo;
     document.getElementById('t-stat-ctx').textContent = t.statCtx;
     document.getElementById('v-profile').textContent = profileName || t.defaultProfile;
     document.getElementById('t-c1').textContent = t.c1;
@@ -572,11 +636,11 @@ self.onmessage = async () => {
   function probeWebRtc() {
     return new Promise((resolve) => {
       if (typeof RTCPeerConnection === 'undefined') {
-        resolve({ available: false, timedOut: false, candidates: [], lanIps: [] });
+        resolve({ available: false, timedOut: false, candidates: [], exposedIps: [] });
         return;
       }
       const candidates = [];
-      const lanIps = [];
+      const exposed = new Set();
       const privateIpRe = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})\b/g;
       let pc = null;
       let finished = false;
@@ -591,28 +655,54 @@ self.onmessage = async () => {
         try { pc && pc.close(); } catch (_) {}
         resolve(outcome);
       }
-      timer = setTimeout(() => settle({ available: true, timedOut: true, candidates, lanIps: Array.from(new Set(lanIps)) }), 850);
+      timer = setTimeout(() => settle({ available: true, timedOut: true, candidates, exposedIps: Array.from(exposed) }), 850);
       try {
         pc = new RTCPeerConnection({ iceServers: [] });
         pc.createDataChannel('isles-audit');
         pc.onicecandidate = (evt) => {
           if (!evt.candidate) {
-            settle({ available: true, timedOut: false, candidates, lanIps: Array.from(new Set(lanIps)) });
+            settle({ available: true, timedOut: false, candidates, exposedIps: Array.from(exposed) });
             return;
           }
           const c = evt.candidate.candidate || '';
           candidates.push(c);
-          const hits = c.match(privateIpRe);
-          if (hits) {
-            for (const ip of hits) lanIps.push(ip);
-          }
+          for (const ip of c.match(privateIpRe) || []) exposed.add(ip);
+
+          // candidate:<foundation> <component> <protocol> <priority> <address> <port> typ <type> [raddr <address> ...]
+          // Chrome masks host addresses with an mDNS name, so any literal IP here belongs to this machine.
+          const parts = c.split(' ');
+          if (parts[7] === 'host' && parts[4] && !parts[4].endsWith('.local')) exposed.add(parts[4]);
+          const related = parts.indexOf('raddr') > 0 ? parts[parts.indexOf('raddr') + 1] : '';
+          if (related && related !== '0.0.0.0' && related !== '::') exposed.add(related);
         };
         Promise.resolve(pc.createOffer())
           .then((offer) => pc.setLocalDescription(offer))
-          .catch((err) => settle({ available: true, timedOut: false, error: String(err), candidates, lanIps: Array.from(new Set(lanIps)) }));
+          .catch((err) => settle({ available: true, timedOut: false, error: String(err), candidates, exposedIps: Array.from(exposed) }));
       } catch (err) {
-        settle({ available: true, timedOut: false, error: String(err), candidates: [], lanIps: [] });
+        settle({ available: true, timedOut: false, error: String(err), candidates: [], exposedIps: [] });
       }
+    });
+  }
+
+  function countVoices() {
+    return new Promise((resolve) => {
+      if (typeof speechSynthesis === 'undefined' || !speechSynthesis.getVoices) {
+        resolve(0);
+        return;
+      }
+      const initial = speechSynthesis.getVoices().length;
+      if (initial > 0) {
+        resolve(initial);
+        return;
+      }
+      // The voice list loads asynchronously; the first call often returns nothing.
+      const done = () => {
+        clearTimeout(timer);
+        speechSynthesis.removeEventListener('voiceschanged', done);
+        resolve(speechSynthesis.getVoices().length);
+      };
+      const timer = setTimeout(done, 1000);
+      speechSynthesis.addEventListener('voiceschanged', done);
     });
   }
 
@@ -636,18 +726,21 @@ self.onmessage = async () => {
 
     let voicesCount = 0;
     try {
-      if (typeof speechSynthesis !== 'undefined' && speechSynthesis.getVoices) {
-        voicesCount = speechSynthesis.getVoices().length;
-      }
+      voicesCount = await countVoices();
     } catch (_) {}
 
     const fontsToCheck = ['Segoe UI', 'Arial', 'Consolas', 'Microsoft YaHei', 'PingFang SC'];
     const availableFonts = [];
     try {
-      if (document.fonts && document.fonts.check) {
-        for (const f of fontsToCheck) {
-          if (document.fonts.check('12px "' + f + '"')) availableFonts.push(f);
-        }
+      // document.fonts.check() also returns true for fonts that are not installed, so compare rendered widths instead.
+      const ctx = document.createElement('canvas').getContext('2d');
+      const widthOf = (family) => {
+        ctx.font = '48px ' + family;
+        return ctx.measureText('mmmmmlli 0123').width;
+      };
+      for (const f of fontsToCheck) {
+        const differs = (fallback) => Math.abs(widthOf('"' + f + '", ' + fallback) - widthOf(fallback)) > 0.5;
+        if (differs('monospace') || differs('serif')) availableFonts.push(f);
       }
     } catch (_) {}
 
@@ -664,14 +757,17 @@ self.onmessage = async () => {
 
   async function runAll() {
     applyLocaleText();
-    document.getElementById('v-ctx').textContent = window.isSecureContext ? 'Secure (127.0.0.1)' : 'Insecure';
+    const t = I18N[lang];
+    document.getElementById('v-ctx').textContent = window.isSecureContext ? t.secure : t.insecure;
 
     let passCount = 0;
     let warnCount = 0;
+    let infoCount = 0;
     const record = (badgeId, status) => {
       setBadge(badgeId, status);
       if (status === 'pass') passCount++;
       else if (status === 'warn') warnCount++;
+      else infoCount++;
     };
 
     const main = probeMainFrame();
@@ -688,16 +784,19 @@ self.onmessage = async () => {
     tbody.textContent = '';
     const contextsComplete = Boolean(worker) && Boolean(frame);
     let matrixOk = contextsComplete;
+    const readField = (source, name) => {
+      const value = source[name] ?? '';
+      return value === '' ? 'N/A' : String(value);
+    };
     for (const f of fields) {
-      const mv = main[f] ?? 'N/A';
-      const wv = worker ? (worker[f] ?? 'N/A') : 'TIMEOUT / UNAVAILABLE';
-      const fv = frame ? (frame[f] ?? 'N/A') : 'TIMEOUT / UNAVAILABLE';
-      const comparable = [mv, worker ? (worker[f] ?? 'N/A') : 'N/A', frame ? (frame[f] ?? 'N/A') : 'N/A'].filter((v) => v !== 'N/A' && v !== '');
-      const aligned = contextsComplete && (comparable.length <= 1 || comparable.every((v) => String(v) === String(comparable[0])));
+      const mv = readField(main, f);
+      const wv = worker ? readField(worker, f) : t.missingContext;
+      const fv = frame ? readField(frame, f) : t.missingContext;
+      const aligned = contextsComplete && mv === wv && mv === fv;
       if (!aligned) matrixOk = false;
 
       const tr = document.createElement('tr');
-      const cells = [f, String(mv), String(wv), String(fv)];
+      const cells = [f, mv, wv, fv];
       cells.forEach((val, idx) => {
         const td = document.createElement('td');
         if (idx > 0) td.className = 'mono';
@@ -707,7 +806,7 @@ self.onmessage = async () => {
       const st = document.createElement('td');
       const b = document.createElement('span');
       b.className = 'badge ' + (aligned ? 'badge-pass' : 'badge-warn');
-      b.textContent = aligned ? I18N[lang].pass : I18N[lang].warn;
+      b.textContent = aligned ? t.pass : t.warn;
       st.appendChild(b);
       tr.appendChild(st);
       tbody.appendChild(tr);
@@ -722,11 +821,11 @@ self.onmessage = async () => {
     }
     record('b-c2', gpuStatus);
     renderKvList('body-c2', [
-      ['WebGL Vendor', main.webglVendor],
-      ['WebGL Renderer', main.webglRenderer],
-      ['WebGPU Supported', String(gpu.supported)],
-      ['WebGPU Vendor', gpu.vendor || (gpu.error ? gpu.error : 'N/A')],
-      ['WebGPU Arch / Device', [gpu.architecture, gpu.device].filter(Boolean).join(' · ') || 'N/A'],
+      [t.webglVendor, main.webglVendor],
+      [t.webglRenderer, main.webglRenderer],
+      [t.webgpuSupported, gpu.supported ? t.yes : t.no],
+      [t.webgpuVendor, gpu.vendor || (gpu.error ? gpu.error : 'N/A')],
+      [t.webgpuDevice, [gpu.architecture, gpu.device].filter(Boolean).join(' · ') || 'N/A'],
     ]);
 
     const cRun1 = drawCanvasProbe();
@@ -734,10 +833,10 @@ self.onmessage = async () => {
     const canvasStable = cRun1.imageDataHash === cRun2.imageDataHash && cRun1.dataUrlHash === cRun2.dataUrlHash;
     record('b-c3', canvasStable ? 'pass' : 'warn');
     renderKvList('body-c3', [
-      ['getImageData() Run 1', cRun1.imageDataHash],
-      ['getImageData() Run 2', cRun2.imageDataHash],
-      ['toDataURL() Run 1', cRun1.dataUrlHash],
-      ['toDataURL() Run 2', cRun2.dataUrlHash],
+      ['getImageData() ' + t.run1, cRun1.imageDataHash],
+      ['getImageData() ' + t.run2, cRun2.imageDataHash],
+      ['toDataURL() ' + t.run1, cRun1.dataUrlHash],
+      ['toDataURL() ' + t.run2, cRun2.dataUrlHash],
     ]);
 
     const rects = probeClientRectsParity();
@@ -745,35 +844,36 @@ self.onmessage = async () => {
     renderKvList('body-c4', [
       ['DOM getBoundingClientRect().width', rects.domWidth.toFixed(4) + ' px'],
       ['canvas.measureText().width', rects.rawMeasure.toFixed(4) + ' px'],
-      ['1/64px Quantized Target', rects.quantized.toFixed(4) + ' px'],
-      ['|Delta|', rects.delta.toFixed(4) + ' px'],
+      [t.quantized, rects.quantized.toFixed(4) + ' px'],
+      [t.delta, rects.delta.toFixed(4) + ' px'],
     ]);
 
-    const rtcStatus = (!webrtc.available || webrtc.error || webrtc.timedOut)
-      ? 'info'
-      : (webrtc.lanIps.length === 0 ? 'pass' : 'warn');
+    const rtcStatus = webrtc.exposedIps.length > 0
+      ? 'warn'
+      : ((!webrtc.available || webrtc.error || webrtc.timedOut) ? 'info' : 'pass');
     record('b-c5', rtcStatus);
     renderKvList('body-c5', [
-      ['RTCPeerConnection', !webrtc.available ? 'Unavailable' : (webrtc.error ? 'Error: ' + webrtc.error : (webrtc.timedOut ? 'Timed out' : 'Available'))],
-      ['ICE Candidates Observed', String(webrtc.candidates.length)],
-      ['Private LAN IPv4 Leaks', webrtc.lanIps.length === 0 ? 'None (0)' : webrtc.lanIps.join(', ')],
-      ['Sample Candidate', webrtc.candidates[0] ? webrtc.candidates[0].slice(0, 72) : 'None'],
+      ['RTCPeerConnection', !webrtc.available ? t.unavailable : (webrtc.error ? t.error + webrtc.error : (webrtc.timedOut ? t.timedOut : t.available))],
+      [t.iceCount, String(webrtc.candidates.length)],
+      [t.exposedIps, webrtc.exposedIps.length === 0 ? t.none : webrtc.exposedIps.join(', ')],
+      [t.sampleCandidate, webrtc.candidates[0] ? webrtc.candidates[0].slice(0, 72) : 'N/A'],
     ]);
 
     const autoClean = !env.webdriver && env.markers.length === 0;
     record('b-c6', autoClean ? 'pass' : 'warn');
     renderKvList('body-c6', [
       ['navigator.webdriver', String(env.webdriver)],
-      ['Automation Window/Doc Markers', env.markers.length === 0 ? 'None (0)' : env.markers.join(', ')],
-      ['Client Hints (High Entropy)', env.uad],
-      ['Display & DPR', env.screen],
-      ['speechSynthesis Voices', String(env.voicesCount)],
-      ['PDF Viewer Enabled', String(env.pdfViewer)],
-      ['Checked Local Fonts', env.fonts],
+      [t.markers, env.markers.length === 0 ? t.none : env.markers.join(', ')],
+      [t.clientHints, env.uad],
+      [t.display, env.screen],
+      [t.voices, String(env.voicesCount)],
+      [t.pdfViewer, env.pdfViewer ? t.yes : t.no],
+      [t.fonts, env.fonts],
     ]);
 
     document.getElementById('v-pass').textContent = String(passCount);
     document.getElementById('v-warn').textContent = String(warnCount);
+    document.getElementById('v-info').textContent = String(infoCount);
 
     lastReport = {
       generatedAt: new Date().toISOString(),
@@ -781,6 +881,7 @@ self.onmessage = async () => {
       secureContext: window.isSecureContext,
       passCount,
       warnCount,
+      infoCount,
       main,
       worker,
       frame,

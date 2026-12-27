@@ -7,9 +7,9 @@
 **Completed Milestones, Release History & Future Direction**
 
 <p>
-  <a href="../README.en.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.1-16A34A?style=flat-square" alt="Current Release v0.2.1" /></a>
-  <img src="https://img.shields.io/badge/Milestones-Steps%201%20--%207%20Done-0F766E?style=flat-square" alt="Steps 1-7 Done" />
-  <img src="https://img.shields.io/badge/Tests-302%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="302 Tests" />
+  <a href="../README.en.md"><img src="https://img.shields.io/badge/Current%20Release-v0.2.2-16A34A?style=flat-square" alt="Current Release v0.2.2" /></a>
+  <img src="https://img.shields.io/badge/Milestones-Steps%201%20--%208%20Done-0F766E?style=flat-square" alt="Steps 1-8 Done" />
+  <img src="https://img.shields.io/badge/Tests-689%20Passing-512BD4?style=flat-square&logo=checkmarx&logoColor=white" alt="689 Tests" />
 </p>
 
 [简体中文](ROADMAP.md) · **English** · [← Back to README](../README.en.md)
@@ -28,7 +28,8 @@ flowchart LR
     S4 --> S5["Step 5 (v0.1.0)<br/>Fine-Grained Editor &amp; Release"]
     S5 --> S6["Step 6 (v0.2.0)<br/>Productivity, SDKs &amp; Cross-OS"]
     S6 --> S7["Step 7 (v0.2.1)<br/>Extensions, Task Center, CIG &amp; UX"]
-    S7 -.-> S8["Next<br/>Cross-OS Kernel &amp; Self-Hosted Sync"]
+    S7 --> S8["Step 8 (v0.2.2)<br/>Built-In AI Agent, Side Panel &amp; Studio UI"]
+    S8 -.-> S9["Next<br/>Cross-OS Kernel &amp; Self-Hosted Sync"]
 ```
 
 ---
@@ -72,7 +73,13 @@ flowchart LR
 - **Security Hardening Closure**: Bounded `CdpWindowSynchronizer` per-field lengths and 64 KB per-poll UTF-8 budgets with redacted drop logging; hardened `PosixSecretProtector` to verify and tighten existing `.isles-master.key`/`.salt` permissions to strict `0600` (fail-closed if unable to verify).
 - **Per-Profile & Template Isolated Unpacked Extensions**: Added `ProfileExtensionValidator` (anti-injection & fail-closed pre-launch `manifest.json` checks), Windows/POSIX `--disable-extensions-except` + `--load-extension` isolation, SQLite `user_version = 4` migration, `.islesbackup` round-trip, 40th HTTP API endpoint (`POST /api/v1/profiles/bulk-extensions`), TS/Python SDK helpers, CLI `--extension`, and MCP `isles_update_profile` `extensionPaths` `oneOf` schema.
 - **Desktop Automation Task Center & Local Scheduler**: Added `AutomationPageView` scanning `<dataDir>/artifacts/` for `receipt.json` & `batch-report.json` with one-click re-run, plus SQLite `automation_schedules` CRUD and overlap-guarded background polling (`AutomationScheduleBackgroundRunner`).
-- **Desktop UX, Shell Refactor & Node 24 / Coverlet CI**: Split `MainShellView` into cohesive partials with extracted pure services (`ProfileGroupFilter`, `ShellShortcutDispatcher`, `DesktopTrayManager`), added group quick-filter chips, global shortcuts (`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`), opt-in minimize-to-tray, Node 24 native 40-char Action SHAs across all workflows, `macos-15-intel` CI leg, and Coverlet `XPlat Code Coverage` (**302 automated tests**).
+- **Desktop UX, Shell Refactor & Node 24 / Coverlet CI**: Split `MainShellView` into cohesive partials with extracted pure services (`ProfileGroupFilter`, `ShellShortcutDispatcher`, `DesktopTrayManager`), added group quick-filter chips, global shortcuts (`Ctrl+K`/`Ctrl+N`/`Ctrl+T`/`Ctrl+R`/`F5`/`Escape`), opt-in minimize-to-tray, Node 24 native 40-char Action SHAs across all workflows, `macos-15-intel` CI leg, and Coverlet `XPlat Code Coverage` (**302 automated tests** at that milestone).
+
+### [x] Step 8 (`v0.2.2`): Built-In AI Agent Runtime, Zero-Footprint Side Panel, Per-Profile Subagents & Studio UI Overhaul
+- **Defense-in-Depth Agent Runtime (Phases 0–2)**: Delivered single-chokepoint `BrowserToolRuntime`, HMAC `Capability Token` bound to `ProfileId`/`SessionGeneration`/`Audience`/`ConnectionNonce`, independent heartbeat-backed `AgentRelayKillSwitch` + pinned-IP `AgentEgressRelay` SSRF/DNS-rebinding protection, two-phase human approval (`PreActionGrant` + `PostNavigationRecheck`) with CAS `ProfileActionLease` serialization, `workspace-host.lock` single-host state machine, persistent `CdpSessionHub` (AXTree + open Shadow DOM / iframe `Ref` snapshots, `DocumentEpoch` staleness checks, dialog/file sandboxing), and SQLite `user_version = 5` cross-process migration with `FileAgentSecretStore` & `FileAgentArtifactStore`.
+- **Dual Interactive Surfaces (Form 1 Desktop Studio + Form 2 In-Browser MV3 Side Panel)**: Built a full-height conversational AI Agent workspace with dedicated Operator, Model, Skill, and Plugin configuration views plus anti-repeat human approval dialogs, alongside `extensions/isles-agent-sidepanel` (zero `content_scripts`, zero `debugger`, zero page-fingerprint surface, communicating over OS-ACL named pipes with parent-process ancestry verification and live bidirectional desktop sync).
+- **Per-Profile Subagent Coordinator & Cross-Process Schedule Claiming (Phase 4)**: Added `depth=1` `AgentSubagentCoordinator` (per-profile concurrency = 1, isolated leases and token/step budgets, `isles agent batch`, and `/api/v1/agent/*` bringing the specification to **43 OpenAPI operations**), plus cross-process `BEGIN IMMEDIATE` heartbeat lease claiming for `automation_schedules`.
+- **Full-App Studio Visual & Accessibility Overhaul**: Redesigned dark/light theme tokens and collapsible sidebar hierarchy, eliminated nested input borders, preserved unsaved edits across optimistic concurrency conflicts, and verified zero text/control clipping across `1200×760` and `960×620` bilingual viewports (**689 automated tests**).
 
 ---
 

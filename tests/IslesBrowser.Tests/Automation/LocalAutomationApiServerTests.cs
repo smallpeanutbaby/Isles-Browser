@@ -1,9 +1,13 @@
 using System.ComponentModel;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using IslesBrowser.Cli;
+using IslesBrowser.Core.Agent;
+using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
@@ -25,7 +29,7 @@ namespace IslesBrowser.Tests.Automation;
 /// 验证 <see cref="LocalAutomationApiServer"/> 的本地回环安全护栏（Bearer 鉴权、Host 防 DNS Rebinding、
 /// Origin 拒绝、分块与超长请求拦截）、发现文件原子生命周期及完整环境/会话控制 REST API。
 /// </summary>
-public sealed class LocalAutomationApiServerTests : IDisposable
+public sealed partial class LocalAutomationApiServerTests : IDisposable
 {
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"isles-api-{Guid.NewGuid():N}");
 
@@ -74,6 +78,162 @@ public sealed class LocalAutomationApiServerTests : IDisposable
             $"POST /api/v1/profiles HTTP/1.1\r\nHost: 127.0.0.1:{discovery.Port}\r\nAuthorization: Bearer {discovery.Token}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
             ct);
         Assert.StartsWith("HTTP/1.1 411 ", chunked, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 回归测试：宿主一直不答复时客户端报告超时，不与调用方主动取消混淆。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task ApiClient_WhenHostDoesNotAnswer_ReportsTimeoutInsteadOfCancellation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var client = new AutomationApiClient($"http://127.0.0.1:{port}", "synthetic-token")
+        {
+            RequestTimeout = TimeSpan.FromMilliseconds(200),
+        };
+
+        var timedOut = await Assert.ThrowsAsync<HttpRequestException>(() => client.GetHealthAsync(ct));
+        Assert.Contains("did not answer", timedOut.Message, StringComparison.Ordinal);
+
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetHealthAsync(cancelled.Token));
+    }
+
+    /// <summary>
+    /// 回归测试：未授权请求带有大正文时，调用方仍能读到完整的 401 答复，而不是连接被重置。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task UnauthorizedRequestWithLargeBody_StillReceivesTheErrorResponse()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var fixture = await CreateServerFixtureAsync(ct);
+        var discovery = await fixture.Server.StartAsync(0, mode: "daemon", writeDiscoveryFile: false, ct);
+
+        var body = new string('x', 2 * 1024 * 1024);
+        var response = await SendRawHttpAsync(
+            discovery.Port,
+            $"POST /api/v1/profiles HTTP/1.1\r\nHost: 127.0.0.1:{discovery.Port}\r\nAuthorization: Bearer deadbeef\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}",
+            ct);
+
+        Assert.StartsWith("HTTP/1.1 401 ", response, StringComparison.Ordinal);
+        Assert.Contains("bearer token", response, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 回归测试：正文为 <c>null</c> 或集合字段为 <c>null</c> 时返回 400；处理器意外失败时返回不含内部细节的 500，且服务端继续工作。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task UnexpectedInputAndFailures_ReturnJsonErrorsAndServerKeepsRunning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var fixture = await CreateServerFixtureAsync(ct);
+        var discovery = await fixture.Server.StartAsync(0, mode: "daemon", writeDiscoveryFile: false, ct);
+        string BuildPost(string path, string body) =>
+            $"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{discovery.Port}\r\nAuthorization: Bearer {discovery.Token}\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}";
+
+        foreach (var path in new[] { "bulk-proxy", "bulk-group", "bulk-extensions" })
+        {
+            foreach (var body in new[] { "null", """{"profileIds":null}""" })
+            {
+                var rejected = await SendRawHttpAsync(discovery.Port, BuildPost($"/api/v1/profiles/{path}", body), ct);
+                Assert.StartsWith("HTTP/1.1 400 ", rejected, StringComparison.Ordinal);
+            }
+        }
+
+        using var client = new AutomationApiClient(discovery);
+        var created = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Unexpected" }, ct);
+        fixture.Launcher.LaunchFailure = new UnauthorizedAccessException("internal detail");
+
+        var failed = await SendRawHttpAsync(discovery.Port, BuildPost($"/api/v1/profiles/{created.Id:D}/launch", "{}"), ct);
+        Assert.StartsWith("HTTP/1.1 500 ", failed, StringComparison.Ordinal);
+        Assert.DoesNotContain("internal detail", failed, StringComparison.Ordinal);
+
+        var health = await client.GetHealthAsync(ct);
+        Assert.True(health.Ok);
+    }
+
+    /// <summary>
+    /// 验证 <c>docs/openapi.yaml</c> 与服务端一致：服务端源码里的路由名都写进了文档，文档里的操作都存在，没写进文档的方法都被拒绝。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task OpenApiSpec_MatchesTheRoutesOfTheServer()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var repoRoot = FindRepoRoot();
+        var documented = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var currentPath = string.Empty;
+        foreach (var line in await File.ReadAllLinesAsync(Path.Combine(repoRoot, "docs", "openapi.yaml"), ct))
+        {
+            var match = OpenApiPathOrMethodRegex().Match(line);
+            if (match.Groups["path"].Success)
+            {
+                currentPath = match.Groups["path"].Value;
+                documented.Add(currentPath, []);
+            }
+            else if (match.Success)
+            {
+                documented[currentPath].Add(match.Groups["method"].Value.ToUpperInvariant());
+            }
+        }
+
+        var source = await File.ReadAllTextAsync(
+            Path.Combine(repoRoot, "src", "IslesBrowser.Infrastructure", "Automation", "LocalAutomationApiServer.cs"),
+            ct);
+        var serverNames = ServerRouteNameRegex().Matches(source).Select(static m => m.Groups["name"].Value).Distinct().Order(StringComparer.Ordinal);
+        var documentedNames = documented.Keys
+            .SelectMany(static path => path.Split('/', StringSplitOptions.RemoveEmptyEntries).Skip(2))
+            .Where(static name => name != "{id}")
+            .Distinct()
+            .Order(StringComparer.Ordinal);
+        Assert.Equal(serverNames, documentedNames);
+
+        using var fixture = await CreateServerFixtureAsync(ct);
+        var discovery = await fixture.Server.StartAsync(0, mode: "daemon", writeDiscoveryFile: false, ct);
+        using var client = new AutomationApiClient(discovery);
+        var profile = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Contract" }, ct);
+        await client.LaunchProfileAsync(profile.Id, new AutomationApiModels.LaunchProfileRequest { EnableCdp = true }, ct);
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { BaseAddress = new Uri($"http://127.0.0.1:{discovery.Port}") };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", discovery.Token);
+
+        // 会话操作需要运行中的浏览器，先测；排布窗口放在会话都关闭之后，避免移动真实窗口。
+        foreach (var path in documented.Keys.OrderBy(static path =>
+            path.Contains("/sessions/{id}/", StringComparison.Ordinal) ? 0 : path.EndsWith("/arrange", StringComparison.Ordinal) ? 2 : 1))
+        {
+            foreach (var method in new[] { "GET", "POST", "PUT", "DELETE" })
+            {
+                using var request = new HttpRequestMessage(
+                    new HttpMethod(method),
+                    path.Replace("{id}", profile.Id.ToString("D"), StringComparison.Ordinal));
+                if (method != "GET")
+                {
+                    request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+                }
+
+                using var response = await http.SendAsync(request, ct);
+                var answer = await response.Content.ReadAsStringAsync(ct);
+                if (documented[path].Contains(method))
+                {
+                    Assert.True(
+                        response.StatusCode != HttpStatusCode.MethodNotAllowed && !answer.Contains("Unknown ", StringComparison.Ordinal),
+                        $"{method} {path}: {(int)response.StatusCode} {answer}");
+                }
+                else
+                {
+                    // 未配置相应服务的宿主先答 503，同样不会执行。
+                    Assert.True(
+                        response.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.ServiceUnavailable,
+                        $"{method} {path}: {(int)response.StatusCode} {answer}");
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -632,6 +792,72 @@ public sealed class LocalAutomationApiServerTests : IDisposable
     }
 
     /// <summary>
+    /// 验证单次任务宿主：复用桌面已持有的宿主锁、不写发现文件，关闭时只停止由本任务新启动的浏览器，
+    /// 用户自己打开（被任务复用）的会话必须保留。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task AutomationTaskHost_ReusesDesktopLock_AndStopsOnlyItsOwnSessions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var fixture = await CreateServerFixtureAsync(ct);
+        using var desktopLock = WorkspaceHostLockManager.TryAcquire(fixture.Paths.LocksDirectory, WorkspaceHostMode.Desktop, "desktop", publishesDiscovery: false);
+        Assert.NotNull(desktopLock);
+        var userProfile = await fixture.Profiles.CreateAsync(new ProfileDraft("Opened-By-User"), ct);
+        var taskProfile = await fixture.Profiles.CreateAsync(new ProfileDraft("Opened-By-Task"), ct);
+        var kernel = new KernelInfo(@"D:\kernel\chrome.exe", "159.0.8154.59", KernelCodecProfile.Oss, KernelSourceKind.Settings);
+        await fixture.Launcher.LaunchAsync(userProfile, kernel, new AppSettings(), new ProfileLaunchOptions(EnableRemoteDebugging: true), ct);
+
+        var host = await fixture.StartTaskHostAsync(desktopLock, ct);
+        try
+        {
+            using var client = new AutomationApiClient(host.Endpoint);
+            var request = new AutomationApiModels.LaunchProfileRequest { EnableCdp = true, Headless = true };
+            Assert.False((await client.LaunchProfileAsync(taskProfile.Id, request, ct)).ReusedExisting);
+            Assert.True((await client.LaunchProfileAsync(userProfile.Id, request, ct)).ReusedExisting);
+            Assert.Equal(2, fixture.Launcher.GetRunningSessions().Count);
+            Assert.False(File.Exists(fixture.Paths.AutomationDiscoveryPath));
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+
+        Assert.Equal(userProfile.Id, Assert.Single(fixture.Launcher.GetRunningSessions()).Key);
+    }
+
+    /// <summary>
+    /// 回归测试：桌面端持有宿主锁且本地自动化 API 未开启（默认设置）时，定时任务拉起的真实 <c>isles</c> 子进程
+    /// 必须能经任务宿主启动目标环境，而不是因抢不到 <c>workspace-host.lock</c> 直接失败。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task LocalAutomationTaskRunner_RunsScheduleWhileDesktopHoldsLock_WithoutLocalApi()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var fixture = await CreateServerFixtureAsync(ct);
+        using var desktopLock = WorkspaceHostLockManager.TryAcquire(fixture.Paths.LocksDirectory, WorkspaceHostMode.Desktop, "desktop", publishesDiscovery: false);
+        Assert.NotNull(desktopLock);
+        var profile = await fixture.Profiles.CreateAsync(new ProfileDraft("Scheduled"), ct);
+        var scriptPath = Path.Combine(fixture.Paths.DataDirectory, "job.mjs");
+        await File.WriteAllTextAsync(scriptPath, "export default async () => {};", ct);
+        var schedule = await fixture.Schedules.CreateAsync(new AutomationScheduleDraft("Job", scriptPath, profile.Id, null, 15), ct);
+
+        var runner = new LocalAutomationTaskRunner(
+            fixture.Paths,
+            fixture.Schedules,
+            TimeSpan.FromSeconds(60),
+            token => fixture.StartTaskHostAsync(desktopLock, token));
+        var result = await runner.RunScheduleAsync(schedule, ct);
+
+        // 假启动器背后没有真实浏览器，脚本能否连上 CDP 不在此验证；关键是子进程确实经任务宿主启动了环境。
+        Assert.DoesNotContain("workspace-host.lock", result.Summary, StringComparison.Ordinal);
+        Assert.Equal(1, fixture.Launcher.LaunchCount);
+        Assert.Empty(fixture.Launcher.GetRunningSessions());
+        Assert.False(File.Exists(fixture.Paths.AutomationDiscoveryPath));
+    }
+
+    /// <summary>
     /// 清理临时目录。
     /// </summary>
     public void Dispose()
@@ -663,18 +889,19 @@ public sealed class LocalAutomationApiServerTests : IDisposable
         var transfer = new WorkspaceTransferService(db, protector, profiles, proxies);
         var kernelLocator = new FixedKernelLocator(new KernelInfo(@"D:\kernel\chrome.exe", "159.0.8154.59", KernelCodecProfile.Oss, KernelSourceKind.Settings));
         var launcher = new FakeProfileLauncher();
-        var server = new LocalAutomationApiServer(
+        LocalAutomationApiServer CreateServer(IProfileLauncher serverLauncher, WorkspaceHostLockHandle? hostLock) => new(
             profiles,
             proxies,
             settings,
             kernelLocator,
-            launcher,
+            serverLauncher,
             keyStore,
             transfer,
             paths,
-            requestTimeout: requestTimeout);
+            requestTimeout: requestTimeout,
+            preAcquiredHostLock: hostLock);
 
-        return new ServerFixture(paths, server, launcher);
+        return new ServerFixture(paths, profiles, new SqliteAutomationScheduleRepository(db), CreateServer(launcher, null), launcher, CreateServer);
     }
 
     /// <summary>
@@ -704,10 +931,41 @@ public sealed class LocalAutomationApiServerTests : IDisposable
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
+    /// <summary>匹配接口文档中的路径行与方法行。</summary>
+    /// <returns>正则表达式。</returns>
+    [GeneratedRegex(@"^  (?<path>/api/v1/\S+):$|^    (?<method>get|post|put|delete|patch):$", RegexOptions.CultureInvariant)]
+    private static partial Regex OpenApiPathOrMethodRegex();
+
+    /// <summary>匹配服务端源码中用来判断路由的名称。</summary>
+    /// <returns>正则表达式。</returns>
+    [GeneratedRegex(
+        @"(?:(?:segments\[[2-4]\]|resource|action) == |string\.Equals\(segments\[[2-4]\], |case (?=""[a-z-]+"":\s+if \(!?IsMethod))""(?<name>[a-z-]+)""",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex ServerRouteNameRegex();
+
+    /// <summary>从测试输出目录向上查找仓库根目录。</summary>
+    /// <returns>仓库根目录。</returns>
+    private static string FindRepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "IslesBrowser.sln")))
+        {
+            directory = directory.Parent;
+        }
+
+        return directory?.FullName ?? throw new InvalidOperationException("Unable to locate repository root.");
+    }
+
     /// <summary>
     /// 封装待测服务端、假启动器与路径对象的释放夹具。
     /// </summary>
-    private sealed class ServerFixture(AppPaths paths, LocalAutomationApiServer server, FakeProfileLauncher launcher) : IDisposable
+    private sealed class ServerFixture(
+        AppPaths paths,
+        SqliteProfileRepository profiles,
+        SqliteAutomationScheduleRepository schedules,
+        LocalAutomationApiServer server,
+        FakeProfileLauncher launcher,
+        Func<IProfileLauncher, WorkspaceHostLockHandle?, LocalAutomationApiServer> createServer) : IDisposable
     {
         /// <summary>获取路径解析器。</summary>
         public AppPaths Paths { get; } = paths;
@@ -717,6 +975,19 @@ public sealed class LocalAutomationApiServerTests : IDisposable
 
         /// <summary>获取假启动器实例。</summary>
         public FakeProfileLauncher Launcher { get; } = launcher;
+
+        /// <summary>获取环境仓储。</summary>
+        public SqliteProfileRepository Profiles { get; } = profiles;
+
+        /// <summary>获取定时任务仓储。</summary>
+        public SqliteAutomationScheduleRepository Schedules { get; } = schedules;
+
+        /// <summary>像桌面端那样，在已持有宿主锁的前提下启动单次任务宿主。</summary>
+        /// <param name="hostLock">桌面端已持有的宿主锁。</param>
+        /// <param name="ct">取消令牌。</param>
+        /// <returns>已就绪的任务宿主。</returns>
+        public Task<AutomationTaskHost> StartTaskHostAsync(WorkspaceHostLockHandle hostLock, CancellationToken ct) =>
+            AutomationTaskHost.StartAsync(Launcher, serverLauncher => createServer(serverLauncher, hostLock), ct);
 
         /// <inheritdoc />
         public void Dispose() => Server.Dispose();
@@ -760,6 +1031,16 @@ public sealed class LocalAutomationApiServerTests : IDisposable
         /// </summary>
         public TimeSpan LaunchDelay { get; set; }
 
+        /// <summary>
+        /// 获取或设置启动时抛出的异常（用于验证意外故障的答复）。
+        /// </summary>
+        public Exception? LaunchFailure { get; set; }
+
+        /// <summary>
+        /// 获取真正新启动（非复用）的会话次数。
+        /// </summary>
+        public int LaunchCount { get; private set; }
+
         /// <inheritdoc />
         public event EventHandler? SessionsChanged
         {
@@ -799,6 +1080,11 @@ public sealed class LocalAutomationApiServerTests : IDisposable
                 await Task.Delay(LaunchDelay, cancellationToken).ConfigureAwait(false);
             }
 
+            if (LaunchFailure is not null)
+            {
+                throw LaunchFailure;
+            }
+
             if (_running.TryGetValue(profile.Id, out var existing))
             {
                 return new ProfileLaunchResult(true, existing with { ReusedExisting = true });
@@ -826,6 +1112,7 @@ public sealed class LocalAutomationApiServerTests : IDisposable
                 SessionId: Guid.NewGuid(),
                 ReusedExisting: false);
             _running[profile.Id] = session;
+            LaunchCount++;
             return new ProfileLaunchResult(true, session);
         }
 

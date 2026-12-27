@@ -61,9 +61,14 @@ public sealed class WorkspaceControllerBackupTests : IDisposable
             dataStore);
 
         var backupPath = Path.Combine(_tempDir, "workspace.islesbackup");
-        var initialCounts = await controller.ExportBackupToFileAsync(backupPath, "StrongPass#2026", includeProxyPasswords: true, ct);
-        Assert.Equal((1, 1), initialCounts);
+        var initialCounts = await controller.ExportBackupToFileAsync(backupPath, "StrongPass#2026", includeProxyPasswords: true, cancellationToken: ct);
+        Assert.NotNull(initialCounts);
+        Assert.Equal((1, 1), initialCounts.Value);
         var originalContent = await File.ReadAllTextAsync(backupPath, ct);
+
+        // 同名备份已存在而用户尚未同意覆盖：不写入任何内容。
+        Assert.Null(await controller.ExportBackupToFileAsync(backupPath, "OtherPass#2026", includeProxyPasswords: true, cancellationToken: ct));
+        Assert.Equal(originalContent, await File.ReadAllTextAsync(backupPath, ct));
 
         // 模拟导出服务返回超过 16 MiB 上限或损坏的归档：控制器必须在替换前拒绝且完整保留原有备份文件。
         var oversizedStubTransfer = new FixedArchiveTransferService(new string('A', BackupArchiveCrypto.MaxArchiveBytes + 128));
@@ -79,7 +84,7 @@ public sealed class WorkspaceControllerBackupTests : IDisposable
             dataStore);
 
         await Assert.ThrowsAsync<FormatException>(
-            () => failingController.ExportBackupToFileAsync(backupPath, "StrongPass#2026", includeProxyPasswords: true, ct));
+            () => failingController.ExportBackupToFileAsync(backupPath, "StrongPass#2026", includeProxyPasswords: true, overwriteExisting: true, ct));
 
         var preservedContent = await File.ReadAllTextAsync(backupPath, ct);
         Assert.Equal(originalContent, preservedContent);
@@ -89,6 +94,10 @@ public sealed class WorkspaceControllerBackupTests : IDisposable
         Assert.Single(restored.Profiles);
         Assert.Single(restored.Proxies);
         Assert.Equal("Store-01", restored.Profiles[0].Name);
+
+        // 用户同意后才覆盖。
+        Assert.NotNull(await controller.ExportBackupToFileAsync(backupPath, "OtherPass#2026", includeProxyPasswords: true, overwriteExisting: true, ct));
+        Assert.Single(BackupArchiveCrypto.Decrypt(await File.ReadAllTextAsync(backupPath, ct), "OtherPass#2026").Profiles);
     }
 
     /// <summary>

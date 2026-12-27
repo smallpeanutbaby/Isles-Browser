@@ -21,7 +21,9 @@ namespace IslesBrowser.Desktop.Services;
 /// </summary>
 public sealed class WorkspaceController
 {
-    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(5);
+    /// <summary>退出时停止浏览器等步骤共用的总时限；需要长于浏览器正常退出的等待时间，否则浏览器会被强行结束。</summary>
+    private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ShutdownGracePeriod = TimeSpan.FromSeconds(2);
 
     private readonly IProfileRepository _profiles;
     private readonly IProxyRepository _proxies;
@@ -262,22 +264,69 @@ public sealed class WorkspaceController
         _checkupServer.GetCheckupUrl(locale, profileName, preferDarkTheme);
 
     /// <summary>
-    /// 并行加载设置、环境列表、代理列表并探测本机内核。
+    /// 依次加载设置、环境、代理、模板、定时任务与运行回执；某一部分读取失败不影响其余部分。
     /// </summary>
     /// <param name="cancellationToken">
     /// 取消令牌。
     /// </param>
     /// <returns>
-    /// 完整工作区初始化快照。
+    /// 工作区初始化快照；读取失败的部分为 <see langword="null"/>，原因记录在 <see cref="WorkspaceSnapshot.Errors"/>。
     /// </returns>
     public async Task<WorkspaceSnapshot> LoadInitialSnapshotAsync(CancellationToken cancellationToken = default)
     {
-        var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var profiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
-        var proxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
-        var kernel = _kernelLocator.Locate(settings.KernelPath);
-        return new WorkspaceSnapshot(settings, profiles, proxies, kernel);
+        var errors = new List<string>();
+        var settings = await LoadPartAsync(ct => _settingsStore.LoadAsync(ct), errors, cancellationToken).ConfigureAwait(false);
+        var profiles = await LoadPartAsync(ct => _profiles.ListAsync(ct), errors, cancellationToken).ConfigureAwait(false);
+        var proxies = await LoadPartAsync(ct => _proxies.ListAsync(ct), errors, cancellationToken).ConfigureAwait(false);
+        var templates = await LoadPartAsync(ct => ListTemplatesAsync(ct), errors, cancellationToken).ConfigureAwait(false);
+        var schedules = await LoadPartAsync(ct => ListAutomationSchedulesAsync(ct), errors, cancellationToken).ConfigureAwait(false);
+        var runs = await LoadPartAsync(ct => ListAutomationRunsAsync(50, ct), errors, cancellationToken).ConfigureAwait(false);
+        var kernel = settings is null ? null : _kernelLocator.Locate(settings.KernelPath);
+        return new WorkspaceSnapshot(settings, profiles, proxies, kernel, templates, schedules, runs, errors);
     }
+
+    /// <summary>
+    /// 读取工作区的一个部分；失败时记录原因并返回 <see langword="null"/>。
+    /// </summary>
+    /// <typeparam name="T">该部分的数据类型。</typeparam>
+    /// <param name="load">读取操作。</param>
+    /// <param name="errors">收集失败原因的列表。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>读取到的数据；失败时为 <see langword="null"/>。</returns>
+    private async Task<T?> LoadPartAsync<T>(
+        Func<CancellationToken, Task<T>> load,
+        List<string> errors,
+        CancellationToken cancellationToken)
+        where T : class
+    {
+        try
+        {
+            return await load(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+            DesktopLog.LoadInitialFailed(_logger, ex);
+            errors.Add(ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 读取用户设为默认的 AI 模型。
+    /// </summary>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>模型标识；从未设置过时为 <see langword="null"/>。</returns>
+    public async Task<Guid?> GetDefaultAgentModelIdAsync(CancellationToken cancellationToken = default) =>
+        (await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false)).DefaultAgentModelId;
+
+    /// <summary>
+    /// 保存用户设为默认的 AI 模型。
+    /// </summary>
+    /// <param name="modelId">模型标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>写入完成后的异步任务。</returns>
+    public Task SetDefaultAgentModelIdAsync(Guid modelId, CancellationToken cancellationToken = default) =>
+        _settingsStore.UpdateAsync(current => current with { DefaultAgentModelId = modelId }, cancellationToken);
 
     /// <summary>
     /// 重新加载环境列表与代理池列表。
@@ -294,6 +343,22 @@ public sealed class WorkspaceController
         var profiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
         var proxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
         return (profiles, proxies);
+    }
+
+    /// <summary>按环境 ID 查询单个浏览器环境元数据。</summary>
+    /// <param name="profileId">环境 ID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>环境记录或 <see langword="null"/>。</returns>
+    public Task<BrowserProfile?> GetProfileByIdAsync(Guid profileId, CancellationToken cancellationToken = default) =>
+        _profiles.GetByIdAsync(profileId, cancellationToken);
+
+    /// <summary>按当前持久化设置探测本机 Chromium 内核元数据。</summary>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>已定位内核信息或 <see langword="null"/>。</returns>
+    public async Task<KernelInfo?> LocateConfiguredKernelAsync(CancellationToken cancellationToken = default)
+    {
+        var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+        return _kernelLocator.Locate(settings.KernelPath);
     }
 
     /// <summary>
@@ -372,7 +437,7 @@ public sealed class WorkspaceController
             ExtensionPaths = clean.ExtensionPaths,
         };
 
-        var persona = FingerprintPersonaGenerator.Generate(candidateProfile, kernelVersion ?? "159.0.8154.59");
+        var persona = FingerprintPersonaGenerator.Generate(candidateProfile, kernelVersion ?? string.Empty);
         var kernelJson = FingerprintPersonaGenerator.ToKernelJson(persona);
         if (!FingerprintPersonaGenerator.ValidateKernelJson(kernelJson, out var validationError))
         {
@@ -416,7 +481,7 @@ public sealed class WorkspaceController
                 Name = string.IsNullOrWhiteSpace(form.Name) ? profile.Name : form.Name.Trim(),
                 FingerprintOverrides = overrides,
             };
-            var persona = FingerprintPersonaGenerator.Generate(previewProfile, kernelVersion ?? "159.0.8154.59");
+            var persona = FingerprintPersonaGenerator.Generate(previewProfile, kernelVersion ?? string.Empty);
             var json = FingerprintPersonaGenerator.ToKernelJson(persona);
             return FingerprintPersonaGenerator.ValidateKernelJson(json, out var err)
                 ? (persona, null)
@@ -442,6 +507,20 @@ public sealed class WorkspaceController
     /// 删除状态、刷新后的环境列表以及可选磁盘清理告警。
     /// </returns>
     public async Task<ProfileDeleteResult> DeleteProfileAsync(Guid profileId, CancellationToken cancellationToken = default)
+    {
+        var result = await DeleteProfileCoreAsync(profileId, cancellationToken).ConfigureAwait(false);
+        return result.Status == ProfileDeleteStatus.Deleted
+            ? result with { UpdatedProfiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false) }
+            : result;
+    }
+
+    /// <summary>
+    /// 在互斥区内删除单个环境的记录与本地目录，不读取刷新后的列表。
+    /// </summary>
+    /// <param name="profileId">待删除的环境唯一标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>删除状态与可选磁盘清理告警。</returns>
+    private async Task<ProfileDeleteResult> DeleteProfileCoreAsync(Guid profileId, CancellationToken cancellationToken)
     {
         using var opGuard = _operationGate.TryAcquire(profileId);
         if (opGuard is null)
@@ -482,9 +561,8 @@ public sealed class WorkspaceController
             DesktopLog.ProfileDiskCleanupFailed(_logger, ex, profileId);
         }
 
-        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
         DesktopLog.ProfileDeleted(_logger, profileId);
-        return new ProfileDeleteResult(ProfileDeleteStatus.Deleted, updated, diskCleanupError);
+        return new ProfileDeleteResult(ProfileDeleteStatus.Deleted, DiskCleanupError: diskCleanupError);
     }
 
     /// <summary>
@@ -547,29 +625,6 @@ public sealed class WorkspaceController
         var updated = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
         DesktopLog.ProxyCreated(_logger, created.Id, created.Protocol);
         return (created, updated);
-    }
-
-    /// <summary>
-    /// 删除上游代理并返回刷新后的代理池与环境列表（反映外键置空结果）。
-    /// </summary>
-    /// <param name="proxyId">
-    /// 代理唯一标识。
-    /// </param>
-    /// <param name="cancellationToken">
-    /// 取消令牌。
-    /// </param>
-    /// <returns>
-    /// 刷新后的代理列表与环境列表。
-    /// </returns>
-    public async Task<(IReadOnlyList<ProxyServer> Proxies, IReadOnlyList<BrowserProfile> Profiles)> DeleteProxyAsync(
-        Guid proxyId,
-        CancellationToken cancellationToken = default)
-    {
-        await _proxies.DeleteAsync(proxyId, cancellationToken).ConfigureAwait(false);
-        var updatedProxies = await _proxies.ListAsync(cancellationToken).ConfigureAwait(false);
-        var updatedProfiles = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
-        DesktopLog.ProxyDeleted(_logger, proxyId);
-        return (updatedProxies, updatedProfiles);
     }
 
     /// <summary>
@@ -851,7 +906,7 @@ public sealed class WorkspaceController
     }
 
     /// <summary>
-    /// 导出工作区加密备份并通过临时文件原子写入目标路径（拒绝覆盖已有目录，并返回与当前导出快照一致的环境/代理数量）。
+    /// 导出工作区加密备份并通过临时文件原子写入目标路径（拒绝覆盖已有目录；目标文件已存在时须由用户明确同意才覆盖）。
     /// </summary>
     /// <param name="filePath">
     /// 目标备份文件绝对路径。
@@ -862,22 +917,31 @@ public sealed class WorkspaceController
     /// <param name="includeProxyPasswords">
     /// 是否包含已解密的代理密码。
     /// </param>
+    /// <param name="overwriteExisting">
+    /// 用户是否已同意覆盖同名文件。
+    /// </param>
     /// <param name="cancellationToken">
     /// 取消令牌。
     /// </param>
     /// <returns>
-    /// 本次写入的备份包内环境数与代理数。
+    /// 本次写入的备份包内环境数与代理数；目标文件已存在而用户尚未同意覆盖时不写入任何内容并返回 <see langword="null"/>。
     /// </returns>
-    public async Task<(int ProfileCount, int ProxyCount)> ExportBackupToFileAsync(
+    public async Task<(int ProfileCount, int ProxyCount)?> ExportBackupToFileAsync(
         string filePath,
         string passphrase,
         bool includeProxyPasswords,
+        bool overwriteExisting = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
         if (Directory.Exists(filePath))
         {
             throw new ArgumentException("Backup target path points to an existing directory.", nameof(filePath));
+        }
+
+        if (!overwriteExisting && File.Exists(filePath))
+        {
+            return null;
         }
 
         var archiveJson = await _transferService.ExportEncryptedBackupAsync(passphrase, includeProxyPasswords, cancellationToken).ConfigureAwait(false);
@@ -895,7 +959,13 @@ public sealed class WorkspaceController
         try
         {
             await File.WriteAllTextAsync(tempPath, archiveJson, cancellationToken).ConfigureAwait(false);
-            File.Move(tempPath, filePath, overwrite: true);
+            File.Move(tempPath, filePath, overwriteExisting);
+        }
+        catch (IOException) when (!overwriteExisting && File.Exists(filePath))
+        {
+            // 导出期间别的程序写入了同名文件：同样交给用户决定，不替用户覆盖。
+            File.Delete(tempPath);
+            return null;
         }
         catch
         {
@@ -1000,6 +1070,40 @@ public sealed class WorkspaceController
         var options = new ProfileLaunchOptions(
             InitialUrl: initialUrl,
             EnableRemoteDebugging: settings.EnableRemoteDebugging);
+        return await _launcher.LaunchAsync(latest, kernel, settings, options, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 在按环境 ID 的互斥区内复核环境记录仍存在，并使用调用方指定的完整 <see cref="ProfileLaunchOptions"/>
+    /// （如 Agent 受控出网模式或浏览器内置侧边栏扩展）启动隔离浏览器环境。
+    /// </summary>
+    /// <param name="profile">目标浏览器环境。</param>
+    /// <param name="kernel">已定位的 Chromium 内核信息。</param>
+    /// <param name="options">完整启动选项。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>启动结果。</returns>
+    public async Task<ProfileLaunchResult> LaunchProfileWithOptionsAsync(
+        BrowserProfile profile,
+        KernelInfo kernel,
+        ProfileLaunchOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(options);
+        using var opGuard = await _operationGate.AcquireAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+        var latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+        if (latest is null)
+        {
+            return new ProfileLaunchResult(false, null, "Profile no longer exists.");
+        }
+
+        var settings = await _settingsStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+        latest = await _profiles.GetByIdAsync(profile.Id, cancellationToken).ConfigureAwait(false);
+        if (latest is null)
+        {
+            return new ProfileLaunchResult(false, null, "Profile no longer exists.");
+        }
+
         return await _launcher.LaunchAsync(latest, kernel, settings, options, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1169,34 +1273,14 @@ public sealed class WorkspaceController
     }
 
     /// <summary>
-    /// 批量原子更新多个环境的独立本地未打包扩展目录列表并返回刷新后的环境列表。
-    /// </summary>
-    /// <param name="profileIds">待更新的环境标识集合。</param>
-    /// <param name="extensionPaths">目标未打包扩展目录列表（为空表示清空）。</param>
-    /// <param name="cancellationToken">取消令牌。</param>
-    /// <returns>实际更新行数及刷新后的环境列表。</returns>
-    public async Task<(int UpdatedCount, IReadOnlyList<BrowserProfile> Profiles)> BulkUpdateExtensionsAsync(
-        IReadOnlyCollection<Guid> profileIds,
-        IReadOnlyList<string>? extensionPaths,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(profileIds);
-        var normalized = ProfileExtensionValidator.NormalizeExtensionPaths(extensionPaths);
-        using var opGuard = await _operationGate.AcquireManyAsync(profileIds, cancellationToken).ConfigureAwait(false);
-        var count = await _profiles.BulkUpdateExtensionsAsync(profileIds, normalized, cancellationToken).ConfigureAwait(false);
-        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
-        return (count, updated);
-    }
-
-    /// <summary>
     /// 按错峰间隔顺序批量启动选中的未运行浏览器环境。
     /// </summary>
     /// <param name="profiles">待启动的环境列表。</param>
     /// <param name="kernel">已定位内核信息。</param>
     /// <param name="staggerDelayMs">相邻两个环境启动之间的错峰间隔毫秒数。</param>
     /// <param name="cancellationToken">取消令牌。</param>
-    /// <returns>成功、失败与因已在运行跳过数量。</returns>
-    public async Task<(int Succeeded, int Failed, int Skipped)> BulkLaunchProfilesAsync(
+    /// <returns>成功、失败、因已在运行跳过的数量，以及成功者中出口信息没查全的数量。</returns>
+    public async Task<(int Succeeded, int Failed, int Skipped, int Warned)> BulkLaunchProfilesAsync(
         IReadOnlyList<BrowserProfile> profiles,
         KernelInfo kernel,
         int staggerDelayMs = 400,
@@ -1208,6 +1292,7 @@ public sealed class WorkspaceController
         var succeeded = 0;
         var failed = 0;
         var skipped = 0;
+        var warned = 0;
         var delay = Math.Clamp(staggerDelayMs, 0, 5000);
         var firstAttempted = false;
 
@@ -1230,6 +1315,10 @@ public sealed class WorkspaceController
             if (res.Succeeded)
             {
                 succeeded++;
+                if (res.Session?.StartupWarning is not null)
+                {
+                    warned++;
+                }
             }
             else
             {
@@ -1237,7 +1326,7 @@ public sealed class WorkspaceController
             }
         }
 
-        return (succeeded, failed, skipped);
+        return (succeeded, failed, skipped, warned);
     }
 
     /// <summary>
@@ -1271,41 +1360,48 @@ public sealed class WorkspaceController
     }
 
     /// <summary>
-    /// 批量安全删除选中的已停止环境（自动跳过运行中或启动中环境并同步清理隔离磁盘目录）。
+    /// 批量安全删除选中的已停止环境（自动跳过运行中或启动中环境并同步清理隔离磁盘目录）；单个环境失败不影响其余环境。
     /// </summary>
     /// <param name="profileIds">环境标识集合。</param>
     /// <param name="cancellationToken">取消令牌。</param>
-    /// <returns>删除数、跳过数、失败数及刷新后的环境列表。</returns>
-    public async Task<(int Deleted, int SkippedRunning, int Failed, IReadOnlyList<BrowserProfile> Profiles)> BulkDeleteProfilesAsync(
+    /// <returns>逐个环境的处理结果。</returns>
+    public async Task<BulkProfileDeleteResult> BulkDeleteProfilesAsync(
         IReadOnlyCollection<Guid> profileIds,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profileIds);
         var deleted = 0;
         var skipped = 0;
-        var failed = 0;
+        var failures = new Dictionary<Guid, string>();
+        var diskCleanupErrors = new Dictionary<Guid, string>();
 
         foreach (var id in profileIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var res = await DeleteProfileAsync(id, cancellationToken).ConfigureAwait(false);
-            switch (res.Status)
+            try
             {
-                case ProfileDeleteStatus.Deleted:
-                    deleted++;
-                    break;
-                case ProfileDeleteStatus.Running:
-                case ProfileDeleteStatus.Launching:
+                var res = await DeleteProfileCoreAsync(id, cancellationToken).ConfigureAwait(false);
+                if (res.Status is ProfileDeleteStatus.Running or ProfileDeleteStatus.Launching)
+                {
                     skipped++;
-                    break;
-                default:
-                    failed++;
-                    break;
+                    continue;
+                }
+
+                // 已被其他操作删掉的环境与刚删除的一样：结果就是用户想要的。
+                deleted++;
+                if (res.DiskCleanupError is not null)
+                {
+                    diskCleanupErrors[id] = res.DiskCleanupError;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+            {
+                DesktopLog.BulkOperationFailed(_logger, ex);
+                failures[id] = ex.Message;
             }
         }
 
-        var updated = await _profiles.ListAsync(cancellationToken).ConfigureAwait(false);
-        return (deleted, skipped, failed, updated);
+        return new BulkProfileDeleteResult(deleted, skipped, failures, diskCleanupErrors);
     }
 
     /// <summary>
@@ -1519,14 +1615,14 @@ public sealed class WorkspaceController
     }
 
     /// <summary>
-    /// 立即对单个指定环境执行自动化脚本（支持从运行历史一键重跑），并返回执行结果及最新回执历史。
+    /// 立即对单个指定环境执行自动化脚本（支持从运行历史一键重跑）。
     /// </summary>
     /// <param name="scriptPath">目标脚本绝对路径。</param>
     /// <param name="profileId">目标环境唯一标识。</param>
     /// <param name="headless">是否无头运行。</param>
     /// <param name="cancellationToken">取消令牌。</param>
-    /// <returns>成功标记、退出码、摘要与最新回执历史。</returns>
-    public async Task<(bool Succeeded, int ExitCode, string Summary, IReadOnlyList<AutomationRunRecord> Runs)> RunAutomationScriptAsync(
+    /// <returns>成功标记、退出码与摘要。</returns>
+    public async Task<(bool Succeeded, int ExitCode, string Summary)> RunAutomationScriptAsync(
         string scriptPath,
         Guid profileId,
         bool headless = false,
@@ -1537,24 +1633,22 @@ public sealed class WorkspaceController
             throw new InvalidOperationException("Automation task runner is not configured.");
         }
 
-        var (succeeded, exitCode, summary) = _automationScheduler is not null
+        return _automationScheduler is not null
             ? await _automationScheduler
                 .RunScriptForProfileAsync(scriptPath, profileId, headless, cancellationToken)
                 .ConfigureAwait(false)
             : await _automationTaskRunner!
                 .RunScriptForProfileAsync(scriptPath, profileId, headless, cancellationToken)
                 .ConfigureAwait(false);
-        var runs = await ListAutomationRunsAsync(50, cancellationToken).ConfigureAwait(false);
-        return (succeeded, exitCode, summary, runs);
     }
 
     /// <summary>
-    /// 立即触发执行指定定时任务（与定时轮询共享单飞闸门与停机追踪）并刷新任务状态与回执历史。
+    /// 立即触发执行指定定时任务（与定时轮询共享单飞闸门与停机追踪）。
     /// </summary>
     /// <param name="scheduleId">定时任务标识。</param>
     /// <param name="cancellationToken">取消令牌。</param>
-    /// <returns>成功标记、退出码、摘要、最新任务列表与最新回执历史。</returns>
-    public async Task<(bool Succeeded, int ExitCode, string Summary, IReadOnlyList<AutomationSchedule> Schedules, IReadOnlyList<AutomationRunRecord> Runs)> RunAutomationScheduleNowAsync(
+    /// <returns>成功标记、退出码与摘要。</returns>
+    public async Task<(bool Succeeded, int ExitCode, string Summary)> RunAutomationScheduleNowAsync(
         Guid scheduleId,
         CancellationToken cancellationToken = default)
     {
@@ -1565,12 +1659,9 @@ public sealed class WorkspaceController
 
         var schedule = await _automationSchedules.GetByIdAsync(scheduleId, cancellationToken).ConfigureAwait(false)
             ?? throw new KeyNotFoundException($"Automation schedule '{scheduleId}' was not found.");
-        var (succeeded, exitCode, summary) = _automationScheduler is not null
+        return _automationScheduler is not null
             ? await _automationScheduler.RunScheduleNowAsync(schedule, cancellationToken).ConfigureAwait(false)
             : await _automationTaskRunner!.RunScheduleAsync(schedule, cancellationToken).ConfigureAwait(false);
-        var schedules = await _automationSchedules.ListAsync(cancellationToken).ConfigureAwait(false);
-        var runs = await ListAutomationRunsAsync(50, cancellationToken).ConfigureAwait(false);
-        return (succeeded, exitCode, summary, schedules, runs);
     }
 
     /// <summary>
@@ -1582,49 +1673,43 @@ public sealed class WorkspaceController
     public async Task ShutdownAllSessionsAsync()
     {
         using var cts = new CancellationTokenSource(ShutdownTimeout);
+        if (_automationScheduler is not null)
+        {
+            await RunShutdownStepAsync(ct => _automationScheduler.StopAsync(ct), cts.Token).ConfigureAwait(false);
+        }
+
+        if (_windowSynchronizer is not null)
+        {
+            await RunShutdownStepAsync(ct => _windowSynchronizer.StopAsync().WaitAsync(ct), cts.Token).ConfigureAwait(false);
+        }
+
+        if (_automationApiHost is not null)
+        {
+            await RunShutdownStepAsync(ct => _automationApiHost.StopAsync(ct), cts.Token).ConfigureAwait(false);
+        }
+
+        await RunShutdownStepAsync(ct => _launcher.StopAllAsync(ct), cts.Token).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 执行一个停机步骤；超时或失败只记录日志，保证后面的步骤（尤其是停止浏览器会话）仍会执行。
+    /// </summary>
+    /// <param name="step">停机步骤。</param>
+    /// <param name="sharedToken">全部步骤共用的总时限令牌。</param>
+    /// <returns>该步骤结束后的异步任务。</returns>
+    private async Task RunShutdownStepAsync(Func<CancellationToken, Task> step, CancellationToken sharedToken)
+    {
+        // 前面的步骤已用完总时限时，再单独给这一步一点时间。
+        using var graceCts = sharedToken.IsCancellationRequested ? new CancellationTokenSource(ShutdownGracePeriod) : null;
         try
         {
-            if (_automationScheduler is not null)
-            {
-                try
-                {
-                    await _automationScheduler.StopAsync(cts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    DesktopLog.ShutdownTimedOut(_logger);
-                }
-            }
-
-            if (_windowSynchronizer is not null)
-            {
-                try
-                {
-                    await _windowSynchronizer.StopAsync().WaitAsync(cts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    DesktopLog.ShutdownTimedOut(_logger);
-                }
-            }
-
-            using var fallbackCts = cts.IsCancellationRequested
-                ? new CancellationTokenSource(TimeSpan.FromSeconds(2))
-                : null;
-            var stopToken = fallbackCts?.Token ?? cts.Token;
-
-            if (_automationApiHost is not null)
-            {
-                await _automationApiHost.StopAsync(stopToken).ConfigureAwait(false);
-            }
-
-            await _launcher.StopAllAsync(stopToken).ConfigureAwait(false);
+            await step(graceCts?.Token ?? sharedToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             DesktopLog.ShutdownTimedOut(_logger);
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             DesktopLog.ShutdownError(_logger, ex);
         }

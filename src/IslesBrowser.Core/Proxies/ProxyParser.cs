@@ -423,7 +423,9 @@ public static class ProxyParser
         string? password = null;
         var at = input.LastIndexOf('@');
         var endpoint = input;
-        if (at > 0)
+
+        // user:pass@host:port 的 @ 之后必有端口冒号；没有时该 @ 属于 host:port:user:pass 中的密码。
+        if (at > 0 && input.IndexOf(':', at) >= 0)
         {
             var creds = input[..at];
             endpoint = input[(at + 1)..];
@@ -509,6 +511,11 @@ public static class ProxyParser
 
             username = parts[2];
             password = parts[3];
+            if (username.Contains('@', StringComparison.Ordinal))
+            {
+                error = "Invalid proxy credentials in host:port:user:pass format.";
+                return false;
+            }
         }
 
         draft = new ProxyDraft($"{host}:{port}", ProxyProtocol.Socks5, host, port, username, password).NormalizeAndValidate();

@@ -26,7 +26,7 @@ public static class BackupArchiveCrypto
     public const int MaxArchiveBytes = 16 * 1024 * 1024;
 
     /// <summary>
-    /// 单个备份包允许包含的最大代理与环境记录总数上限。
+    /// 单个备份包允许包含的最大代理、环境与模板记录总数上限。
     /// </summary>
     public const int MaxRecordCount = 50_000;
 
@@ -55,8 +55,7 @@ public static class BackupArchiveCrypto
         ArgumentNullException.ThrowIfNull(package);
         ValidatePassphrase(passphrase);
 
-        var totalRecords = (package.Proxies?.Count ?? 0) + (package.Profiles?.Count ?? 0);
-        if (totalRecords > MaxRecordCount)
+        if (CountRecords(package) > MaxRecordCount)
         {
             throw new InvalidDataException($"Backup package exceeds maximum supported record count ({MaxRecordCount}).");
         }
@@ -187,8 +186,7 @@ public static class BackupArchiveCrypto
                 throw new FormatException($"Unsupported backup payload schema version {package.SchemaVersion}.");
             }
 
-            var totalRecords = (package.Proxies?.Count ?? 0) + (package.Profiles?.Count ?? 0);
-            if (totalRecords > MaxRecordCount)
+            if (CountRecords(package) > MaxRecordCount)
             {
                 throw new FormatException($"Backup payload exceeds maximum supported record count ({MaxRecordCount}).");
             }
@@ -198,6 +196,10 @@ public static class BackupArchiveCrypto
         catch (AuthenticationTagMismatchException ex)
         {
             throw new CryptographicException("Invalid passphrase or corrupted backup archive.", ex);
+        }
+        catch (JsonException ex)
+        {
+            throw new FormatException("Backup payload contains unsupported or malformed fields; it may come from a newer version.", ex);
         }
         finally
         {
@@ -209,6 +211,14 @@ public static class BackupArchiveCrypto
             CryptographicOperations.ZeroMemory(plaintext);
         }
     }
+
+    /// <summary>
+    /// 统计备份包内的全部记录数。
+    /// </summary>
+    /// <param name="package">工作区备份包。</param>
+    /// <returns>代理、环境与模板记录总数。</returns>
+    private static int CountRecords(WorkspaceExportPackage package) =>
+        (package.Proxies?.Count ?? 0) + (package.Profiles?.Count ?? 0) + (package.Templates?.Count ?? 0);
 
     /// <summary>
     /// 校验用户口令满足最小长度要求。

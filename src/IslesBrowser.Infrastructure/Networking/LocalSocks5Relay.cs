@@ -24,6 +24,8 @@ public sealed class LocalSocks5Relay : IProxyRelay
     private static readonly TimeSpan ClientHandshakeTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan UpstreamConnectTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ClientDrainTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan HalfCloseDrainTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan AcceptRetryDelay = TimeSpan.FromMilliseconds(100);
 
     private readonly ProxyCredentials _upstream;
     private readonly ILogger<LocalSocks5Relay> _logger;
@@ -210,7 +212,12 @@ public sealed class LocalSocks5Relay : IProxyRelay
             }
             catch (SocketException)
             {
-                if (cancellationToken.IsCancellationRequested)
+                // 句柄耗尽等错误会立即重复出现：短暂等待再重试，避免空转占满 CPU。
+                try
+                {
+                    await Task.Delay(AcceptRetryDelay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
                 {
                     break;
                 }
@@ -407,8 +414,8 @@ public sealed class LocalSocks5Relay : IProxyRelay
                     await SendReplyAsync(clientStream, 0x00, cancellationToken).ConfigureAwait(false);
 
                     using var pipeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    var c2u = PumpAsync(clientStream, upstreamStream, pipeCts);
-                    var u2c = PumpAsync(upstreamStream, clientStream, pipeCts);
+                    var c2u = PumpAsync(clientStream, upstreamStream, upstreamTcp.Client, pipeCts);
+                    var u2c = PumpAsync(upstreamStream, clientStream, client.Client, pipeCts);
                     await Task.WhenAll(c2u, u2c).ConfigureAwait(false);
                 }
             }
@@ -766,7 +773,7 @@ public sealed class LocalSocks5Relay : IProxyRelay
     }
 
     /// <summary>
-    /// 持续单向拷贝流并在任一端结束或异常时取消对向拷贝，避免半开连接泄漏。
+    /// 持续单向拷贝流：源端正常结束时仅半关闭目标发送端，让对向剩余数据限时传完；异常时立即取消对向拷贝。
     /// </summary>
     /// <param name="source">
     /// 源数据流。
@@ -774,29 +781,40 @@ public sealed class LocalSocks5Relay : IProxyRelay
     /// <param name="destination">
     /// 目标数据流。
     /// </param>
+    /// <param name="destinationSocket">
+    /// 目标数据流的底层套接字。
+    /// </param>
     /// <param name="cts">
     /// 双向共享的取消令牌源。
     /// </param>
     /// <returns>
     /// 拷贝结束后的异步任务。
     /// </returns>
-    private static async Task PumpAsync(Stream source, Stream destination, CancellationTokenSource cts)
+    private static async Task PumpAsync(Stream source, Stream destination, Socket destinationSocket, CancellationTokenSource cts)
     {
+        var halfClosed = false;
         try
         {
             await source.CopyToAsync(destination, 16384, cts.Token).ConfigureAwait(false);
+            if (destination is SslStream tls)
+            {
+                await tls.ShutdownAsync().WaitAsync(cts.Token).ConfigureAwait(false);
+            }
+
+            destinationSocket.Shutdown(SocketShutdown.Send);
+
+            // 限时防止对端始终不关闭造成半开连接泄漏。
+            cts.CancelAfter(HalfCloseDrainTimeout);
+            halfClosed = true;
         }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
         {
         }
         finally
         {
-            try
+            if (!halfClosed)
             {
                 await cts.CancelAsync().ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException)
-            {
             }
         }
     }

@@ -8,9 +8,6 @@
 
 <p>
   <img src="https://img.shields.io/badge/Bind-127.0.0.1%20Loopback-18181B?style=flat-square" alt="Loopback Only" />
-  <img src="https://img.shields.io/badge/HTTP%20API-40%20Endpoints-0F766E?style=flat-square" alt="40 HTTP Endpoints" />
-  <img src="https://img.shields.io/badge/CLI-29%20Commands-512BD4?style=flat-square&logo=dotnet&logoColor=white" alt="29 CLI Commands" />
-  <img src="https://img.shields.io/badge/MCP-20%20Tools-181717?style=flat-square&logo=modelcontextprotocol&logoColor=white" alt="20 MCP Tools" />
   <img src="https://img.shields.io/badge/OpenAPI-3.1%20%2B%20TS%2FPy%20SDK-2563EB?style=flat-square" alt="OpenAPI 3.1 + TS/Py SDK" />
   <img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22+" />
 </p>
@@ -55,7 +52,7 @@ Isles Browser 提供完整、**默认关闭（Opt-In）**、严格限定于本�
 5. [原生命令行 `isles` 完整参考](#5-原生命令行-isles-完整参考)
 6. [Cookie 导入导出与登录态迁移](#6-cookie-导入导出与登录态迁移)
 7. [JS 自动化脚本与并发批量运行器（`isles run` / `isles batch run`）](#7-js-自动化脚本与并发批量运行器isles-run--isles-batch-run)
-8. [原生 MCP Server（`isles mcp`）接入指南与 20 项工具参考](#8-原生-mcp-serverisles-mcp接入指南与-20-项工具参考)
+8. [原生 MCP Server（`isles mcp`）接入指南与工具参考](#8-原生-mcp-serverisles-mcp接入指南与工具参考)
 9. [安全边界、已知限制与常见问题](#9-安全边界已知限制与常见问题)
 
 ---
@@ -65,7 +62,7 @@ Isles Browser 提供完整、**默认关闭（Opt-In）**、严格限定于本�
 - **操作系统**：Windows 10 / 11 x64（完整桌面端 + 预编 Chromium 159 内核）；`IslesBrowser.Core`、`IslesBrowser.Infrastructure`、`IslesBrowser.Cli`（含 HTTP API / MCP / POSIX `--fury-fp-fd` 管道与 AES-256-GCM 密钥存储）同时支持 Linux / macOS 构建与运行
 - **OpenAPI 3.1 与零依赖 SDK**：完整机器可读契约位于 [docs/openapi.yaml](openapi.yaml)，配套零依赖 TypeScript/ESM 客户端 [sdk/typescript/isles-client.mjs](../sdk/typescript/isles-client.mjs)（含 `.d.ts`）与 Python 3.10+ 标准库客户端 [sdk/python/isles_browser/client.py](../sdk/python/isles_browser/client.py)
 - **已就绪的 Isles Chromium 内核**：在桌面端「设置」指定、放入 `kernel/current/` 或通过 `ISLES_KERNEL_PATH` 指定
-- **Node.js ≥ 22**（仅在使用 `isles run` / `automation/isles-runtime.mjs` 零依赖内置 WebSocket 驱动时需要；若项目已安装 `playwright` / `playwright-core`，运行器会自动升级为 Playwright 驱动）
+- **Node.js ≥ 22**（仅在使用 `isles run` / `automation/isles-runtime.mjs` 零依赖内置 WebSocket 驱动时需要；若脚本所在项目已安装 `playwright` / `playwright-core`，运行器会改用 Playwright 驱动）
 
 ### 构建或发布 `isles.exe`
 
@@ -123,22 +120,25 @@ Isles Browser 支持两种宿主模式提供自动化控制，并允许 CLI / MC
 |---|---|---|
 | 边用桌面界面观察、边跑脚本或 AI Agent | **桌面端开启本地自动化 API** | 在桌面端「设置 → 自动化与本地 CDP」中开启，或带 `--enable-api [--api-port <port>]` 启动 `IslesBrowser.Desktop.exe` |
 | 无界面服务器 / 纯命令行脚本批处理 | **无头守护进程 `isles serve`** | 在独立终端前台常驻运行，按 `Ctrl+C` 优雅停止服务及全部受管浏览器 |
-| 单次脚本执行、跑完即关 | **直跑 `isles run`（无需预先 `serve`）** | 若未检测到存活守护进程，自动启动临时内存 API 与浏览器，脚本结束自动停机回收 |
-| 直接接入 AI Agent（Claude / Cursor / VS Code / Antigravity / Codex） | **原生 `isles mcp`** | 优先复用存活守护进程；无守护进程时在 MCP 进程内托管会话，连接关闭时自动清理全部浏览器 |
+| 单次脚本执行、跑完即关 | **直跑 `isles run`（无需预先 `serve`）** | 有存活宿主时直接复用；否则自动启动临时内存 API 与浏览器，脚本结束自动停机回收 |
+| 直接接入 AI Agent（Claude / Cursor / VS Code / Antigravity / Codex） | **原生 `isles mcp`** | 优先复用存活宿主；没有宿主时在 MCP 进程内托管会话，连接关闭时自动清理全部浏览器（传 `--require-host` 可禁止自行托管） |
+
+同一数据目录同一时刻只能由一个进程管理。`isles run`、`isles batch run`、`isles mcp` 与 `isles launch --wait` 只有在没有其他 Isles Browser 进程占用该目录时才能自行托管会话；如果桌面端开着但未开启本地 API，它们会报错退出，此时请开启 API 或关闭桌面端。
 
 ### 进程发现与协调文件
 
-当桌面端或 `isles serve` 开启本地 HTTP API 时，会在数据目录（默认 `%LOCALAPPDATA%\IslesBrowser\`，可用 `--data-dir` 覆盖）下维护两个运行期文件：
+当桌面端或 `isles serve` 开启本地 HTTP API 时，会在数据目录（默认 `%LOCALAPPDATA%\IslesBrowser\`，可用 `--data-dir` 覆盖）下使用以下运行期文件：
 
-- `<dataDir>\locks\automation-api.lock`：独占发布者锁，确保同一数据目录同一时刻只有一个 API 守护宿主。
-- `<dataDir>\automation-api.json`：**敏感运行期发现文件**，包含监听端口与 256-bit 随机 Bearer 令牌（正常停机时仅对仍属本进程的文件尽力删除；若进程被异常强杀或文件被外部占用可能残留）：
+- `<dataDir>\locks\workspace-host.lock`：独占宿主锁，由当前管理该数据目录的唯一进程持有（桌面端、`isles serve` 或自行托管的命令）。
+- `<dataDir>\automation-api.json`：**敏感运行期发现文件**，包含监听端口、随机 Bearer 令牌，以及管理员操作所需的管理员令牌。能读到它的人就能控制全部环境，切勿外传（正常停机时仅对仍属本进程的文件尽力删除；若进程被异常强杀或文件被外部占用可能残留）：
 
 ```json
 {
   "processId": 18420,
   "port": 51923,
   "baseUrl": "http://127.0.0.1:51923",
-  "token": "<64位十六进制随机Bearer令牌>",
+  "token": "<随机 Bearer 令牌>",
+  "adminToken": "<随机管理员令牌>",
   "mode": "daemon",
   "startedAtUtc": "2026-12-23T16:00:00Z"
 }
@@ -190,13 +190,29 @@ await browser.close();
 > - **DNS Rebinding 防御**：校验 `Host` 头必须匹配 `127.0.0.1:<port>` 或 `localhost:<port>`，否则直接返回 `403 Forbidden`。
 > - **浏览器跨源拦截**：拒绝**任何**携带 `Origin` 请求头的请求（返回 `403 Forbidden`），防止任意网页脚本调用本机 API。
 > - **强制 Bearer 鉴权**：所有 `/api/v1/*` 端点均须携带 `Authorization: Bearer <token>`（服务端使用恒定时间比对，缺失或错误返回 `401 Unauthorized`）。
+> - **能力令牌**：控制浏览器会话还需要短期能力令牌，权限最高的操作还需要管理员令牌（见[授权要求](#授权要求)）。
 
 - **正文与超时限制**：
   - 不支持 `Transfer-Encoding: chunked`（需带 `Content-Length`，否则返回 `411 Length Required`；支持 `Expect: 100-continue`）。
   - 请求头上限 `8 KB`；请求体上限默认 `256 KB`、`/api/v1/proxies/import` 为 `512 KB`、`/api/v1/sessions/{id}/cookies` 为 `4 MB`（超限返回 `413 Content Too Large`）。
-  - 最大并发连接 `32`（超出返回 `503`）；单次服务端请求处理超时 `25 秒`（超时返回 `504 Gateway Timeout`）。
+  - 最大并发连接 `32`（超出返回 `503`）；单次服务端请求处理超时 `25 秒`（超时返回 `504 Gateway Timeout`）。`/wait` 会加上请求的 `timeoutMs`，`/proxies/check-all` 随代理数量增加，Agent 任务使用自己的时限。
 
-### 全部 40 个 HTTP 端点速查表（完整 OpenAPI 3.1 见 [openapi.yaml](openapi.yaml)）
+### 授权要求
+
+| 调用 | 所需请求头 |
+|---|---|
+| 所有端点 | `Authorization: Bearer <token>` |
+| `/api/v1/sessions/{id}/*`，以及 `/api/v1/sync/start`、`/api/v1/sync/action` | Bearer，加 `X-Isles-Capability` 与 `X-Isles-Connection-Nonce` |
+| 仅限管理员：`/cookies`、`/eval`、`/cdp`，以及 `Evaluate` 同步动作 | 同上，且能力令牌须为 `tier3`，签发时必须携带 `X-Isles-Admin-Token` |
+| `/api/v1/agent/*` | Bearer，加 `X-Isles-Admin-Token` |
+
+能力令牌由 `POST /api/v1/capabilities/issue` 签发，请求体为 `{ "profileId", "audience": "api", "maxTier": "tier1", "interactiveAuthorized": false, "ttlSeconds": 60 }`。连接随机数（nonce）由调用方自行生成，至少 8 个字符，签发时和之后每次使用该令牌时都要携带同一个值。管理员操作使用 `"maxTier": "tier3"` 与 `"interactiveAuthorized": true`。一个能力令牌只对一个环境的一次浏览器会话有效，有效期 5 至 300 秒。CLI 与两个官方 SDK 会自动完成这些步骤。
+
+> **不兼容变更**：旧版本只凭 Bearer 令牌即可调用 `/api/v1/sessions/{id}/*` 与上述两个同步端点，现在缺少能力令牌会返回 `403 Forbidden`。自行编写的脚本需先签发能力令牌，并在每次请求中携带上表所列请求头。
+
+### HTTP 端点速查表
+
+请求与响应结构见 [openapi.yaml](openapi.yaml)。
 
 | 方法 | 路径 | 用途 | 请求体 | 成功状态码 |
 |---|---|---|---|---|
@@ -236,10 +252,17 @@ await browser.close();
 | `POST` | `/api/v1/sessions/{id}/wait` | 轮询等待 CSS 选择器出现（支持可见性与超时设置） | `WaitForSelectorRequest` | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/scroll` | 经 CDP 派发滚轮滚动事件 | `ScrollRequest`（可空） | `200 OK` |
 | `POST` | `/api/v1/sessions/{id}/cdp` | 透传任意原始 CDP JSON-RPC 方法（支持浏览器级或页面级） | `CdpCommandRequest` | `200 OK` |
+| `POST` | `/api/v1/capabilities/issue` | 为单个环境签发短期能力令牌（见[授权要求](#授权要求)） | `IssueCapabilityRequest` | `200 OK` |
+| `POST` | `/api/v1/agent/run` | 在单个环境中运行 AI Agent，结束后返回运行结果 | `profileId`、`providerId`、`goal`；可选 `allowedDomains` 或 `allowAnyPublic`、`maxSteps`、`autoLaunchIfStopped`、`headless`、`enableSidePanel` | `200 OK` |
+| `POST` | `/api/v1/agent/batch` | 在多个环境中运行 AI Agent，结束后返回汇总报告 | `profileIds`、`providerId`、`goal`；可选项相同，另有 `maxConcurrency`，没有 `enableSidePanel` | `200 OK` |
 | `GET` | `/api/v1/sync` | 查询多窗口受控 CDP 同步器实时状态 | 无 | `200 OK` |
-| `POST` | `/api/v1/sync/start` | 启动主控→从属多窗口受控 CDP 同步（带 CSPRNG 拟人抖动） | `StartWindowSyncRequest` | `200 OK` |
+| `POST` | `/api/v1/sync/start` | 启动主控→从属多窗口受控 CDP 同步（带 CSPRNG 拟人抖动；需能力令牌，见下） | `StartWindowSyncRequest` | `200 OK` |
 | `POST` | `/api/v1/sync/stop` | 停止多窗口受控 CDP 同步器 | 无 | `200 OK` |
-| `POST` | `/api/v1/sync/action` | 向当前同步窗口组显式广播单条导航/点击/输入/滚动/求值动作 | `BroadcastWindowSyncRequest` | `200 OK` |
+| `POST` | `/api/v1/sync/action` | 向当前同步窗口组显式广播单条导航/点击/输入/滚动/求值动作（需能力令牌，见下） | `BroadcastWindowSyncRequest` | `200 OK` |
+
+`/api/v1/sync/start` 与 `/api/v1/sync/action` 的能力令牌须为**主控环境**签发。每个窗口各自核验动作租约、Agent 网络闸门与出网策略：显式广播时主控被拒返回 `403` / `409` 且不再执行从属窗口，从属被拒记入 `failedFollowers`；经 API 启动的实时镜像同样逐窗口核验，被拒的从属窗口跳过该动作，API 服务停止时镜像随之结束。
+
+某个窗口卡住（脚本长时间运行、弹窗未关闭）不会影响其他窗口：显式广播中单个窗口最多执行 15 秒，超时的从属窗口记入 `failedFollowers`；实时镜像中从属窗口的点击、输入、滚动超过 5 秒或页面跳转超过 10 秒未响应时，暂停向它同步，恢复响应后自动继续。暂停期间的点击和输入不会补发，错过页面跳转的会先跳到主控当前地址。`GET /api/v1/sync` 的 `unresponsiveProfileIds` 列出当前无响应的窗口。
 
 ### 常见错误状态码
 
@@ -247,15 +270,15 @@ await browser.close();
 |---|---|
 | `400 Bad Request` | 无效 JSON、缺少必填字段、非法 GUID、非法 `fingerprintOverrides`、不存在的 `proxyId` 或 Cookie 解析全失败 |
 | `401 Unauthorized` | 缺失或无效的 `Authorization: Bearer <token>` |
-| `403 Forbidden` | 非回环 `Host` 头，或请求携带了 `Origin` 头 |
+| `403 Forbidden` | 非回环 `Host` 头、请求携带了 `Origin` 头，或缺少有效的能力令牌 / 管理员令牌、被安全策略拒绝 |
 | `404 Not Found` | 未知路由、环境不存在或会话未运行 |
-| `409 Conflict` | 删除运行中/被他进程锁定的环境、`PUT /api/v1/profiles/{id}` 携带的 `expectedUpdatedAt` 乐观并发冲突、会话未开启 CDP、或启动冲突 |
+| `409 Conflict` | 删除运行中/被他进程锁定的环境、`PUT /api/v1/profiles/{id}` 携带的 `expectedUpdatedAt` 乐观并发冲突、会话未开启 CDP、启动冲突，或该环境正被其他操作（如 Agent 任务）占用 |
 | `411 Length Required` | 使用了分块传输 `Transfer-Encoding: chunked` |
 | `413 Content Too Large` | 请求体超出对应端点允许上限 |
 | `422 Unprocessable Entity` | 内核拒绝指纹配置（退出码 `78`） |
 | `502 Bad Gateway` | 本地 CDP HTTP / WebSocket 通信或 CDP 命令执行失败 |
-| `503 Service Unavailable` | 未检测到可用内核，或服务端并发连接达到上限（32） |
-| `504 Gateway Timeout` | 服务端等待本地操作或 CDP 响应超时（默认 25 秒） |
+| `503 Service Unavailable` | 未检测到可用内核、当前宿主不提供 Agent 侧边栏，或服务端并发连接达到上限（32） |
+| `504 Gateway Timeout` | 服务端等待本地操作或 CDP 响应超时（默认 25 秒；等待元素和批量检测代理会按请求延长） |
 
 ### 请求与响应 JSON 示例（PowerShell）
 
@@ -278,21 +301,33 @@ $session = Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/profiles
   -Body (@{ initialUrl = 'https://example.com'; enableCdp = $true; cdpPort = 0; headless = $false } | ConvertTo-Json)
 $session | Format-List profileId, sessionId, processId, cdpHttpUrl, cdpWebSocketUrl, reusedExisting
 
-# 5. 导航与结构化观测
+# 5. 会话操作需要能力令牌；-Admin 申请管理员级别
+$nonce = [guid]::NewGuid().ToString('N')
+function Get-SessionHeaders([string]$ProfileId, [switch]$Admin) {
+  $issue = $headers + @{ 'X-Isles-Connection-Nonce' = $nonce }
+  if ($Admin) { $issue['X-Isles-Admin-Token'] = $disc.adminToken }
+  $tier = if ($Admin) { 'tier3' } else { 'tier1' }
+  $cap = Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/capabilities/issue" `
+    -Headers $issue -ContentType 'application/json' `
+    -Body (@{ profileId = $ProfileId; audience = 'api'; maxTier = $tier; interactiveAuthorized = [bool]$Admin } | ConvertTo-Json)
+  return $headers + @{ 'X-Isles-Capability' = $cap.token; 'X-Isles-Connection-Nonce' = $nonce }
+}
+
+# 6. 导航与结构化观测
 Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/sessions/$($profile.id)/navigate" `
-  -Headers $headers -ContentType 'application/json' `
+  -Headers (Get-SessionHeaders $profile.id) -ContentType 'application/json' `
   -Body (@{ url = 'https://example.com' } | ConvertTo-Json)
 
 $obs = Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/sessions/$($profile.id)/observe" `
-  -Headers $headers -ContentType 'application/json' `
+  -Headers (Get-SessionHeaders $profile.id) -ContentType 'application/json' `
   -Body (@{ includeScreenshot = $false } | ConvertTo-Json)
 
-# 6. 透传任意原始 CDP 命令（scope 可选 "browser" 或 "page"；指定 targetId 时直接路由至对应页面）
+# 7. 透传任意原始 CDP 命令（仅限管理员；scope 可选 "browser" 或 "page"；指定 targetId 时直接路由至对应页面）
 Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/sessions/$($profile.id)/cdp" `
-  -Headers $headers -ContentType 'application/json' `
+  -Headers (Get-SessionHeaders $profile.id -Admin) -ContentType 'application/json' `
   -Body (@{ method = 'Browser.getVersion'; scope = 'browser' } | ConvertTo-Json)
 
-# 7. 条件优雅停机（仅当 sessionId 仍匹配当前会话时停机，防误杀并发重建的会话）
+# 8. 条件优雅停机（仅当 sessionId 仍匹配当前会话时停机，防误杀并发重建的会话）
 Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/profiles/$($profile.id)/stop" `
   -Headers $headers -ContentType 'application/json' `
   -Body (@{ expectedSessionId = $session.sessionId } | ConvertTo-Json)
@@ -308,6 +343,8 @@ Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/profiles/$($profile
   - `--data-dir <path>`：覆盖默认数据目录 `%LOCALAPPDATA%\IslesBrowser`（便携/多实例隔离）
   - `--json`：输出机器可读 JSON（适合脚本解析与管道处理）
 - **环境标识 `<id|name>` 解析规则**：支持精确 GUID、唯一名称（忽略大小写）或唯一 GUID 前缀（若重名或前缀歧义会明确报错，避免误操作）。
+- **帮助与选项校验**：`isles <命令> --help` 只显示帮助，不执行命令；未知选项或漏写选项值会直接报错。
+- **退出码**：`0` 成功，`1` 出错，`130` 被 `Ctrl+C`（Linux/macOS 上还包括 `SIGTERM`）中断。`serve`、`mcp` 以及浏览器已启动的 `launch --wait` 以这种方式停止时返回 `0`。
 
 ### 命令全表
 
@@ -315,18 +352,18 @@ Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/profiles/$($profile
 |---|---|---|
 | `diagnose` | `isles diagnose [--json]` | 否（同时探测守护进程存活状态；未检测到内核时退出码为 `1`） |
 | `serve` | `isles serve [--port <p>] [--json]` | 本身即前台常驻守护进程（`Ctrl+C` 优雅关闭全部受管会话） |
-| `mcp` | `isles mcp` | 否（优先复用存活守护进程，无守护进程时进程内托管） |
+| `mcp` | `isles mcp [--require-host] [--allow-admin-tools]` | 否（优先复用存活宿主，否则进程内托管；`--require-host` 时必须有存活宿主） |
 | `profiles list` | `isles profiles list [--json]` | 否（有守护进程时附带实时会话与 CDP 信息） |
-| `profiles create` | `isles profiles create <name> [--group <g>] [--proxy <guid>] [--notes <n>] [--json]` | 否 |
+| `profiles create` | `isles profiles create <name> [--group <g>] [--proxy <guid>] [--notes <n>] [--extension <dir>]... [--json]` | 否 |
 | `profiles clone` | `isles profiles clone <id\|name> [--name <newName>] [--no-proxy] [--json]` | 否（新 GUID 并重摇显式微扰种子） |
 | `profiles delete` | `isles profiles delete <id\|name> [--json]` | 否（会检查跨进程租约锁，拦截活跃环境） |
 | `proxies list` | `isles proxies list [--json]` | 否（输出脱敏，不含密码） |
 | `proxies import` | `isles proxies import --in <proxies.txt> [--json]` | 否（批量加密入库） |
 | `proxies check` | `isles proxies check [<id\|all>] [--lookup-url <url>] [--concurrency <n>] [--json]` | 否（支持并发检测并持久化健康快照） |
 | `templates list` | `isles templates list [--json]` | 否 |
-| `templates create` | `isles templates create <name> [--desc <d>] [--group <g>] [--from-profile <id\|name>] [--json]` | 否 |
+| `templates create` | `isles templates create <name> [--desc <d>] [--group <g>] [--from-profile <id\|name>] [--extension <dir>]... [--json]` | 否 |
 | `templates delete` | `isles templates delete <id\|name> [--json]` | 否 |
-| `launch` | `isles launch <id\|name> [--url <http(s)://...>] [--cdp\|--no-cdp] [--cdp-port <p>] [--headless] [--wait] [--json]` | 不带 `--wait` 时**需要**；带 `--wait` 可无守护进程前台托管 |
+| `launch` | `isles launch <id\|name> [--url <http(s)://...>] [--cdp\|--no-cdp] [--cdp-port <p>] [--headless] [--extension <dir>]... [--wait] [--json]` | 不带 `--wait` 时**需要**；带 `--wait` 时前台自行托管，且不能有其他宿主在运行 |
 | `stop` | `isles stop <id\|name> \| --all [--json]` | **需要** |
 | `sessions` | `isles sessions [--json]` | 否（无守护进程时返回空列表） |
 | `sessions arrange` | `isles sessions arrange [--mode grid\|horizontal\|vertical\|cascade] [--cols <n>] [--json]` | **需要** |
@@ -342,6 +379,27 @@ Invoke-RestMethod -Method Post -Uri "$($disc.baseUrl)/api/v1/profiles/$($profile
 | `cookies import` | `isles cookies import <id\|name> --in <cookies.json\|cookies.txt> [--json]` | **需要** |
 | `run` | `isles run <script.mjs> --profile <id\|name> [--artifacts <dir>] [--url <url>] [--headless] [--keep-open] [--node <path>] [--json]` | 否（仅 `--keep-open` 要求已有守护进程） |
 | `batch run` | `isles batch run <script.mjs> (--profiles <a,b> \| --group <g> \| --all) [--concurrency 3] [--url <url>] [--headless] [--artifacts <dir>] [--report-out <json>] [--markdown-out <md>] [--json]` | 否（无守护进程时共享临时内部 API，并发运行并输出 JSON/Markdown 汇总报告） |
+| `agent providers` | `isles agent providers list \| delete <id> \| test <id> [--json]` | 否 |
+| `agent providers add` | `isles agent providers add --name <n> --base-url <url> --model <m> [--api-key-stdin \| --api-key-env <VAR>] [--llm-proxy <url>] [--max-steps <n>] [--json]` | 否（密钥加密存储） |
+| `agent skills` | `isles agent skills list \| add --name <n> --prompt <text> [--allow-domain <d>]... \| delete <id> [--json]` | 否 |
+| `agent runs` | `isles agent runs [--json]` | 否 |
+| `agent audit` | `isles agent audit [--limit <n>] [--json]` | 否（读取 `logs\agent-audit.jsonl` 中最新的记录） |
+| `agent run` | `isles agent run --profile <id\|name> --provider <id\|name> [--model <m>] --goal <text> [--allow-domain <d>... \| --allow-any-public] [--max-steps <n>] [--auto-launch] [--headless] [--sidepanel] [--standalone] [--json]` | 不带 `--standalone` 时**需要** |
+| `agent batch` | `isles agent batch --profiles <a,b> --provider <id\|name> [--model <m>] --goal <text> [--allow-domain <d>... \| --allow-any-public] [--concurrency 2] [--max-steps <n>] [--auto-launch] [--headless] [--export-format json\|csv\|md] [--json]` | **需要** |
+
+### 运行 AI Agent
+
+```powershell
+Get-Content .\key.txt | isles agent providers add --name MyVendor --base-url https://api.example.com/v1 --model my-model --api-key-stdin
+isles agent run --profile US-Research-01 --provider MyVendor --goal "查一下营业时间" --allow-domain example.com --auto-launch
+```
+
+- API 密钥请用 `--api-key-stdin` 或 `--api-key-env` 传入。`--api-key <key>` 仍可使用，但会给出警告，因为密钥会留在进程列表与终端历史中。
+- 用 `--allow-domain` 列出 Agent 可访问的网站（可重复），或用 `--allow-any-public` 允许所有公网网站；两者都不给时，Agent 打不开任何网站。
+- 供应商有多个模型时需加 `--model`，否则命令会列出候选并停止。
+- 从 CLI 或 HTTP API 启动的任务运行期间无人审批：需要审批的操作会被拒绝（`approval_unavailable`），本应暂停的任务以失败结束，每个任务最多工作 10 分钟。需要亲自审批步骤时，请从桌面端或侧边栏启动任务。
+- `--sidepanel` 需要桌面端。
+- 启动结果中的 `StartupWarning` 不为空时，环境已启动，但时区、语言或 WebRTC 地址可能与真实出口不一致，常见原因是查不到出口地区。
 
 ### 典型双终端工作流示例
 
@@ -386,13 +444,15 @@ isles cookies export US-Research-01 --out .\us-cookies.json
 isles cookies import US-Backup-02 --in .\us-cookies.json
 ```
 
+导出的文件包含有效登录态，请像密码一样保管；在 Linux 与 macOS 上仅本人可读。
+
 ---
 
 ## 7. JS 自动化脚本与并发批量运行器（`isles run` / `isles batch run`）
 
 `isles run` 通过 [automation/runner.mjs](../automation/runner.mjs) 与 [automation/isles-runtime.mjs](../automation/isles-runtime.mjs) 驱动隔离环境：
 
-- **双引擎自动切换**：若当前 Node 解析路径已安装 `playwright` 或 `playwright-core`，自动通过 `chromium.connectOverCDP` 注入真实 Playwright `page`/`context`/`browser`（`driver: "playwright"`）；否则零 npm 依赖回退到 Node.js ≥ 22 内置 `WebSocket` 的轻量 CDP 驱动（`driver: "cdp-native"`）。
+- **双引擎自动切换**：若脚本所在目录或其上级目录已安装 `playwright` 或 `playwright-core`，自动通过 `chromium.connectOverCDP` 注入真实 Playwright `page`/`context`/`browser`（`driver: "playwright"`）；否则零 npm 依赖回退到 Node.js ≥ 22 内置 `WebSocket` 的轻量 CDP 驱动（`driver: "cdp-native"`）。
 - **自动会话托管**：若已有存活守护进程，优先复用或拉起并按 `ownedSessionId` 安全收尾（传 `--keep-open` 可保留窗口不关闭）；若无守护进程，自动启动临时内部 API 与浏览器并在脚本结束后自动停机清理。
 
 ### 运行器注入的环境变量
@@ -405,6 +465,8 @@ isles cookies import US-Backup-02 --in .\us-cookies.json
 | `ISLES_API_TOKEN` | 当前会话对应的 Bearer 鉴权令牌 |
 | `ISLES_PROFILE_ID` / `ISLES_PROFILE_NAME` | 目标环境 GUID 与显示名称 |
 | `ISLES_ARTIFACTS_DIR` | 本次运行的产物输出目录（`receipt.json` 及截图等均存放于此） |
+
+管理员令牌不会传给脚本，因此在脚本内创建的 SDK 客户端无法执行仅限管理员的调用，请改用 `page.evaluate()`、`isles.cookies` 与 `isles.cdp()`。
 
 ### 编写自定义 `.mjs` 自动化脚本
 
@@ -458,7 +520,7 @@ export default async function ({ page, context, isles, expect }) {
 
 ### 结构化运行回执（`receipt.json`）
 
-每次 `isles run` 结束都会在 `--artifacts <dir>`（默认 `<dataDir>\artifacts\<timestamp>-<id>\`）写入 `receipt.json` 并输出至标准输出：
+每次 `isles run` 结束都会在 `--artifacts <dir>`（默认 `<dataDir>\artifacts\<timestamp>-<id>\`）写入 `receipt.json` 并输出至标准输出（`result` 中的 `BigInt` 会转成字符串，循环引用会被截断）：
 
 ```json
 {
@@ -488,14 +550,14 @@ isles batch run .\automation\examples\check-fingerprint.mjs `
 ```
 
 - 目标选择三选一：`--profiles <a,b>`、`--group <g>` 或 `--all`；并发度 `--concurrency` 默认 `3`（范围 `1..16`）。
-- 每个环境写入独立子产物目录 `<artifactsDir>/<profile-guid>/`（含 `stdout.log`、`stderr.log` 与 `receipt.json`）。
+- 每个环境写入独立子产物目录 `<artifactsDir>/<profile-guid>/`（含 `stdout.log`、`stderr.log` 与 `receipt.json`）；报告会列出每个失败环境中脚本自身的错误。
 - **取消安全清理**：若中途按 `Ctrl+C` 或外部取消 CLI，运行器会立即强杀整个 Node.js 子进程树（回收持有 `ISLES_API_TOKEN` 与 CDP 端点的子进程）并安全关闭本次拉起的浏览器会话。
 
 ---
 
-## 8. 原生 MCP Server（`isles mcp`）接入指南与 20 项工具参考
+## 8. 原生 MCP Server（`isles mcp`）接入指南与工具参考
 
-[McpServer.cs](../src/IslesBrowser.Cli/McpServer.cs) 实现了零外部依赖的原生 stdio MCP Server（JSON-RPC 2.0，协议版本 `2024-11-05`，支持 `initialize`、`ping`、`tools/list`、`tools/call`）。
+[McpServer.cs](../src/IslesBrowser.Cli/McpServer.cs) 实现了零外部依赖的原生 stdio MCP Server（JSON-RPC 2.0，协议版本 `2024-11-05`，支持 `initialize`、`ping`、`tools/list`、`tools/call` 与 `notifications/cancelled` 通知）。工具调用依次执行；`ping` 与取消请求会立即处理，即使有耗时调用正在进行。
 
 ### 客户端配置示例（Claude Desktop / Cursor / VS Code / Antigravity / Codex）
 
@@ -513,28 +575,32 @@ isles batch run .\automation\examples\check-fingerprint.mjs `
 }
 ```
 
-### 全部 20 项 MCP 工具完整清单
+### 安全模式与管理员工具
+
+服务默认以安全模式运行，因为 Agent 可能照着网页里的文字行事。此时下表标有**仅限管理员**的工具既不会列出也不会执行，`isles_update_profile` 不接受 `proxyId` 与 `extensionPaths`，`isles_screenshot` 不接受 `outputPath`。如需使用，请以 `"args": ["mcp", "--allow-admin-tools"]` 启动。创建、修改、删除、启动与停止环境都会记入 `logs\agent-audit.jsonl`。
+
+### MCP 工具完整清单
 
 | 工具名 | 作用 | 参数（`*` 表示必填） |
 |---|---|---|
 | `isles_diagnose` | 检查本地内核、SQLite 工作区与自动化守护进程状态 | 无 |
 | `isles_list_profiles` | 列出全部隔离环境及其运行态与 CDP 端点 | 无 |
 | `isles_create_profile` | 创建新的隔离浏览器环境 | `name*` (string), `groupName` (string), `proxyId` (string GUID), `notes` (string) |
-| `isles_update_profile` | 按字段增量更新既有环境的名称、分组、代理、备注、启动页、独立扩展目录或细粒度指纹覆写（省略字段保持原值，内置乐观并发守卫） | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null), `notes` (string / null), `startupUrls` (string / string[] / null), `extensionPaths` (string / string[] / null), `fingerprintOverrides` (object / JSON string / null) |
-| `isles_delete_profile` | 删除已停止环境并清理本地隔离资料目录 | `profile*` (string: GUID / 唯一前缀 / 名称) |
+| `isles_update_profile` | 按字段增量更新既有环境的名称、分组、代理、备注、启动页、独立扩展目录或细粒度指纹覆写（省略字段保持原值，内置乐观并发守卫） | `profile*` (string), `name` (string), `groupName` (string / null), `proxyId` (string / null, **仅限管理员**), `notes` (string / null), `startupUrls` (string / string[] / null), `extensionPaths` (string / string[] / null, **仅限管理员**), `fingerprintOverrides` (object / JSON string / null) |
+| `isles_delete_profile` | **仅限管理员。** 删除已停止环境并清理本地隔离资料目录 | `profile*` (string: GUID / 唯一前缀 / 名称) |
 | `isles_launch_profile` | 带本地回环 CDP 启动隔离防检测环境 | `profile*` (string), `initialUrl` (string), `cdpPort` (integer, `0`=自动), `headless` (boolean) |
 | `isles_stop_profile` | 优雅关闭运行中环境并释放代理中继 | `profile*` (string) |
 | `isles_list_sessions` | 列出当前全部运行中会话及其回环 CDP 端点 | 无 |
 | `isles_list_targets` | 列出运行中环境打开的 CDP 页面/标签目标 | `profile*` (string) |
 | `isles_navigate` | 导航标签页至 `http://`、`https://` 或 `about:blank` | `profile*` (string), `url*` (string), `targetId` (string) |
 | `isles_observe` | 抓取页面结构化观测（URL、标题、可见交互元素及可选截图） | `profile*` (string), `targetId` (string), `includeScreenshot` (boolean) |
-| `isles_evaluate` | 在标签页执行 JavaScript 表达式并返回 JSON 值 | `profile*` (string), `expression*` (string), `targetId` (string), `awaitPromise` (boolean, 默认 `true`) |
-| `isles_screenshot` | 捕获标签页 PNG 截图（返回 Base64 或直接写入 `outputPath`） | `profile*` (string), `targetId` (string), `fullPage` (boolean), `outputPath` (string) |
-| `isles_export_cookies` | 从运行中环境导出全部 Cookie 为标准 JSON | `profile*` (string) |
-| `isles_import_cookies` | 向运行中环境导入 Cookie（JSON 数组 / Playwright `storageState` / Netscape `cookies.txt`） | `profile*` (string), `cookies*` (string) |
+| `isles_evaluate` | **仅限管理员。** 在标签页执行 JavaScript 表达式并返回 JSON 值 | `profile*` (string), `expression*` (string), `targetId` (string), `awaitPromise` (boolean, 默认 `true`) |
+| `isles_screenshot` | 捕获标签页 PNG 截图（返回 Base64 或直接写入 `outputPath`） | `profile*` (string), `targetId` (string), `fullPage` (boolean), `outputPath` (string, **仅限管理员**) |
+| `isles_export_cookies` | **仅限管理员。** 从运行中环境导出全部 Cookie 为标准 JSON | `profile*` (string) |
+| `isles_import_cookies` | **仅限管理员。** 向运行中环境导入 Cookie（JSON 数组 / Playwright `storageState` / Netscape `cookies.txt`） | `profile*` (string), `cookies*` (string) |
 | `isles_click` | 按 CSS 选择器经 CDP 点击页面可见元素并返回点击坐标 | `profile*` (string), `selector*` (string), `targetId` (string) |
 | `isles_type` | 聚焦可选选择器并经 CDP 输入文本（可选先清空与按回车） | `profile*` (string), `text*` (string), `selector` (string), `clearFirst` (boolean), `pressEnter` (boolean), `targetId` (string) |
-| `isles_wait_for` | 轮询等待匹配 CSS 选择器的元素出现（支持可见性与超时设置） | `profile*` (string), `selector*` (string), `timeoutMs` (integer, 默认 `10000`), `visible` (boolean, 默认 `true`), `targetId` (string) |
+| `isles_wait_for` | 轮询等待匹配 CSS 选择器的元素出现（支持可见性与超时设置） | `profile*` (string), `selector*` (string), `timeoutMs` (integer, `100`..`60000`, 默认 `10000`), `visible` (boolean, 默认 `true`), `targetId` (string) |
 | `isles_scroll` | 经 CDP 在页面或目标元素处派发鼠标滚轮滚动事件 | `profile*` (string), `deltaX` (number, 默认 `0`), `deltaY` (number, 默认 `480`), `selector` (string), `targetId` (string) |
 | `isles_arrange_windows` | 按指定模式一键排布全部运行中的受管浏览器窗口 | `mode` (`grid`/`horizontal`/`vertical`/`cascade`, 默认 `grid`), `columns` (integer, `1..8`) |
 
@@ -561,6 +627,8 @@ print(client.get_health())
 print(client.check_all_proxies(max_concurrency=4))
 ```
 
+两个 SDK 都会自动申请能力令牌。仅限管理员的调用（`evaluate`、`sendCdp` / `send_cdp`、Cookie 导入导出、`Evaluate` 同步动作）还需要管理员令牌，`discover()` 会从发现文件读取。没有该令牌的客户端（例如用 `isles run` 的环境变量创建的客户端）不会发出请求，直接以状态 `403` 报错。
+
 > [!NOTE]
 > **JSON 字段命名约定**：HTTP API 外层包装 DTO（如 `profile`、`running`、`session`、`gpuPresets`）采用 `camelCase`，而嵌入的核心领域记录（如 `BrowserProfile` 的 `Id`/`Name`、`ProfileTemplate`、`ProxyHealthCheckResult`、`WindowArrangeResult`）保持 `PascalCase`；完整精确字段定义以 [docs/openapi.yaml](openapi.yaml) 和 [sdk/typescript/isles-client.d.ts](../sdk/typescript/isles-client.d.ts) 为准。
 
@@ -577,7 +645,7 @@ print(client.check_all_proxies(max_concurrency=4))
 <details open>
 <summary><b>2. 为什么开启自动化 API 时磁盘会出现 <code>automation-api.json</code>？</b></summary>
 
-该文件用于让同机本用户的 CLI、MCP 与 JS 运行器自动发现随机回环端口与 Bearer 令牌，属于敏感运行期文件；正常停机时会对仍属本进程的文件尽力清理，若宿主被任务管理器强杀或文件被占用可能残留（下次启动时会通过 PID 存活校验自动忽略陈旧文件）。
+该文件用于让同机本用户的 CLI、MCP 与 JS 运行器自动发现随机回环端口、Bearer 令牌与管理员令牌，属于敏感运行期文件；正常停机时会对仍属本进程的文件尽力清理，若宿主被任务管理器强杀或文件被占用可能残留（下次启动时会通过 PID 存活校验自动忽略陈旧文件）。
 </details>
 
 <details open>
@@ -590,7 +658,7 @@ print(client.check_all_proxies(max_concurrency=4))
 <details open>
 <summary><b>4. 如何让 <code>isles run</code> 使用 Playwright 而不是内置零依赖驱动？</b></summary>
 
-在运行脚本的工作目录（或其父级 Node 模块解析树）中安装 `playwright` 或 `playwright-core` 即可，`automation/isles-runtime.mjs` 会自动检测并无缝切换，脚本无需改动任何导入代码，可在 `receipt.json` 的 `driver` 字段确认当前为 `"playwright"` 还是 `"cdp-native"`。
+在脚本所在目录（或其上级目录）中安装 `playwright` 或 `playwright-core` 即可，`automation/isles-runtime.mjs` 会自动检测并无缝切换，脚本无需改动任何导入代码，可在 `receipt.json` 的 `driver` 字段确认当前为 `"playwright"` 还是 `"cdp-native"`。
 </details>
 
 <div align="center">

@@ -6,6 +6,7 @@ using ArcDialogContent = AwA.Arc.DialogContent;
 using ArcDialogDescription = AwA.Arc.DialogDescription;
 using ArcDialogTitle = AwA.Arc.DialogTitle;
 using ArcInput = AwA.Arc.Input;
+using ClickArea = AwAUI.UI.Button;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -24,6 +25,7 @@ internal static class WorkspaceBackupDialogView
     /// <param name="passphrase">加密/解密口令。</param>
     /// <param name="includePasswords">导出时是否包含代理密码。</param>
     /// <param name="error">错误提示文本。</param>
+    /// <param name="confirmOverwrite">导出目标已存在、正等待用户确认覆盖。</param>
     /// <param name="busy">是否正在执行加解密与磁盘读写。</param>
     /// <param name="onOpenChanged">弹窗开关状态变化回调。</param>
     /// <param name="onModeChanged">切换导出/导入模式回调。</param>
@@ -40,6 +42,7 @@ internal static class WorkspaceBackupDialogView
         string passphrase,
         bool includePasswords,
         string? error,
+        bool confirmOverwrite,
         bool busy,
         Action<bool> onOpenChanged,
         Action<bool> onModeChanged,
@@ -59,26 +62,18 @@ internal static class WorkspaceBackupDialogView
             Class = "isles-segmented",
             Children =
             [
-                new Div
-                {
-                    Class = !importMode ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
-                    OnClick = _ => onModeChanged(false),
-                    Children =
-                    [
-                        new Icon(ArcIcons.Download) { Size = "13px" },
-                        new Text(ShellLocalization.T(locale, "dialog.backup.tabExport")),
-                    ],
-                },
-                new Div
-                {
-                    Class = importMode ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
-                    OnClick = _ => onModeChanged(true),
-                    Children =
-                    [
-                        new Icon(ArcIcons.Upload) { Size = "13px" },
-                        new Text(ShellLocalization.T(locale, "dialog.backup.tabImport")),
-                    ],
-                },
+                BuildSegment(
+                    !importMode,
+                    busy,
+                    () => onModeChanged(false),
+                    new Icon(ArcIcons.Download) { Size = "13px" },
+                    new Text(ShellLocalization.T(locale, "dialog.backup.tabExport"))),
+                BuildSegment(
+                    importMode,
+                    busy,
+                    () => onModeChanged(true),
+                    new Icon(ArcIcons.Upload) { Size = "13px" },
+                    new Text(ShellLocalization.T(locale, "dialog.backup.tabImport"))),
             ],
         });
 
@@ -128,18 +123,16 @@ internal static class WorkspaceBackupDialogView
                         Class = "isles-segmented",
                         Children =
                         [
-                            new Div
-                            {
-                                Class = includePasswords ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
-                                OnClick = _ => onIncludePasswordsChanged(true),
-                                Children = [new Text(ShellLocalization.T(locale, "dialog.backup.includeSecretsOn"))],
-                            },
-                            new Div
-                            {
-                                Class = !includePasswords ? "isles-seg-item isles-seg-item-active" : "isles-seg-item",
-                                OnClick = _ => onIncludePasswordsChanged(false),
-                                Children = [new Text(ShellLocalization.T(locale, "dialog.backup.includeSecretsOff"))],
-                            },
+                            BuildSegment(
+                                includePasswords,
+                                busy,
+                                () => onIncludePasswordsChanged(true),
+                                new Text(ShellLocalization.T(locale, "dialog.backup.includeSecretsOn"))),
+                            BuildSegment(
+                                !includePasswords,
+                                busy,
+                                () => onIncludePasswordsChanged(false),
+                                new Text(ShellLocalization.T(locale, "dialog.backup.includeSecretsOff"))),
                         ],
                     },
                 ],
@@ -147,6 +140,14 @@ internal static class WorkspaceBackupDialogView
         }
 
         bodyChildren.Add(new Text(ShellLocalization.T(locale, importMode ? "dialog.backup.hintImport" : "dialog.backup.hintExport")) { Class = "isles-field-hint" });
+
+        var submitKey = (busy, importMode, confirmOverwrite) switch
+        {
+            (true, _, _) => "dialog.backup.busy",
+            (_, true, _) => "dialog.backup.submitImport",
+            (_, _, true) => "dialog.backup.submitOverwrite",
+            _ => "dialog.backup.submitExport",
+        };
 
         return new ArcDialog
         {
@@ -175,12 +176,7 @@ internal static class WorkspaceBackupDialogView
                                         new ArcDialogDescription { Children = [new Text(ShellLocalization.T(locale, "dialog.backup.desc"))] },
                                     ],
                                 },
-                                new Div
-                                {
-                                    Class = "isles-dialog-close-btn",
-                                    OnClick = _ => onOpenChanged(false),
-                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
-                                },
+                                DialogCloseButton.Build(locale, () => onOpenChanged(false)),
                             ],
                         },
                         new Div { Class = "isles-dialog-body isles-form", Children = [.. bodyChildren] },
@@ -194,15 +190,15 @@ internal static class WorkspaceBackupDialogView
                                     Variant = ButtonVariant.Secondary,
                                     Size = ControlSize.Small,
                                     OnClick = _ => onOpenChanged(false),
-                                    Children = [new Text(ShellLocalization.T(locale, "common.cancel"))],
+                                    Children = [new Text(ShellLocalization.T(locale, busy ? "common.close" : "common.cancel"))],
                                 },
                                 new ArcButton
                                 {
-                                    Variant = ButtonVariant.Primary,
+                                    Variant = confirmOverwrite && !importMode ? ButtonVariant.Danger : ButtonVariant.Primary,
                                     Size = ControlSize.Small,
                                     Disabled = busy,
                                     OnClick = _ => onSubmit(),
-                                    Children = [new Text(ShellLocalization.T(locale, importMode ? "dialog.backup.submitImport" : "dialog.backup.submitExport"))],
+                                    Children = [new Text(ShellLocalization.T(locale, submitKey))],
                                 },
                             ],
                         },
@@ -211,4 +207,20 @@ internal static class WorkspaceBackupDialogView
             ],
         };
     }
+
+    /// <summary>
+    /// 生成一个分段选项按钮。
+    /// </summary>
+    /// <param name="active">是否为当前选中项。</param>
+    /// <param name="disabled">是否禁用。</param>
+    /// <param name="onSelect">选中后的回调。</param>
+    /// <param name="content">按钮内容节点。</param>
+    /// <returns>按钮节点。</returns>
+    private static ClickArea BuildSegment(bool active, bool disabled, Action onSelect, params Node[] content) => new()
+    {
+        Class = active ? "isles-click isles-seg-item isles-seg-item-active" : "isles-click isles-seg-item",
+        Disabled = disabled,
+        OnClick = _ => onSelect(),
+        Children = [.. content],
+    };
 }

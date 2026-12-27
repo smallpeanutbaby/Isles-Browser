@@ -80,6 +80,7 @@ public static partial class Win32PipeProcessLauncher
     /// <param name="remoteDebuggingPort">可选本地回环 CDP 远程调试端口。</param>
     /// <param name="headless">是否以无头模式（<c>--headless=new</c>）启动浏览器。</param>
     /// <param name="extensionPaths">可选已校验的本地已解压扩展目录绝对路径列表。</param>
+    /// <param name="agentStrictEgress">是否启用 Agent 严格出网命令行保护（禁用 QUIC 与回环旁路）。</param>
     /// <returns>已启动的 <see cref="Process"/> 对象。</returns>
     public static Process StartWithPipes(
         string executablePath,
@@ -90,7 +91,8 @@ public static partial class Win32PipeProcessLauncher
         IReadOnlyList<string>? startupUrls,
         int? remoteDebuggingPort = null,
         bool headless = false,
-        IReadOnlyList<string>? extensionPaths = null)
+        IReadOnlyList<string>? extensionPaths = null,
+        bool agentStrictEgress = false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -154,7 +156,8 @@ public static partial class Win32PipeProcessLauncher
             startupUrls,
             remoteDebuggingPort,
             headless,
-            extensionPaths);
+            extensionPaths,
+            agentStrictEgress);
 
         var process = SpawnWithExplicitHandles(
             executablePath,
@@ -232,6 +235,7 @@ public static partial class Win32PipeProcessLauncher
     /// <param name="remoteDebuggingPort">可选受控本地回环 CDP 调试端口。</param>
     /// <param name="headless">是否以无头模式启动。</param>
     /// <param name="extensionPaths">可选已通过防注入校验的本地已解压扩展目录绝对路径列表。</param>
+    /// <param name="agentStrictEgress">是否启用 Agent 严格出网保护（禁用 QUIC 并用 <c>&lt;-loopback&gt;</c> 禁止回环直连绕过）。</param>
     /// <returns>转义后的完整 Windows 命令行字符串。</returns>
     public static string BuildCommandLine(
         string executablePath,
@@ -242,7 +246,8 @@ public static partial class Win32PipeProcessLauncher
         IReadOnlyList<string>? startupUrls,
         int? remoteDebuggingPort = null,
         bool headless = false,
-        IReadOnlyList<string>? extensionPaths = null)
+        IReadOnlyList<string>? extensionPaths = null,
+        bool agentStrictEgress = false)
     {
         if (remoteDebuggingPort.HasValue && (remoteDebuggingPort.Value < 0 || remoteDebuggingPort.Value > 65535))
         {
@@ -265,8 +270,13 @@ public static partial class Win32PipeProcessLauncher
         if (localSocks5Port.HasValue)
         {
             args.Add($"--proxy-server=socks5://127.0.0.1:{localSocks5Port.Value.ToString(CultureInfo.InvariantCulture)}");
-            args.Add(QuoteArg("--proxy-bypass-list=127.0.0.1;localhost"));
+            args.Add(QuoteArg(agentStrictEgress ? "--proxy-bypass-list=<-loopback>" : "--proxy-bypass-list=127.0.0.1;localhost"));
             args.Add(QuoteArg("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"));
+        }
+
+        if (agentStrictEgress)
+        {
+            args.Add("--disable-quic");
         }
 
         if (remoteDebuggingPort.HasValue)
@@ -423,7 +433,11 @@ public static partial class Win32PipeProcessLauncher
 
                 try
                 {
-                    return Process.GetProcessById((int)procInfo.ProcessId);
+                    var process = Process.GetProcessById((int)procInfo.ProcessId);
+
+                    // Process 默认按需打开句柄：须趁原始句柄仍阻止 PID 被复用时取得自己的句柄，否则之后可能指向无关进程。
+                    _ = process.SafeHandle;
+                    return process;
                 }
                 finally
                 {

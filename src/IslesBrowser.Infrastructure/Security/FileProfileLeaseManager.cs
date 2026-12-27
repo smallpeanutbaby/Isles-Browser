@@ -74,7 +74,7 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
 
             try
             {
-                // 正常释放会清空并删除锁文件；若打开时文件非空，说明前序宿主未正常释放，必须严格核验后方可接管。
+                // 正常释放会清空锁文件；若打开时文件非空，说明前序宿主未正常释放，必须严格核验后方可接管。
                 if (stream.Length > 0 && IsExistingLeaseStillProtectingActiveProcess(stream, profileId))
                 {
                     stream.Dispose();
@@ -115,8 +115,9 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
         var marker = ReadLeaseMarker(stream);
         if (!marker.IsValid)
         {
-            // 非空但损坏/无法解析的锁文件不可按空闲处理（Fail-Closed）。
-            return true;
+            // 写入方只产生不含 NUL 的文本：出现 NUL 说明系统断电或崩溃时内容未落盘，当时的进程必已随系统终止。
+            // 其余损坏内容来源不明，不可按空闲处理（Fail-Closed）。
+            return !ContainsNulByte(stream);
         }
 
         if (marker.ChildPid is > 0)
@@ -143,6 +144,19 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
         }
 
         return IsHostOrDescendantStillAliveOrUnknown(marker.HostPid.Value, marker.HostStartTicks.Value, profileId);
+    }
+
+    /// <summary>
+    /// 检查锁文件开头 4 KiB 内是否含有 NUL 字节。
+    /// </summary>
+    /// <param name="stream">独占锁文件流。</param>
+    /// <returns>含有 NUL 字节返回 <see langword="true"/>。</returns>
+    private static bool ContainsNulByte(FileStream stream)
+    {
+        stream.Seek(0, SeekOrigin.Begin);
+        Span<byte> buffer = stackalloc byte[4096];
+        var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
+        return buffer[..read].Contains((byte)0);
     }
 
     /// <summary>
@@ -308,7 +322,7 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
         stream.Seek(0, SeekOrigin.Begin);
         stream.Write(marker, 0, marker.Length);
         stream.SetLength(marker.Length);
-        stream.Flush();
+        stream.Flush(flushToDisk: true);
     }
 
     /// <summary>
@@ -1193,16 +1207,26 @@ public sealed partial class FileProfileLeaseManager : IProfileLeaseManager
             }
             finally
             {
-                try
+                // 只在 Windows 上删除：若已被下一位持有者打开，系统会拒绝。其他系统允许删除正被占用的文件，
+                // 删掉后新旧两个文件可同时被两个进程各自锁住，因此保留清空后的锁文件。
+                if (OperatingSystem.IsWindows())
                 {
-                    if (File.Exists(_lockPath))
-                    {
-                        File.Delete(_lockPath);
-                    }
+                    TryDeleteLockFile();
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                }
+            }
+        }
+
+        /// <summary>
+        /// 尝试删除锁文件；文件已被其他进程占用时保留。
+        /// </summary>
+        private void TryDeleteLockFile()
+        {
+            try
+            {
+                File.Delete(_lockPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
             }
         }
     }

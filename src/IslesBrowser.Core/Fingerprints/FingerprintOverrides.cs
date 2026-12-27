@@ -94,7 +94,7 @@ public sealed record FingerprintOverrides
     /// <summary>
     /// 可选 WebRTC 合成候选公网 IPv4 覆写（标准点分十进制 IPv4；策略始终锁定 <c>disable_non_proxied_udp</c>）。
     /// </summary>
-    [JsonPropertyName("webrtcPublicIp")]
+    [JsonPropertyName("webRtcPublicIp")]
     public string? WebRtcPublicIp { get; init; }
 
     /// <summary>

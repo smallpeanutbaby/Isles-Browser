@@ -1,3 +1,4 @@
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Kernel;
@@ -6,6 +7,7 @@ using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
 using IslesBrowser.Core.Storage;
 using IslesBrowser.Core.Transfer;
+using IslesBrowser.Infrastructure.Agent;
 using IslesBrowser.Infrastructure.Automation;
 using IslesBrowser.Infrastructure.Kernel;
 using IslesBrowser.Infrastructure.Logging;
@@ -24,6 +26,9 @@ namespace IslesBrowser.Cli;
 /// </summary>
 public static class CliServices
 {
+    /// <summary>退出前等待浏览器关闭的最长时间；须长于启动器等待浏览器保存数据的 10 秒。</summary>
+    internal static readonly TimeSpan BrowserStopTimeout = TimeSpan.FromSeconds(15);
+
     /// <summary>
     /// 构建无 UI 依赖的 CLI 服务容器。
     /// </summary>
@@ -70,7 +75,49 @@ public static class CliServices
         services.AddSingleton<IWindowLayoutService, Win32WindowLayoutService>();
         services.AddSingleton<IWindowSynchronizer, CdpWindowSynchronizer>();
         services.AddSingleton<IWorkspaceTransferService, WorkspaceTransferService>();
-        services.AddSingleton<LocalAutomationApiServer>();
+        services.AddSingleton<IAgentAuditSink, FileAgentAuditSink>();
+        services.AddSingleton<AgentHostSecurityContext>(_ => new AgentHostSecurityContext("daemon"));
+        services.AddSingleton<AgentRelayKillSwitchRegistry>();
+        services.AddSingleton<IProfileActionLeaseCoordinator, InMemoryProfileActionLeaseCoordinator>();
+        services.AddSingleton<IApprovalGrantStore, InMemoryApprovalGrantStore>();
+        services.AddSingleton(_ => RiskPolicyTable.CreateDefault());
+        services.AddSingleton<IAgentSecretStore, FileAgentSecretStore>();
+        services.AddSingleton<IAgentArtifactStore, FileAgentArtifactStore>();
+        services.AddSingleton<IAgentRepository, SqliteAgentRepository>();
+        services.AddSingleton<ILlmProvider, OpenAiCompatibleLlmClient>();
+        services.AddSingleton<BrowserToolRuntime>(sp => new BrowserToolRuntime(
+            sp.GetRequiredService<AgentHostSecurityContext>().CapabilityAuthority,
+            sp.GetRequiredService<IProfileActionLeaseCoordinator>(),
+            sp.GetRequiredService<IApprovalGrantStore>(),
+            sp.GetRequiredService<RiskPolicyTable>(),
+            sp.GetRequiredService<IAgentAuditSink>(),
+            killSwitchRegistry: sp.GetRequiredService<AgentRelayKillSwitchRegistry>()));
+        services.AddSingleton<LocalAutomationApiServer>(sp => new LocalAutomationApiServer(
+            sp.GetRequiredService<IProfileRepository>(),
+            sp.GetRequiredService<IProxyRepository>(),
+            sp.GetRequiredService<ISettingsStore>(),
+            sp.GetRequiredService<IKernelLocator>(),
+            sp.GetRequiredService<IProfileLauncher>(),
+            sp.GetRequiredService<IProfileDataStore>(),
+            sp.GetRequiredService<IWorkspaceTransferService>(),
+            sp.GetRequiredService<IAppStoragePaths>(),
+            sp.GetRequiredService<ProfileOperationGate>(),
+            sp.GetService<ILogger<LocalAutomationApiServer>>(),
+            sp.GetRequiredService<IProfileLeaseManager>(),
+            templates: sp.GetRequiredService<IProfileTemplateRepository>(),
+            proxyHealthChecker: sp.GetRequiredService<IProxyHealthChecker>(),
+            windowLayout: sp.GetRequiredService<IWindowLayoutService>(),
+            windowSynchronizer: sp.GetRequiredService<IWindowSynchronizer>(),
+            auditSink: sp.GetRequiredService<IAgentAuditSink>(),
+            sharedHostContext: sp.GetRequiredService<AgentHostSecurityContext>(),
+            killSwitchRegistry: sp.GetRequiredService<AgentRelayKillSwitchRegistry>(),
+            leaseCoordinator: sp.GetRequiredService<IProfileActionLeaseCoordinator>(),
+            approvalStore: sp.GetRequiredService<IApprovalGrantStore>(),
+            riskPolicy: sp.GetRequiredService<RiskPolicyTable>(),
+            agentRepository: sp.GetRequiredService<IAgentRepository>(),
+            agentArtifactStore: sp.GetRequiredService<IAgentArtifactStore>(),
+            llmProvider: sp.GetRequiredService<ILlmProvider>(),
+            sharedToolRuntime: sp.GetRequiredService<BrowserToolRuntime>()));
         services.AddSingleton<IAutomationApiHost>(sp => sp.GetRequiredService<LocalAutomationApiServer>());
         return services.BuildServiceProvider();
     }

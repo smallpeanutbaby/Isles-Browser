@@ -59,4 +59,9 @@ public sealed record AppSettings
     /// 点击窗口关闭按钮时是否最小化隐藏到 Windows 系统托盘而非立即退出（默认关闭以保持优雅停机语义）。
     /// </summary>
     public bool MinimizeToTrayOnClose { get; init; }
+
+    /// <summary>
+    /// 新建 AI 任务时默认选用的模型标识；为空表示未指定。
+    /// </summary>
+    public Guid? DefaultAgentModelId { get; init; }
 }

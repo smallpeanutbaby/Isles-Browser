@@ -117,12 +117,7 @@ internal static class BatchProxyImportDialogView
                                         new ArcDialogDescription { Children = [new Text(ShellLocalization.T(locale, "dialog.batchProxy.desc"))] },
                                     ],
                                 },
-                                new Div
-                                {
-                                    Class = "isles-dialog-close-btn",
-                                    OnClick = _ => onOpenChanged(false),
-                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
-                                },
+                                DialogCloseButton.Build(locale, () => onOpenChanged(false)),
                             ],
                         },
                         new Div { Class = "isles-dialog-body isles-form", Children = [.. bodyChildren] },

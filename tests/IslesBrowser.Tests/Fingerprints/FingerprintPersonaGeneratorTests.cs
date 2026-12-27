@@ -68,6 +68,70 @@ public sealed class FingerprintPersonaGeneratorTests
     }
 
     /// <summary>
+    /// 验证电池时间与充电状态自洽：充电时放电时间为 <c>Infinity</c>（负值），放电时充电时间为 <c>Infinity</c> 且放电时间按环境稳定。
+    /// </summary>
+    [Fact]
+    public void ToKernelJson_BatteryTimesMatchChargingState()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var plugged = new BrowserProfile(Guid.NewGuid(), "Plugged", null, null, null, now, now);
+        Assert.Equal((0d, -1d), ReadBatteryTimes(plugged));
+
+        var partlyCharged = plugged with { FingerprintOverrides = new FingerprintOverrides { BatteryLevel = 0.5 } };
+        Assert.Equal((-1d, -1d), ReadBatteryTimes(partlyCharged));
+
+        var unplugged = plugged with { FingerprintOverrides = new FingerprintOverrides { BatteryCharging = false, BatteryLevel = 0.5 } };
+        var (chargingTime, dischargingTime) = ReadBatteryTimes(unplugged);
+        Assert.Equal(-1d, chargingTime);
+        Assert.InRange(dischargingTime, 2 * 3600, 4 * 3600);
+        Assert.Equal((chargingTime, dischargingTime), ReadBatteryTimes(unplugged));
+    }
+
+    /// <summary>
+    /// 验证隐藏字体与语音跟随最终生效的 Locale：繁体中文环境必须保留繁体系统字体。
+    /// </summary>
+    /// <param name="countryCode">出口国家代码。</param>
+    /// <param name="localeOverride">可选 Locale 覆写。</param>
+    /// <param name="hiddenFont">必须隐藏的字体。</param>
+    /// <param name="visibleFont">必须保留的字体。</param>
+    /// <param name="voiceLanguage">首个语音的语言标签。</param>
+    [Theory]
+    [InlineData("TW", null, "KaiTi", "Microsoft JhengHei", "zh-TW")]
+    [InlineData("HK", null, "KaiTi", "PMingLiU", "zh-TW")]
+    [InlineData("CN", null, "Meiryo", "Microsoft YaHei", "zh-CN")]
+    [InlineData("US", null, "Microsoft JhengHei", "Meiryo", "en-US")]
+    [InlineData("US", "zh-Hant-HK", "KaiTi", "Microsoft JhengHei", "zh-TW")]
+    [InlineData("TW", "zh-Hans-TW", "Meiryo", "Microsoft YaHei", "zh-CN")]
+    [InlineData("CN", "en-GB", "Microsoft YaHei", "Meiryo", "en-GB")]
+    public void Generate_FontsAndVoicesFollowEffectiveLocale(
+        string countryCode,
+        string? localeOverride,
+        string hiddenFont,
+        string visibleFont,
+        string voiceLanguage)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var profile = new BrowserProfile(
+            Guid.NewGuid(),
+            "Fonts",
+            null,
+            null,
+            null,
+            now,
+            now,
+            localeOverride is null ? null : new FingerprintOverrides { Locale = localeOverride });
+
+        var persona = FingerprintPersonaGenerator.Generate(
+            profile,
+            "159.0.8154.59",
+            new EgressNetworkInfo("203.0.113.10", countryCode, null, null, null));
+
+        Assert.Contains(hiddenFont, persona.FontsHidden);
+        Assert.DoesNotContain(visibleFont, persona.FontsHidden);
+        Assert.Contains($"|{voiceLanguage}|", persona.SpeechVoiceList[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// 验证不同环境 ID 会产生不同的微扰种子，避免跨环境指纹碰撞。
     /// </summary>
     [Fact]
@@ -143,5 +207,20 @@ public sealed class FingerprintPersonaGeneratorTests
         flatDottedObj["screen"]!.AsObject().Remove("width");
         flatDottedObj["screen.width"] = 1920;
         Assert.False(FingerprintPersonaGenerator.ValidateKernelJson(flatDottedObj.ToJsonString(), out _));
+    }
+
+    /// <summary>
+    /// 读取环境内核 JSON 中的电池时间字段。
+    /// </summary>
+    /// <param name="profile">目标环境。</param>
+    /// <returns>充电剩余秒数与放电剩余秒数。</returns>
+    private static (double ChargingTime, double DischargingTime) ReadBatteryTimes(BrowserProfile profile)
+    {
+        var json = FingerprintPersonaGenerator.ToKernelJson(FingerprintPersonaGenerator.Generate(profile, "159.0.8154.59"));
+        Assert.True(FingerprintPersonaGenerator.ValidateKernelJson(json, out var error), error);
+
+        using var doc = JsonDocument.Parse(json);
+        var battery = doc.RootElement.GetProperty("battery");
+        return (battery.GetProperty("chargingTime").GetDouble(), battery.GetProperty("dischargingTime").GetDouble());
     }
 }

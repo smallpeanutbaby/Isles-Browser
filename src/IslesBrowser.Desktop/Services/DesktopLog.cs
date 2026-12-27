@@ -255,4 +255,12 @@ internal static partial class DesktopLog
     /// <param name="exception">关联异常。</param>
     [LoggerMessage(Level = LogLevel.Warning, Message = "Automation task center operation failed")]
     public static partial void AutomationTaskCenterFailed(ILogger logger, Exception exception);
+
+    /// <summary>
+    /// 记录启动时整理 Agent 任务记录失败。
+    /// </summary>
+    /// <param name="logger">目标日志记录器。</param>
+    /// <param name="exception">关联异常。</param>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Failed to clean up agent run history on startup")]
+    public static partial void AgentMaintenanceFailed(ILogger logger, Exception exception);
 }

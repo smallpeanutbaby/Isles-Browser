@@ -9,7 +9,6 @@ using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 using IslesBrowser.Core.Settings;
 using IslesBrowser.Core.Storage;
-using IslesBrowser.Core.Transfer;
 using IslesBrowser.Desktop;
 using IslesBrowser.Desktop.Localization;
 using IslesBrowser.Desktop.Services;
@@ -487,6 +486,53 @@ public sealed class DesktopShellSmokeTests : IDisposable
     }
 
     /// <summary>
+    /// P0-5 回归测试：验证 Desktop 启动早期调用 <see cref="Program.TryAcquireDesktopHostLock"/> 始终独占持有
+    /// <c>workspace-host.lock</c>（即使未启用 Local Automation API），阻断同目录第二实例启动；
+    /// 并且桌面端自身启停 Local Automation API 时复用外层锁且不会提前释放外层宿主锁。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task Program_TryAcquireDesktopHostLock_HoldsSingleHostLockEvenWithoutApi_AndSurvivesApiStop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_tempDir);
+
+        Assert.True(Program.TryAcquireDesktopHostLock(paths, out var hostLock, out var err), err);
+        Assert.NotNull(hostLock);
+
+        try
+        {
+            // 同目录第二个 Desktop 宿主（或无 API 宿主）尝试获取锁必须 Fail-Closed 失败。
+            Assert.False(Program.TryAcquireDesktopHostLock(paths, out var secondLock, out var secondErr));
+            Assert.Null(secondLock);
+            Assert.Contains("workspace-host.lock", secondErr, StringComparison.OrdinalIgnoreCase);
+
+            // Desktop 使用外层锁装配服务后，启停 API 不会冲突也不会释放外层锁。
+            await using var services = AppServices.Build(_tempDir, hostLock);
+            await services.GetRequiredService<IWorkspaceInitializer>().InitializeAsync(ct);
+            var api = services.GetRequiredService<Core.Automation.IAutomationApiHost>();
+            var discovery = await api.StartAsync(0, mode: "desktop", writeDiscoveryFile: true, ct);
+            Assert.True(api.IsRunning);
+            Assert.Equal(hostLock!.Record.InstanceNonce, discovery.InstanceNonce);
+
+            await api.StopAsync(ct);
+            Assert.False(api.IsRunning);
+
+            // API 停止后 Desktop 仍持有 workspace-host.lock，外部第二宿主依然被阻止！
+            Assert.False(Program.TryAcquireDesktopHostLock(paths, out var thirdLock, out _));
+            Assert.Null(thirdLock);
+        }
+        finally
+        {
+            hostLock!.Dispose();
+        }
+
+        // 释放后新 Desktop 实例可正常获取锁。
+        Assert.True(Program.TryAcquireDesktopHostLock(paths, out var afterRelease, out _));
+        afterRelease?.Dispose();
+    }
+
+    /// <summary>
     /// 验证 <see cref="BrandAssets.CreateWindowIcon"/> 生成 64×64 高清非空圆角图标，
     /// 且桌面端可执行图标资源 <c>Assets/isles-browser.ico</c> 合法包含 16/24/32/48/64/256 全套多分辨率条目。
     /// </summary>
@@ -545,6 +591,8 @@ public sealed class DesktopShellSmokeTests : IDisposable
         Assert.Contains("span[data-slot=\"arc-list-highlight\"]", ShellStyles.Css, StringComparison.Ordinal);
         Assert.Contains("display: none !important;", ShellStyles.Css, StringComparison.Ordinal);
         Assert.Contains("button[data-slot=\"arc-select-item\"][data-highlighted=\"true\"]", ShellStyles.Css, StringComparison.Ordinal);
+        Assert.Contains("div[data-slot=\"arc-input\"]", ShellStyles.Css, StringComparison.Ordinal);
+        Assert.DoesNotContain("arc-field-frame", ShellStyles.Css, StringComparison.Ordinal);
         Assert.Contains(".isles-field-label-row", ShellStyles.Css, StringComparison.Ordinal);
         Assert.Contains(".isles-link-btn", ShellStyles.Css, StringComparison.Ordinal);
     }
@@ -584,12 +632,13 @@ public sealed class DesktopShellSmokeTests : IDisposable
         var selectedSet = new HashSet<Guid> { sampleProfile.Id };
         var checkingProxies = new HashSet<Guid>();
         var idleSync = new WindowSyncStatus(false, null, [], 0, 20, 120, null);
+        var pausedSync = new WindowSyncStatus(true, profileId, [Guid.NewGuid()], 3, 20, 120, now, [profileId]);
         var boundCounts = new Dictionary<Guid, int> { [proxyId] = 1 };
         var kernel = new KernelInfo(@"D:\kernel\chrome.exe", "159.0.8154.59", KernelCodecProfile.Oss, KernelSourceKind.Settings);
 
         foreach (var locale in new[] { AppLocalizer.ZhCnCode, AppLocalizer.EnUsCode })
         {
-            Assert.NotNull(ShellSidebar.Build(locale, NavSection.Profiles, isDark: true, 1, 1, 2, kernel, _ => { }, _ => { }, _ => { }));
+            Assert.NotNull(ShellSidebar.Build(locale, NavSection.Profiles, isDark: true, 1, 1, 2, 0, kernel, _ => { }, _ => { }, _ => { }));
             Assert.NotNull(ShellWindowTitleBar.Build(maximized: false, () => { }, () => { }, () => { }));
             Assert.NotNull(ShellWindowTitleBar.Build(maximized: true, () => { }, () => { }, () => { }));
 
@@ -602,7 +651,7 @@ public sealed class DesktopShellSmokeTests : IDisposable
             Assert.NotNull(ProxiesPageView.Build(locale, [sampleProxy], boundCounts, checkingProxies, false, "45001", null, _ => { }, () => { }, () => { }, (_, _) => { }, () => { }, () => { }, (_, _, _) => { }));
 
             // 自动化任务中心页：空态与已填充态
-            Assert.NotNull(AutomationPageView.Build(locale, [sampleProfile], [], [], false, string.Empty, string.Empty, AutomationPageView.NoTargetProfileOptionValue, string.Empty, "60", true, null, false, () => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, (_, _) => { }, _ => { }, _ => { }));
+            Assert.NotNull(AutomationPageView.Build(locale, [sampleProfile], [], [], false, string.Empty, string.Empty, AutomationPageView.NoTargetProfileOptionValue, string.Empty, "60", true, null, false, new HashSet<string>(), () => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, _ => { }, (_, _) => { }, _ => { }, _ => { }, _ => { }));
             Assert.NotNull(AutomationPageView.Build(
                 locale,
                 [sampleProfile],
@@ -617,6 +666,7 @@ public sealed class DesktopShellSmokeTests : IDisposable
                 true,
                 "Sample error",
                 false,
+                new HashSet<string>(["receipt:run-1"]),
                 () => { },
                 _ => { },
                 _ => { },
@@ -628,6 +678,7 @@ public sealed class DesktopShellSmokeTests : IDisposable
                 () => { },
                 _ => { },
                 (_, _) => { },
+                _ => { },
                 _ => { },
                 _ => { }));
 
@@ -641,12 +692,13 @@ public sealed class DesktopShellSmokeTests : IDisposable
             Assert.NotNull(CreateProxyDialogView.Build(locale, true, "socks5://198.51.100.10:45001:demoUser:demoPass", string.Empty, null, false, _ => { }, _ => { }, _ => { }, () => { }));
             Assert.NotNull(CreateProxyDialogView.Build(locale, true, "bad", string.Empty, "err", true, _ => { }, _ => { }, _ => { }, () => { }));
             Assert.NotNull(BatchProxyImportDialogView.Build(locale, true, "socks5://198.51.100.10:45001:demoUser:demoPass\ninvalid-line", null, false, _ => { }, _ => { }, () => { }));
-            Assert.NotNull(WorkspaceBackupDialogView.Build(locale, true, false, @"D:\tmp\a.islesbackup", "secret123", true, null, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }));
-            Assert.NotNull(DeleteProfileDialogView.Build(locale, true, "Shop-US-01", _ => { }, () => { }));
+            Assert.NotNull(WorkspaceBackupDialogView.Build(locale, true, false, @"D:\tmp\a.islesbackup", "secret123", true, null, false, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }));
+            Assert.NotNull(DeleteProfileDialogView.Build(locale, true, "Shop-US-01", [], false, _ => { }, () => { }));
             Assert.NotNull(DeleteProxyDialogView.Build(locale, true, "US-Res-01", boundProfileCount: 0, notice: null, busy: false, confirmationGeneration: 1, cancelButtonRef: null, _ => { }, () => { }));
             Assert.NotNull(DeleteProxyDialogView.Build(locale, true, "US-Res-01", boundProfileCount: 2, notice: "Bindings changed", busy: true, confirmationGeneration: 2, cancelButtonRef: null, _ => { }, () => { }));
-            Assert.NotNull(FingerprintEditorDialogView.Build(locale, sampleProfile, FingerprintFormState.FromProfile(sampleProfile), [sampleProxy], "159.0.8154.59", true, null, false, _ => { }, _ => { }, () => { }, () => { }));
+            Assert.NotNull(FingerprintEditorDialogView.Build(locale, sampleProfile, FingerprintFormState.FromProfile(sampleProfile), [sampleProxy], "159.0.8154.59", true, null, false, null, _ => { }, _ => { }, () => { }, () => { }));
             Assert.NotNull(WindowSyncDialogView.Build(locale, true, [sampleProfile], runningMap, idleSync, sampleProfile.Id.ToString("D"), new HashSet<Guid>(), "20", "120", null, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, () => { }));
+            Assert.NotNull(WindowSyncDialogView.Build(locale, true, [sampleProfile], runningMap, pausedSync, sampleProfile.Id.ToString("D"), new HashSet<Guid>(), "20", "120", null, false, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, () => { }));
         }
     }
 

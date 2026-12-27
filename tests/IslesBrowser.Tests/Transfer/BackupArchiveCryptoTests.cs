@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Transfer;
 using Xunit;
@@ -58,6 +59,37 @@ public sealed class BackupArchiveCryptoTests
         var tampered = node.ToJsonString();
 
         Assert.Throws<CryptographicException>(() => BackupArchiveCrypto.Decrypt(tampered, "ValidPassphrase123"));
+    }
+
+    /// <summary>
+    /// 验证口令正确但载荷结构无法识别（如由更新版本导出）时报告格式错误，而不是抛出原始 JSON 异常。
+    /// </summary>
+    [Fact]
+    public void Decrypt_UnreadablePayload_ThrowsFormatException()
+    {
+        const string passphrase = "ValidPassphrase123";
+        const int iterations = 100_000;
+        var plaintext = Encoding.UTF8.GetBytes("{\"schemaVersion\":1,\"profiles\":\"unexpected\"}");
+        var salt = RandomNumberGenerator.GetBytes(16);
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var tag = new byte[16];
+        var ciphertext = new byte[plaintext.Length];
+        var key = Rfc2898DeriveBytes.Pbkdf2(passphrase, salt, iterations, HashAlgorithmName.SHA256, 32);
+        using (var aes = new AesGcm(key, tag.Length))
+        {
+            aes.Encrypt(nonce, plaintext, ciphertext, tag);
+        }
+
+        var archive = System.Text.Json.Nodes.JsonNode.Parse(BackupArchiveCrypto.Encrypt(
+            new WorkspaceExportPackage(WorkspaceExportPackage.CurrentSchemaVersion, DateTimeOffset.UtcNow, [], []),
+            passphrase))!.AsObject();
+        archive["iterations"] = iterations;
+        archive["salt"] = Convert.ToBase64String(salt);
+        archive["nonce"] = Convert.ToBase64String(nonce);
+        archive["tag"] = Convert.ToBase64String(tag);
+        archive["ciphertext"] = Convert.ToBase64String(ciphertext);
+
+        Assert.Throws<FormatException>(() => BackupArchiveCrypto.Decrypt(archive.ToJsonString(), passphrase));
     }
 
     /// <summary>

@@ -150,7 +150,8 @@ public sealed class CdpClientAndRunnerIntegrationTests : IDisposable
                 Assert.True(File.Exists(shotOut));
             }
 
-            // 3. 验证 MCP Server 经存活守护进程调用 isles_observe / isles_export_cookies 工具。
+            // 3. 验证默认安全模式 MCP 放行受管 isles_observe 并拒绝 Tier 3 isles_export_cookies；
+            //    显式 --allow-admin-tools 时经宿主签发能力票据验签后正常执行 isles_export_cookies。
             var mcpIn = string.Join(
                 '\n',
                 [
@@ -161,7 +162,19 @@ public sealed class CdpClientAndRunnerIntegrationTests : IDisposable
             using (var sw = new StringWriter())
             using (var se = new StringWriter())
             {
-                var mcpCode = await CliApplication.RunAsync(["--data-dir", _tempDir, "mcp"], sr, sw, se, ct);
+                var safeCode = await CliApplication.RunAsync(["--data-dir", _tempDir, "mcp"], sr, sw, se, ct);
+                Assert.Equal(0, safeCode);
+                var safeLines = sw.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                Assert.Equal(2, safeLines.Length);
+                Assert.Contains("Example Dashboard", safeLines[0], StringComparison.Ordinal);
+                Assert.Contains("\"isError\":true", safeLines[1], StringComparison.Ordinal);
+            }
+
+            using (var sr = new StringReader(mcpIn))
+            using (var sw = new StringWriter())
+            using (var se = new StringWriter())
+            {
+                var mcpCode = await CliApplication.RunAsync(["--data-dir", _tempDir, "mcp", "--allow-admin-tools"], sr, sw, se, ct);
                 Assert.Equal(0, mcpCode);
                 var lines = sw.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 Assert.Equal(2, lines.Length);
@@ -576,6 +589,54 @@ public sealed class CdpClientAndRunnerIntegrationTests : IDisposable
             Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
             Assert.Equal("https://example.org/ephemeral", doc.RootElement.GetProperty("result").GetProperty("url").GetString());
         }
+    }
+
+    /// <summary>
+    /// 回归测试：等待元素的请求按调用方要求的时长等待，不会被普通请求上限提前截断；等待期间同一环境的其他操作照常执行。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task WaitForSelector_OutlivesRequestLimit_AndDoesNotBlockOtherActions()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var mockCdp = new LoopbackMockCdpServer();
+        mockCdp.Start();
+
+        var paths = new AppPaths(_tempDir);
+        var db = new SqliteDatabase(paths);
+        await db.InitializeAsync(ct);
+
+        var protector = new MemoryProtector();
+        var profiles = new SqliteProfileRepository(db);
+        var proxies = new SqliteProxyRepository(db, protector);
+        using var apiServer = new LocalAutomationApiServer(
+            profiles,
+            proxies,
+            new JsonSettingsStore(paths),
+            new FixedKernelLocator(),
+            new MockCdpProfileLauncher(mockCdp.Port),
+            new ProfileKeyStore(paths, protector),
+            new WorkspaceTransferService(db, protector, profiles, proxies),
+            paths,
+            requestTimeout: TimeSpan.FromSeconds(2));
+
+        var discovery = await apiServer.StartAsync(0, mode: "daemon", writeDiscoveryFile: false, ct);
+        using var client = new AutomationApiClient(discovery);
+        var created = await client.CreateProfileAsync(new AutomationApiModels.CreateProfileRequest { Name = "Long-Wait" }, ct);
+        await client.LaunchProfileAsync(created.Id, cancellationToken: ct);
+
+        var waiting = client.WaitForSelectorAsync(created.Id, "#never", timeoutMs: 3000, cancellationToken: ct);
+        while (mockCdp.PageWebSocketAcceptCount == 0)
+        {
+            await Task.Delay(20, ct);
+        }
+
+        var navigated = await client.NavigateAsync(created.Id, "https://example.org/next", cancellationToken: ct);
+        Assert.Equal("PAGE-1", navigated.TargetId);
+        Assert.False(waiting.IsCompleted);
+
+        var result = await waiting;
+        Assert.False(result.Found);
     }
 
     /// <summary>

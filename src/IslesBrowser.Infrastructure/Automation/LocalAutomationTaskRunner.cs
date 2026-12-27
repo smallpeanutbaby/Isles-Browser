@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Storage;
 
@@ -12,19 +13,27 @@ namespace IslesBrowser.Infrastructure.Automation;
 public sealed class LocalAutomationTaskRunner : IAutomationTaskRunner
 {
     private static readonly TimeSpan DefaultRunTimeout = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan DefaultBatchRunTimeout = TimeSpan.FromHours(1);
 
     private readonly IAppStoragePaths _paths;
     private readonly IAutomationScheduleRepository _schedules;
     private readonly TimeSpan _runTimeout;
+    private readonly TimeSpan _batchRunTimeout;
+    private readonly Func<CancellationToken, Task<AutomationTaskHost>>? _taskHostFactory;
 
     /// <summary>初始化本地自动化任务执行器。</summary>
     /// <param name="paths">本机存储路径接口。</param>
     /// <param name="schedules">定时自动化任务仓储。</param>
-    /// <param name="runTimeout">单次脚本执行超时上限（默认 10 分钟，防止挂起任务阻塞后台调度器）。</param>
+    /// <param name="runTimeout">单次执行超时上限，防止挂起任务阻塞后台调度器（默认单个环境 10 分钟，按分组或全部环境批量运行 1 小时）。</param>
+    /// <param name="taskHostFactory">
+    /// 可选单次任务宿主工厂。桌面端全程独占 <c>workspace-host.lock</c>，子进程 CLI 无法自建宿主，
+    /// 因此须由桌面端为每次任务临时提供宿主；宿主关闭时也会关掉该任务启动的浏览器。
+    /// </param>
     public LocalAutomationTaskRunner(
         IAppStoragePaths paths,
         IAutomationScheduleRepository schedules,
-        TimeSpan? runTimeout = null)
+        TimeSpan? runTimeout = null,
+        Func<CancellationToken, Task<AutomationTaskHost>>? taskHostFactory = null)
     {
         _paths = paths ?? throw new ArgumentNullException(nameof(paths));
         _schedules = schedules ?? throw new ArgumentNullException(nameof(schedules));
@@ -35,6 +44,8 @@ public sealed class LocalAutomationTaskRunner : IAutomationTaskRunner
         }
 
         _runTimeout = timeout;
+        _batchRunTimeout = runTimeout ?? DefaultBatchRunTimeout;
+        _taskHostFactory = taskHostFactory;
     }
 
     /// <summary>
@@ -106,7 +117,7 @@ public sealed class LocalAutomationTaskRunner : IAutomationTaskRunner
             args.Add("--headless");
         }
 
-        return await InvokeCliAsync(args, _runTimeout, cancellationToken).ConfigureAwait(false);
+        return await RunCliAsync(args, _runTimeout, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -115,6 +126,13 @@ public sealed class LocalAutomationTaskRunner : IAutomationTaskRunner
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(schedule);
+        if (schedule.TargetDeleted)
+        {
+            const string orphanMsg = "Target profile was deleted; the schedule was not run. Delete it or assign a new target.";
+            await _schedules.RecordRunResultAsync(schedule.Id, DateTimeOffset.UtcNow, false, orphanMsg, CancellationToken.None).ConfigureAwait(false);
+            return (false, 1, orphanMsg);
+        }
+
         string validatedScript;
         try
         {
@@ -176,7 +194,8 @@ public sealed class LocalAutomationTaskRunner : IAutomationTaskRunner
             args.Add("--headless");
         }
 
-        var result = await InvokeCliAsync(args, _runTimeout, cancellationToken).ConfigureAwait(false);
+        var timeout = schedule.TargetProfileId is null ? _batchRunTimeout : _runTimeout;
+        var result = await RunCliAsync(args, timeout, cancellationToken).ConfigureAwait(false);
         await _schedules.RecordRunResultAsync(
             schedule.Id,
             DateTimeOffset.UtcNow,
@@ -256,15 +275,14 @@ public sealed class LocalAutomationTaskRunner : IAutomationTaskRunner
         return psi;
     }
 
-    /// <summary>执行 CLI 进程并在超时、取消或异常退出时强杀整个子进程树防止残留。</summary>
+    /// <summary>
+    /// 执行 CLI；能提供任务宿主时一律经它运行，即使本地自动化 API 已开启：CLI 超时或被取消时来不及自己关闭浏览器，由任务宿主负责收尾。
+    /// </summary>
     /// <param name="args">命令行参数。</param>
     /// <param name="timeout">单次执行超时上限。</param>
     /// <param name="ct">调用方取消令牌。</param>
     /// <returns>结果元组。</returns>
-    private static async Task<(bool Succeeded, int ExitCode, string Summary)> InvokeCliAsync(
-        IReadOnlyList<string> args,
-        TimeSpan timeout,
-        CancellationToken ct)
+    private async Task<(bool Succeeded, int ExitCode, string Summary)> RunCliAsync(IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
     {
         var psi = TryCreateCliStartInfo(args);
         if (psi is null)
@@ -272,6 +290,38 @@ public sealed class LocalAutomationTaskRunner : IAutomationTaskRunner
             return (false, 1, "Unable to locate 'isles' CLI executable next to IslesBrowser.Desktop.");
         }
 
+        if (_taskHostFactory is null)
+        {
+            return await InvokeCliAsync(psi, timeout, ct).ConfigureAwait(false);
+        }
+
+        AutomationTaskHost taskHost;
+        try
+        {
+            taskHost = await _taskHostFactory(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or SocketException)
+        {
+            return (false, 1, $"Unable to start the local automation task host: {ex.Message}");
+        }
+
+        await using (taskHost.ConfigureAwait(false))
+        {
+            AutomationTaskHostHandoff.Apply(psi.Environment, taskHost.Endpoint);
+            return await InvokeCliAsync(psi, timeout, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>执行 CLI 进程并在超时、取消或异常退出时强杀整个子进程树防止残留。</summary>
+    /// <param name="psi">CLI 进程启动配置。</param>
+    /// <param name="timeout">单次执行超时上限。</param>
+    /// <param name="ct">调用方取消令牌。</param>
+    /// <returns>结果元组。</returns>
+    private static async Task<(bool Succeeded, int ExitCode, string Summary)> InvokeCliAsync(
+        ProcessStartInfo psi,
+        TimeSpan timeout,
+        CancellationToken ct)
+    {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         linkedCts.CancelAfter(timeout);
         var effectiveCt = linkedCts.Token;

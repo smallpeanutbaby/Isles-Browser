@@ -124,6 +124,88 @@ public sealed class JsonSettingsStoreTests : IDisposable
     }
 
     /// <summary>
+    /// 验证默认 AI 模型可保存、读取和清除；没有该字段的旧配置文件照常读取。
+    /// </summary>
+    /// <returns>
+    /// 异步测试任务。
+    /// </returns>
+    [Fact]
+    public async Task DefaultAgentModelId_RoundTrips_AndOldFilesStillLoad()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_tempDir);
+        paths.EnsureDirectories();
+        await File.WriteAllTextAsync(paths.SettingsPath, """{ "Language": "en-US" }""", ct);
+        using var store = new JsonSettingsStore(paths);
+        var old = await store.LoadAsync(ct);
+        Assert.Equal("en-US", old.Language);
+        Assert.Null(old.DefaultAgentModelId);
+
+        var modelId = Guid.NewGuid();
+        await store.UpdateAsync(current => current with { DefaultAgentModelId = modelId }, ct);
+        Assert.Equal(modelId, (await store.LoadAsync(ct)).DefaultAgentModelId);
+
+        await store.UpdateAsync(current => current with { DefaultAgentModelId = Guid.Empty }, ct);
+        Assert.Null((await store.LoadAsync(ct)).DefaultAgentModelId);
+    }
+
+    /// <summary>
+    /// 验证两个独立的存储实例（相当于桌面端与 CLI）同时修改不同设置时互不覆盖。
+    /// </summary>
+    /// <returns>
+    /// 异步测试任务。
+    /// </returns>
+    [Fact]
+    public async Task UpdateAsync_FromTwoInstances_KeepsBothChanges()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var desktop = new JsonSettingsStore(new AppPaths(_tempDir));
+        using var cli = new JsonSettingsStore(new AppPaths(_tempDir));
+        using var cliStarted = new ManualResetEventSlim(false);
+
+        Task<AppSettings>? cliUpdate = null;
+        await desktop.UpdateAsync(
+            current =>
+            {
+                cliUpdate = Task.Run(
+                    () =>
+                    {
+                        cliStarted.Set();
+                        return cli.UpdateAsync(settings => settings with { Language = "en-US" }, ct);
+                    },
+                    ct);
+                Assert.True(cliStarted.Wait(TimeSpan.FromSeconds(5), ct));
+                return current with { PreferDarkTheme = true };
+            },
+            ct);
+        Assert.NotNull(cliUpdate);
+        await cliUpdate;
+
+        var final = await desktop.LoadAsync(ct);
+        Assert.True(final.PreferDarkTheme);
+        Assert.Equal("en-US", final.Language);
+    }
+
+    /// <summary>
+    /// 验证保存失败时抛出异常且不留下临时文件。
+    /// </summary>
+    /// <returns>
+    /// 异步测试任务。
+    /// </returns>
+    [Fact]
+    public async Task SaveAsync_WhenFileCannotBeReplaced_LeavesNoTempFile()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(_tempDir);
+        Directory.CreateDirectory(paths.SettingsPath);
+        using var store = new JsonSettingsStore(paths);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => store.SaveAsync(new AppSettings(), ct));
+
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+    }
+
+    /// <summary>
     /// 清理测试创建的临时目录。
     /// </summary>
     public void Dispose()

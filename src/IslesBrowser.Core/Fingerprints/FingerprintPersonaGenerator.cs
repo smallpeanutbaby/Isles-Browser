@@ -206,6 +206,17 @@ public static class FingerprintPersonaGenerator
         "Malgun Gothic",
     ];
 
+    // 仅隐藏繁体中文版 Windows 默认不带的简体与日文补充字体；微软雅黑、宋体等属于所有语言版本的基础字体。
+    private static readonly string[] NonZhHantFontsToHide =
+    [
+        "SimHei",
+        "FangSong",
+        "KaiTi",
+        "DengXian",
+        "Meiryo",
+        "Meiryo UI",
+    ];
+
     /// <summary>
     /// 获取所有经过 <c>isles-0017</c> 校验的可选桌面端 GPU 预设列表。
     /// </summary>
@@ -374,6 +385,7 @@ public static class FingerprintPersonaGenerator
         var noWebGpu = overrides?.NoWebGpuAdapter ?? false;
         var batteryCharging = overrides?.BatteryCharging ?? true;
         var batteryLevel = overrides?.BatteryLevel ?? 1.0;
+        var (batteryChargingTime, batteryDischargingTime) = ResolveBatteryTimes(batteryCharging, batteryLevel, hash);
         var netEffectiveType = overrides?.NetEffectiveType ?? "4g";
 
         return new FingerprintPersona
@@ -418,8 +430,8 @@ public static class FingerprintPersonaGenerator
             WebGpuVendor = noWebGpu ? null : gpu.WebGpuVendor,
             WebGpuArchitecture = noWebGpu ? null : gpu.WebGpuArchitecture,
             WebGpuDescription = noWebGpu ? null : gpu.WebGpuDescription,
-            SpeechVoiceList = region.Voices,
-            FontsHidden = region.IsZhCn ? NonZhFontsToHide : CjkFontsToHide,
+            SpeechVoiceList = ResolveVoices(locale, region.Locale, region.Voices),
+            FontsHidden = ResolveHiddenFonts(locale),
             WebRtcIpHandlingPolicy = FingerprintPersona.RequiredWebRtcPolicy,
             WebRtcPublicIp = publicIp,
             Timezone = timezone,
@@ -429,6 +441,8 @@ public static class FingerprintPersonaGenerator
             GeolocationAccuracy = 35.0,
             BatteryCharging = batteryCharging,
             BatteryLevel = batteryLevel,
+            BatteryChargingTime = batteryChargingTime,
+            BatteryDischargingTime = batteryDischargingTime,
             NetEffectiveType = netEffectiveType,
             WindowProfileName = profile.Name,
         };
@@ -543,8 +557,8 @@ public static class FingerprintPersonaGenerator
             writer.WriteStartObject("battery");
             writer.WriteBoolean("charging", persona.BatteryCharging);
             writer.WriteNumber("level", persona.BatteryLevel);
-            writer.WriteNumber("chargingTime", 0);
-            writer.WriteNumber("dischargingTime", 0);
+            writer.WriteNumber("chargingTime", persona.BatteryChargingTime);
+            writer.WriteNumber("dischargingTime", persona.BatteryDischargingTime);
             writer.WriteEndObject();
 
             writer.WriteStartObject("netinfo");
@@ -1078,11 +1092,11 @@ public static class FingerprintPersonaGenerator
     /// <returns>
     /// 区域人格参数元组。
     /// </returns>
-    private static (string Locale, IReadOnlyList<string> Languages, string Timezone, double Latitude, double Longitude, IReadOnlyList<string> Voices, bool IsZhCn)
+    private static (string Locale, IReadOnlyList<string> Languages, string Timezone, double Latitude, double Longitude, IReadOnlyList<string> Voices)
         ResolveRegionProfile(EgressNetworkInfo? egress)
     {
         var country = egress?.CountryCode?.Trim().ToUpperInvariant();
-        var (locale, languages, defaultTz, defaultLat, defaultLon, voices, isZhCn) = country switch
+        var (locale, languages, defaultTz, defaultLat, defaultLon, voices) = country switch
         {
             "JP" => (
                 "ja-JP",
@@ -1097,8 +1111,7 @@ public static class FingerprintPersonaGenerator
                     "Microsoft Ichiro - Japanese (Japan)|ja-JP|local",
                     "Google 日本語|ja-JP|remote",
                     "Google US English|en-US|remote",
-                ],
-                false),
+                ]),
             "DE" => (
                 "de-DE",
                 (IReadOnlyList<string>)["de-DE", "de", "en-US", "en"],
@@ -1112,8 +1125,7 @@ public static class FingerprintPersonaGenerator
                     "Microsoft Stefan - German (Germany)|de-DE|local",
                     "Google Deutsch|de-DE|remote",
                     "Google US English|en-US|remote",
-                ],
-                false),
+                ]),
             "GB" or "UK" => (
                 "en-GB",
                 (IReadOnlyList<string>)["en-GB", "en"],
@@ -1127,8 +1139,7 @@ public static class FingerprintPersonaGenerator
                     "Microsoft Susan - English (United Kingdom)|en-GB|local",
                     "Google UK English Female|en-GB|remote",
                     "Google UK English Male|en-GB|remote",
-                ],
-                false),
+                ]),
             "SG" => (
                 "en-SG",
                 (IReadOnlyList<string>)["en-SG", "en-US", "en"],
@@ -1140,8 +1151,7 @@ public static class FingerprintPersonaGenerator
                     "Microsoft David - English (United States)|en-US|local",
                     "Microsoft Zira - English (United States)|en-US|local",
                     "Google US English|en-US|remote",
-                ],
-                false),
+                ]),
             "HK" or "TW" => (
                 "zh-TW",
                 (IReadOnlyList<string>)["zh-TW", "zh", "en-US", "en"],
@@ -1153,8 +1163,7 @@ public static class FingerprintPersonaGenerator
                     "Microsoft Hanhan - Chinese (Traditional, Taiwan)|zh-TW|local",
                     "Microsoft Zhiwei - Chinese (Traditional, Taiwan)|zh-TW|local",
                     "Google 國語（臺灣）|zh-TW|remote",
-                ],
-                false),
+                ]),
             "CN" => (
                 "zh-CN",
                 (IReadOnlyList<string>)["zh-CN", "zh", "en-US", "en"],
@@ -1167,8 +1176,7 @@ public static class FingerprintPersonaGenerator
                     "Microsoft Kangkang - Chinese (Simplified, PRC)|zh-CN|local",
                     "Microsoft Yaoyao - Chinese (Simplified, PRC)|zh-CN|local",
                     "Google 普通话（中国大陆）|zh-CN|remote",
-                ],
-                true),
+                ]),
             _ => (
                 "en-US",
                 (IReadOnlyList<string>)["en-US", "en"],
@@ -1181,14 +1189,94 @@ public static class FingerprintPersonaGenerator
                     "Microsoft Mark - English (United States)|en-US|local",
                     "Microsoft Zira - English (United States)|en-US|local",
                     "Google US English|en-US|remote",
-                ],
-                false),
+                ]),
         };
 
         var timezone = IsValidIanaTimezone(egress?.Timezone) ? egress!.Timezone!.Trim() : defaultTz;
         var lat = egress?.Latitude is double dLat && double.IsFinite(dLat) && dLat is >= -90 and <= 90 ? dLat : defaultLat;
         var lon = egress?.Longitude is double dLon && double.IsFinite(dLon) && dLon is >= -180 and <= 180 ? dLon : defaultLon;
-        return (locale, languages, timezone, lat, lon, voices, isZhCn);
+        return (locale, languages, timezone, lat, lon, voices);
+    }
+
+    /// <summary>
+    /// 按最终生效的 Locale 选择语音列表；内置预设未覆盖该语言时沿用地区预设语音。
+    /// </summary>
+    /// <param name="locale">最终生效的 Locale 标签。</param>
+    /// <param name="regionLocale">地区预设 Locale 标签。</param>
+    /// <param name="regionVoices">地区预设语音列表。</param>
+    /// <returns><c>name|lang|local</c> 格式的语音列表。</returns>
+    private static IReadOnlyList<string> ResolveVoices(string locale, string regionLocale, IReadOnlyList<string> regionVoices)
+    {
+        if (string.Equals(locale, regionLocale, StringComparison.OrdinalIgnoreCase))
+        {
+            return regionVoices;
+        }
+
+        var subtags = locale.Split('-');
+        var country = subtags[0].ToLowerInvariant() switch
+        {
+            "zh" => IsTraditionalChinese(subtags) ? "TW" : "CN",
+            "ja" => "JP",
+            "de" => "DE",
+            "en" => subtags.Contains("GB", StringComparer.OrdinalIgnoreCase) ? "GB" : "US",
+            _ => null,
+        };
+        return country is null
+            ? regionVoices
+            : ResolveRegionProfile(new EgressNetworkInfo(DefaultFallbackPublicIp, country, Timezone: null, Latitude: null, Longitude: null)).Voices;
+    }
+
+    /// <summary>
+    /// 按最终生效的 Locale 选择需要对页面隐藏的宿主机字体。
+    /// </summary>
+    /// <param name="locale">最终生效的 Locale 标签。</param>
+    /// <returns>需要隐藏的字体名称列表。</returns>
+    private static string[] ResolveHiddenFonts(string locale)
+    {
+        var subtags = locale.Split('-');
+        if (!string.Equals(subtags[0], "zh", StringComparison.OrdinalIgnoreCase))
+        {
+            return CjkFontsToHide;
+        }
+
+        return IsTraditionalChinese(subtags) ? NonZhHantFontsToHide : NonZhFontsToHide;
+    }
+
+    /// <summary>
+    /// 判断中文 Locale 是否使用繁体：显式脚本子标签优先，否则按台湾、香港、澳门地区推断。
+    /// </summary>
+    /// <param name="subtags">以 <c>-</c> 拆分的中文 Locale 子标签。</param>
+    /// <returns>繁体中文返回 <see langword="true"/>。</returns>
+    private static bool IsTraditionalChinese(string[] subtags)
+    {
+        if (subtags.Contains("Hans", StringComparer.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return subtags.Contains("Hant", StringComparer.OrdinalIgnoreCase) ||
+               subtags.Contains("TW", StringComparer.OrdinalIgnoreCase) ||
+               subtags.Contains("HK", StringComparer.OrdinalIgnoreCase) ||
+               subtags.Contains("MO", StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 推算与充电状态、电量自洽的电池时间；<c>-1</c> 按内核约定表示 <c>Infinity</c>。
+    /// </summary>
+    /// <param name="charging">是否处于充电状态。</param>
+    /// <param name="level">电量比例（<c>0..1</c>）。</param>
+    /// <param name="hash">环境确定性哈希，用于派生稳定的整机续航时长。</param>
+    /// <returns>充电剩余秒数与放电剩余秒数。</returns>
+    private static (double ChargingTime, double DischargingTime) ResolveBatteryTimes(bool charging, double level, byte[] hash)
+    {
+        if (charging)
+        {
+            // Windows 不提供充满所需时间，Chromium 仅在满电（按两位小数取整）时报告 0，其余报告 Infinity。
+            return (Math.Round(level, 2) >= 1.0 ? 0 : -1, -1);
+        }
+
+        var fullRuntimeSeconds = (4 * 3600) + (BitConverter.ToUInt16(hash, 16) % (4 * 3600));
+        return (-1, Math.Max(60, Math.Round(fullRuntimeSeconds * level)));
     }
 
     /// <summary>

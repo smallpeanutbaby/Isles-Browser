@@ -13,6 +13,7 @@ using ArcInput = AwA.Arc.Input;
 using ArcSelect = AwA.Arc.Select;
 using ArcSelectOption = AwA.Arc.SelectOption;
 using ArcStatusDot = AwA.Arc.StatusDot;
+using ClickArea = AwAUI.UI.Button;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -110,6 +111,12 @@ internal static class WindowSyncDialogView
             ],
         });
 
+        if (status.UnresponsiveProfileIds is { Count: > 0 } unresponsiveIds)
+        {
+            var names = string.Join(", ", unresponsiveIds.Select(id => profileNames.GetValueOrDefault(id, id.ToString("N")[..8])));
+            bodyChildren.Add(new Text(ShellLocalization.Tf(locale, "dialog.sync.unresponsive", names)) { Class = "isles-field-hint" });
+        }
+
         if (cdpSessions.Count < 2)
         {
             bodyChildren.Add(new Text(ShellLocalization.T(locale, "dialog.sync.needTwoCdp")) { Class = "isles-field-hint" });
@@ -144,9 +151,9 @@ internal static class WindowSyncDialogView
                 var fid = session.ProfileId;
                 var isChecked = selectedFollowerIds.Contains(fid);
                 var name = profileNames.GetValueOrDefault(fid, fid.ToString("N")[..8]);
-                followerNodes.Add(new Div
+                followerNodes.Add(new ClickArea
                 {
-                    Class = isChecked ? "isles-sync-follower-row isles-sync-follower-checked" : "isles-sync-follower-row",
+                    Class = isChecked ? "isles-click isles-sync-follower-row isles-sync-follower-checked" : "isles-click isles-sync-follower-row",
                     OnClick = _ => onToggleFollower(fid),
                     Children =
                     [
@@ -155,7 +162,7 @@ internal static class WindowSyncDialogView
                             Class = isChecked ? "isles-checkbox isles-checkbox-checked" : "isles-checkbox",
                             Children = isChecked ? [new Text("✓") { Class = "isles-checkbox-mark" }] : [],
                         },
-                        new Text($"{name} (CDP :{session.CdpPort!.Value.ToString(CultureInfo.InvariantCulture)})") { Class = "isles-row-title" },
+                        new Text(name) { Class = "isles-row-title" },
                     ],
                 });
             }
@@ -282,12 +289,7 @@ internal static class WindowSyncDialogView
                                         new ArcDialogDescription { Children = [new Text(ShellLocalization.T(locale, "dialog.sync.desc"))] },
                                     ],
                                 },
-                                new Div
-                                {
-                                    Class = "isles-dialog-close-btn",
-                                    OnClick = _ => onOpenChanged(false),
-                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
-                                },
+                                DialogCloseButton.Build(locale, () => onOpenChanged(false)),
                             ],
                         },
                         new Div { Class = "isles-dialog-body isles-form", Children = [.. bodyChildren] },

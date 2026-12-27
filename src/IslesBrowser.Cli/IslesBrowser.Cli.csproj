@@ -25,5 +25,6 @@
     <Content Include="..\..\automation\isles-runtime.mjs" Link="automation\isles-runtime.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\automation\runner.mjs" Link="automation\runner.mjs" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\automation\examples\check-fingerprint.mjs" Link="automation\examples\check-fingerprint.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\extensions\isles-agent-sidepanel\**" Link="extensions\isles-agent-sidepanel\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

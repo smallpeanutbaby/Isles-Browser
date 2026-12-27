@@ -166,6 +166,59 @@ public sealed class LocalSocks5RelayTests
     }
 
     /// <summary>
+    /// 验证客户端发送完请求并半关闭后，上游收到结束信号且随后返回的响应仍完整送达客户端。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task Relay_ClientHalfClose_StillDeliversRemainingResponse()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var response = new byte[256 * 1024];
+        Array.Fill(response, (byte)'r');
+
+        using var upstreamSocks = new TcpListener(IPAddress.Loopback, 0);
+        upstreamSocks.Start();
+        var upstreamTask = Task.Run(
+            async () =>
+            {
+                using var accepted = await upstreamSocks.AcceptTcpClientAsync(ct);
+                await using var s = accepted.GetStream();
+                var greetHead = await ReadBytesAsync(s, 2, ct);
+                _ = await ReadBytesAsync(s, greetHead[1], ct);
+                await s.WriteAsync(new byte[] { 0x05, 0x00 }, ct);
+                _ = await ReadBytesAsync(s, 4, ct);
+                var domLen = (await ReadBytesAsync(s, 1, ct))[0];
+                _ = await ReadBytesAsync(s, domLen + 2, ct);
+                await s.WriteAsync(new byte[] { 0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0 }, ct);
+
+                // 读到请求结束后才开始回送响应。
+                using var request = new MemoryStream();
+                await s.CopyToAsync(request, ct);
+                await s.WriteAsync(response, ct);
+                return Encoding.ASCII.GetString(request.ToArray());
+            },
+            ct);
+
+        var creds = new ProxyCredentials(ProxyProtocol.Socks5, "127.0.0.1", ((IPEndPoint)upstreamSocks.LocalEndpoint).Port, null, null);
+        await using var relay = new LocalSocks5Relay(creds);
+        relay.Start();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, relay.Port, ct);
+        await using var stream = client.GetStream();
+        await PerformLocalSocks5DomainConnectAsync(stream, "half-close.isles.test", 80, expectedReply: 0x00, ct);
+
+        await stream.WriteAsync("request"u8.ToArray(), ct);
+        client.Client.Shutdown(SocketShutdown.Send);
+
+        using var received = new MemoryStream();
+        await stream.CopyToAsync(received, ct);
+
+        Assert.Equal(response.Length, received.Length);
+        Assert.Equal("request", await upstreamTask);
+    }
+
+    /// <summary>
     /// 验证上游 SOCKS5 认证失败时，中继向本地客户端返回错误应答（<c>0x05</c>）且不建立隧道。
     /// </summary>
     /// <returns>异步测试任务。</returns>

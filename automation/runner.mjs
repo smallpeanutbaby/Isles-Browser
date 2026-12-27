@@ -6,6 +6,33 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { connectIsles, expect } from './isles-runtime.mjs';
 
+/**
+ * Convert the script's return value to plain JSON data. BigInt becomes a string and circular references are cut,
+ * because JSON.stringify would throw on them and a finished run would lose its receipt.
+ * @param {unknown} value
+ */
+function toPlainResult(value) {
+  const ancestors = [];
+  const json = JSON.stringify(value, function (key, item) {
+    if (typeof item === 'bigint') {
+      return item.toString();
+    }
+    if (typeof item !== 'object' || item === null) {
+      return item;
+    }
+    // `this` is the object that holds `key`: forget everything below it before looking for a cycle.
+    while (ancestors.length > 0 && ancestors.at(-1) !== this) {
+      ancestors.pop();
+    }
+    if (ancestors.includes(item)) {
+      return '[Circular]';
+    }
+    ancestors.push(item);
+    return item;
+  });
+  return json === undefined ? null : JSON.parse(json);
+}
+
 async function main() {
   const scriptArg = process.argv[2];
   if (!scriptArg) {
@@ -37,7 +64,7 @@ async function main() {
   };
 
   try {
-    runtime = await connectIsles({ artifactsDir });
+    runtime = await connectIsles({ artifactsDir, scriptPath });
     receipt.driver = runtime.isles.session.driver;
 
     const userModule = await import(pathToFileURL(scriptPath).href);
@@ -59,8 +86,8 @@ async function main() {
       expect,
     });
 
+    receipt.result = toPlainResult(result);
     receipt.ok = true;
-    receipt.result = result === undefined ? null : result;
     receipt.artifacts = runtime.isles.getRecordedArtifacts();
   } catch (err) {
     receipt.ok = false;

@@ -2,6 +2,7 @@ using System.Text;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Proxies;
+using IslesBrowser.Infrastructure.Agent;
 using IslesBrowser.Infrastructure.Security;
 using IslesBrowser.Infrastructure.Storage;
 using Xunit;
@@ -234,6 +235,72 @@ public sealed class SqliteRepositoryTests : IDisposable
             newer.UpdatedAt,
             ct));
         Assert.Null(await profiles.GetByIdAsync(created.Id, ct));
+    }
+
+    /// <summary>
+    /// 验证 v6 → v7 迁移：既有模型按“接口地址 + 密钥引用”归并为供应商，不同密钥不合并，模型自身的步数等设置保持不变；
+    /// 删除供应商时级联删除其下模型。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task InitializeAsync_MigratesV6Models_IntoOperators()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = new SqliteDatabase(new AppPaths(_tempDir));
+        await db.InitializeAsync(ct);
+
+        // 把库退回 v6：没有供应商表，模型表也没有 operator_id 列。
+        await using (var conn = await db.OpenConnectionAsync(ct))
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = """
+                DROP TABLE agent_providers;
+                DROP TABLE agent_operators;
+                CREATE TABLE agent_providers (
+                    id                TEXT PRIMARY KEY,
+                    name              TEXT NOT NULL,
+                    protocol          TEXT NOT NULL,
+                    base_url          TEXT NOT NULL,
+                    model             TEXT NOT NULL,
+                    secret_ref        TEXT NULL,
+                    default_max_steps INTEGER NOT NULL DEFAULT 25,
+                    timeout_seconds   INTEGER NOT NULL DEFAULT 60,
+                    llm_proxy_url     TEXT NULL,
+                    created_at        TEXT NOT NULL,
+                    updated_at        TEXT NOT NULL
+                );
+                INSERT INTO agent_providers (id, name, protocol, base_url, model, secret_ref, default_max_steps, created_at, updated_at) VALUES
+                    ('00000000-0000-0000-0000-000000000001', 'Cloud', 'openai-compatible', 'https://api.example/v1', 'cloud-a', 'ref-1', 40, $ts, $ts),
+                    ('00000000-0000-0000-0000-000000000002', 'Cloud', 'openai-compatible', 'https://api.example/v1', 'cloud-b', 'ref-2', 25, $ts, $ts),
+                    ('00000000-0000-0000-0000-000000000003', 'Local', 'openai-compatible', 'http://127.0.0.1:11434/v1', 'local-a', NULL, 25, $ts, $ts),
+                    ('00000000-0000-0000-0000-000000000004', 'Local', 'openai-compatible', 'http://127.0.0.1:11434/v1', 'local-b', NULL, 25, $ts, $ts);
+                PRAGMA user_version = 6;
+                """;
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToString("O"));
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        await db.InitializeAsync(ct);
+
+        var repo = new SqliteAgentRepository(db);
+        var operators = await repo.ListOperatorsAsync(ct);
+        var models = await repo.ListProvidersAsync(ct);
+        Assert.Equal(3, operators.Count);
+        Assert.Equal(4, models.Count);
+        Assert.All(models, m =>
+        {
+            var owner = Assert.Single(operators, o => o.Id == m.OperatorId);
+            Assert.Equal(owner.BaseUrl, m.BaseUrl);
+            Assert.Equal(owner.SecretRef, m.SecretRef);
+        });
+        Assert.Equal(40, Assert.Single(models, m => m.Model == "cloud-a").DefaultMaxSteps);
+
+        var local = Assert.Single(operators, o => o.SecretRef is null);
+        Assert.Equal(2, models.Count(m => m.OperatorId == local.Id));
+        Assert.True(await repo.DeleteOperatorAsync(local.Id, ct));
+        var remaining = await repo.ListProvidersAsync(ct);
+        Assert.Equal(2, remaining.Count);
+        Assert.DoesNotContain(remaining, m => m.OperatorId == local.Id);
     }
 
     /// <summary>

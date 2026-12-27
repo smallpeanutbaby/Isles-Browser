@@ -10,10 +10,13 @@ namespace IslesBrowser.Infrastructure.Settings;
 
 /// <summary>
 /// 基于本地 JSON 文件（<c>settings.json</c>）的配置存储实现，全程使用源生成序列化上下文以兼容 NativeAOT。
-/// 读取时容忍注释与尾随逗号；文件损坏时先改名备份再返回默认设置；通过进程内信号量串行化全部读改写操作，防止并发覆盖。
+/// 读取时容忍注释与尾随逗号；文件损坏时先改名备份再返回默认设置；全部读改写操作在进程内由信号量、在桌面端与 CLI 之间由锁文件串行化，防止并发覆盖。
 /// </summary>
 public sealed class JsonSettingsStore : ISettingsStore, IDisposable
 {
+    private const string WriteLockFileName = "settings.lock";
+    private static readonly TimeSpan WriteLockTimeout = TimeSpan.FromSeconds(5);
+
     private static readonly SettingsJsonContext ReadContext = new(new JsonSerializerOptions
     {
         PropertyNameCaseInsensitive = true,
@@ -66,6 +69,7 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            using var writeLock = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
             await SaveUnlockedAsync(settings, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -81,6 +85,7 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            using var writeLock = await AcquireWriteLockAsync(cancellationToken).ConfigureAwait(false);
             var current = await LoadUnlockedAsync(cancellationToken).ConfigureAwait(false);
             var updated = updater(current) ?? throw new InvalidOperationException("Settings updater returned null.");
             return await SaveUnlockedAsync(updated, cancellationToken).ConfigureAwait(false);
@@ -97,6 +102,22 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
     public void Dispose()
     {
         _gate.Dispose();
+    }
+
+    /// <summary>
+    /// 阻止其他进程同时改写配置文件。
+    /// </summary>
+    /// <param name="cancellationToken">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 释放后即允许其他进程写入的句柄。
+    /// </returns>
+    private Task<IDisposable> AcquireWriteLockAsync(CancellationToken cancellationToken)
+    {
+        _paths.EnsureDirectories();
+        Directory.CreateDirectory(_paths.LocksDirectory);
+        return CrossProcessFileLock.AcquireAsync(Path.Combine(_paths.LocksDirectory, WriteLockFileName), WriteLockTimeout, cancellationToken);
     }
 
     /// <summary>
@@ -146,16 +167,40 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
     /// </returns>
     private async Task<AppSettings> SaveUnlockedAsync(AppSettings settings, CancellationToken cancellationToken)
     {
-        _paths.EnsureDirectories();
-
         var normalized = Normalize(settings);
         var path = _paths.SettingsPath;
         var tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
 
         var json = JsonSerializer.Serialize(normalized, WriteContext.AppSettings);
-        await File.WriteAllTextAsync(tempPath, json, cancellationToken).ConfigureAwait(false);
-        File.Move(tempPath, path, overwrite: true);
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, json, cancellationToken).ConfigureAwait(false);
+            File.Move(tempPath, path, overwrite: true);
+        }
+        catch
+        {
+            TryDeleteFile(tempPath);
+            throw;
+        }
+
         return normalized;
+    }
+
+    /// <summary>
+    /// 尽力删除未能就位的临时文件。
+    /// </summary>
+    /// <param name="path">
+    /// 临时文件路径。
+    /// </param>
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     /// <summary>
@@ -172,6 +217,7 @@ public sealed class JsonSettingsStore : ISettingsStore, IDisposable
         KernelPath = string.IsNullOrWhiteSpace(settings.KernelPath) ? null : settings.KernelPath.Trim(),
         IpLookupUrl = settings.IpLookupUrl is null ? AppSettings.DefaultIpLookupUrl : settings.IpLookupUrl.Trim(),
         Language = string.IsNullOrWhiteSpace(settings.Language) ? AppSettings.DefaultLanguage : settings.Language.Trim(),
+        DefaultAgentModelId = settings.DefaultAgentModelId == Guid.Empty ? null : settings.DefaultAgentModelId,
     };
 
     /// <summary>

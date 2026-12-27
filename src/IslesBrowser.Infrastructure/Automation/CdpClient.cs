@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Automation;
 
 namespace IslesBrowser.Infrastructure.Automation;
@@ -16,8 +17,25 @@ namespace IslesBrowser.Infrastructure.Automation;
 public static class CdpClient
 {
     private const int MaxWebSocketMessageBytes = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// 等待元素出现的最长毫秒数。
+    /// </summary>
+    internal const int MaxSelectorWaitMilliseconds = 60_000;
+
     private const int CookieImportBatchSize = 200;
+
+    // Chromium 对“执行上下文已销毁”“页面已跳转”等情况返回的通用服务端错误码。
+    private const int CdpServerErrorCode = -32000;
+
+    // 正在显示的标签页返回 true；曾经显示过的返回 null；在后台打开、从没显示过的返回 false。
+    private const string PageViewedExpression =
+        "document.visibilityState === 'visible' ? true : " +
+        "performance.getEntriesByType('visibility-state').some(e => e.name === 'visible') ? null : false";
+
+    private const string SidePanelUrlPrefix = $"chrome-extension://{SidePanelExtensionConstants.FixedExtensionId}/";
     private static readonly TimeSpan DefaultCommandTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan PageProbeTimeout = TimeSpan.FromSeconds(1);
 
     private static readonly HttpClient LoopbackHttpClient = new(
         new SocketsHttpHandler
@@ -100,13 +118,13 @@ public static class CdpClient
     }
 
     /// <summary>
-    /// 解析目标页面标签的本地回环 CDP WebSocket 调试地址；若未指定 <paramref name="targetId"/> 则选取首个普通页面标签，若无页面标签则自动新建空白页。
+    /// 解析目标页面标签的本地回环 CDP WebSocket 调试地址；若未指定 <paramref name="targetId"/> 则选取用户正在看的普通页面标签（不会选中 Agent 侧边栏），若无页面标签则自动新建空白页。
     /// </summary>
     /// <param name="cdpPort">
     /// 本地回环 CDP 监听端口。
     /// </param>
     /// <param name="targetId">
-    /// 可选目标 ID；为空时自动选取首个可见页面。
+    /// 可选目标 ID；为空时自动选取用户正在看的页面。
     /// </param>
     /// <param name="cancellationToken">
     /// 取消令牌。
@@ -133,15 +151,13 @@ public static class CdpClient
         }
         else
         {
-            selected = targets.FirstOrDefault(t =>
+            var pages = targets.Where(t =>
                 string.Equals(t.Type, "page", StringComparison.OrdinalIgnoreCase) &&
                 !string.IsNullOrWhiteSpace(t.WebSocketDebuggerUrl) &&
                 !t.Url.StartsWith("devtools://", StringComparison.OrdinalIgnoreCase) &&
-                !t.Url.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase))
-                ?? targets.FirstOrDefault(t =>
-                    string.Equals(t.Type, "page", StringComparison.OrdinalIgnoreCase) &&
-                    !string.IsNullOrWhiteSpace(t.WebSocketDebuggerUrl) &&
-                    !t.Url.StartsWith("devtools://", StringComparison.OrdinalIgnoreCase));
+                !t.Url.StartsWith(SidePanelUrlPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+            var webPages = pages.Where(t => !t.Url.StartsWith("chrome://", StringComparison.OrdinalIgnoreCase)).ToList();
+            selected = await SelectViewedPageAsync(webPages.Count > 0 ? webPages : pages, cancellationToken).ConfigureAwait(false);
 
             if (selected is null)
             {
@@ -164,6 +180,78 @@ public static class CdpClient
 
         ValidateLoopbackWebSocketUri(selected.WebSocketDebuggerUrl);
         return selected;
+    }
+
+    /// <summary>
+    /// 从候选标签页中选出用户正在看的一个；都不可见时选最近看过的。<c>/json/list</c> 按最近活跃排序，
+    /// 但刚在后台打开、用户还没看过的标签页也会排在最前，因此不能直接取第一个。
+    /// </summary>
+    /// <param name="pages">按最近活跃先后排列的候选标签页。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>选中的标签页；没有候选时返回 <see langword="null"/>。</returns>
+    private static async Task<CdpTargetInfo?> SelectViewedPageAsync(List<CdpTargetInfo> pages, CancellationToken cancellationToken)
+    {
+        if (pages.Count <= 1)
+        {
+            return pages.Count == 1 ? pages[0] : null;
+        }
+
+        // 同时询问全部标签页，共用一个时限：休眠或被弹窗挡住的标签页不会回应，不能逐个等。
+        using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        probeCts.CancelAfter(PageProbeTimeout);
+        var probes = pages.Select(page => ProbePageViewedAsync(page, probeCts.Token)).ToArray();
+        CdpTargetInfo? lastViewed = null;
+        for (var i = 0; i < probes.Length; i++)
+        {
+            var viewed = await probes[i].ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (viewed == true)
+            {
+                await probeCts.CancelAsync().ConfigureAwait(false);
+                return pages[i];
+            }
+
+            // 没有回应的标签页可能正被弹窗挡住，按看过处理。
+            if (viewed is null)
+            {
+                lastViewed ??= pages[i];
+            }
+        }
+
+        return lastViewed ?? pages[0];
+    }
+
+    /// <summary>
+    /// 询问标签页是否正在显示。
+    /// </summary>
+    /// <param name="page">目标标签页。</param>
+    /// <param name="cancellationToken">探测时限令牌。</param>
+    /// <returns>正在显示返回 <see langword="true"/>；从没显示过返回 <see langword="false"/>；曾经显示过或没有回应返回 <see langword="null"/>。</returns>
+    private static async Task<bool?> ProbePageViewedAsync(CdpTargetInfo page, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(BuildEvaluateParams(PageViewedExpression, awaitPromise: false));
+            var result = await SendCommandAsync(page.WebSocketDebuggerUrl!, "Runtime.evaluate", doc.RootElement, cancellationToken)
+                .ConfigureAwait(false);
+            if (result.TryGetProperty("result", out var remote) &&
+                remote.ValueKind == JsonValueKind.Object &&
+                remote.TryGetProperty("value", out var value))
+            {
+                return value.ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => null,
+                };
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException or JsonException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -436,9 +524,74 @@ public static class CdpClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expression);
         var target = await ResolvePageTargetAsync(cdpPort, targetId, cancellationToken).ConfigureAwait(false);
-        var paramBytes = BuildEvaluateParams(expression, awaitPromise);
-        using var doc = JsonDocument.Parse(paramBytes);
-        var result = await SendCommandAsync(target.WebSocketDebuggerUrl!, "Runtime.evaluate", doc.RootElement, cancellationToken)
+        return (target.Id, await EvaluateOnPageAsync(target.WebSocketDebuggerUrl!, expression, awaitPromise, contextId: null, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// 读取页面当前主文档的标识；跨文档跳转后 <c>LoaderId</c> 会变化。
+    /// </summary>
+    /// <param name="webSocketUrl">页面的本地回环调试地址。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>主框架标识与文档标识。</returns>
+    internal static async Task<(string FrameId, string LoaderId)> GetMainDocumentAsync(string webSocketUrl, CancellationToken cancellationToken)
+    {
+        var result = await SendCommandAsync(webSocketUrl, "Page.getFrameTree", null, cancellationToken).ConfigureAwait(false);
+        if (result.TryGetProperty("frameTree", out var tree) &&
+            tree.ValueKind == JsonValueKind.Object &&
+            tree.TryGetProperty("frame", out var frame) &&
+            frame.ValueKind == JsonValueKind.Object &&
+            GetString(frame, "id") is { Length: > 0 } frameId)
+        {
+            return (frameId, GetString(frame, "loaderId") ?? string.Empty);
+        }
+
+        throw new CdpCommandException("Page.getFrameTree", "The page did not report its main document.");
+    }
+
+    /// <summary>
+    /// 为指定框架建立隔离的脚本环境：能读写页面内容，但其中的变量和函数对网页自身脚本不可见。
+    /// </summary>
+    /// <param name="webSocketUrl">页面的本地回环调试地址。</param>
+    /// <param name="frameId">目标框架标识。</param>
+    /// <param name="worldName">隔离环境名称。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>隔离环境的执行上下文编号，文档销毁后失效。</returns>
+    internal static async Task<int> CreateIsolatedWorldAsync(string webSocketUrl, string frameId, string worldName, CancellationToken cancellationToken)
+    {
+        var buffer = new ArrayBufferWriter<byte>(128);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("frameId", frameId);
+            writer.WriteString("worldName", worldName);
+            writer.WriteEndObject();
+        }
+
+        using var doc = JsonDocument.Parse(buffer.WrittenMemory);
+        var result = await SendCommandAsync(webSocketUrl, "Page.createIsolatedWorld", doc.RootElement, cancellationToken).ConfigureAwait(false);
+        return result.TryGetProperty("executionContextId", out var idEl) && idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt32(out var contextId)
+            ? contextId
+            : throw new CdpCommandException("Page.createIsolatedWorld", "The page did not return an execution context.");
+    }
+
+    /// <summary>
+    /// 在指定页面上求值并取出按值返回的结果。
+    /// </summary>
+    /// <param name="webSocketUrl">页面的本地回环调试地址。</param>
+    /// <param name="expression">待求值的 JavaScript 表达式。</param>
+    /// <param name="awaitPromise">是否等待 Promise 解析完成。</param>
+    /// <param name="contextId">执行上下文编号；为空时在网页自身环境中执行。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>结果 JSON 节点；没有返回值时为 JSON <c>null</c>。</returns>
+    internal static async Task<JsonElement> EvaluateOnPageAsync(
+        string webSocketUrl,
+        string expression,
+        bool awaitPromise,
+        int? contextId,
+        CancellationToken cancellationToken)
+    {
+        using var doc = JsonDocument.Parse(BuildEvaluateParams(expression, awaitPromise, contextId));
+        var result = await SendCommandAsync(webSocketUrl, "Runtime.evaluate", doc.RootElement, cancellationToken)
             .ConfigureAwait(false);
 
         if (result.TryGetProperty("exceptionDetails", out var exDetails) && exDetails.ValueKind == JsonValueKind.Object)
@@ -460,17 +613,17 @@ public static class CdpClient
         {
             if (remoteObj.TryGetProperty("value", out var valueEl))
             {
-                return (target.Id, valueEl.Clone());
+                return valueEl.Clone();
             }
 
             if (remoteObj.TryGetProperty("unserializableValue", out var unserializable))
             {
-                return (target.Id, unserializable.Clone());
+                return unserializable.Clone();
             }
         }
 
         using var nullDoc = JsonDocument.Parse("null");
-        return (target.Id, nullDoc.RootElement.Clone());
+        return nullDoc.RootElement.Clone();
     }
 
     /// <summary>
@@ -639,18 +792,25 @@ public static class CdpClient
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(selector);
-        var clampedTimeout = Math.Clamp(timeoutMs, 100, 60000);
+        var clampedTimeout = Math.Clamp(timeoutMs, 100, MaxSelectorWaitMilliseconds);
         var target = await ResolvePageTargetAsync(cdpPort, targetId, cancellationToken).ConfigureAwait(false);
         var checkScript = BuildSelectorExistsScript(selector, requireVisible);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
-            var (_, val) = await EvaluateAsync(cdpPort, checkScript, target.Id, awaitPromise: false, cancellationToken)
-                .ConfigureAwait(false);
-            if (val.ValueKind == JsonValueKind.True)
+            try
             {
-                return (true, target.Id, (int)sw.ElapsedMilliseconds);
+                var (_, val) = await EvaluateAsync(cdpPort, checkScript, target.Id, awaitPromise: false, cancellationToken)
+                    .ConfigureAwait(false);
+                if (val.ValueKind == JsonValueKind.True)
+                {
+                    return (true, target.Id, (int)sw.ElapsedMilliseconds);
+                }
+            }
+            catch (CdpCommandException ex) when (ex.ErrorCode == CdpServerErrorCode)
+            {
+                // 页面正在跳转，旧文档已销毁；元素可能出现在新页面里，继续等到时限。
             }
 
             if (sw.ElapsedMilliseconds >= clampedTimeout)
@@ -1168,8 +1328,9 @@ public static class CdpClient
     /// </summary>
     /// <param name="expression">JS 表达式。</param>
     /// <param name="awaitPromise">是否等待 Promise。</param>
+    /// <param name="contextId">可选执行上下文编号；为空时使用网页自身环境。</param>
     /// <returns>UTF-8 JSON 字节数组。</returns>
-    private static byte[] BuildEvaluateParams(string expression, bool awaitPromise)
+    private static byte[] BuildEvaluateParams(string expression, bool awaitPromise, int? contextId = null)
     {
         var buffer = new ArrayBufferWriter<byte>(256);
         using var writer = new Utf8JsonWriter(buffer);
@@ -1177,6 +1338,11 @@ public static class CdpClient
         writer.WriteString("expression", expression);
         writer.WriteBoolean("returnByValue", true);
         writer.WriteBoolean("awaitPromise", awaitPromise);
+        if (contextId is int id)
+        {
+            writer.WriteNumber("contextId", id);
+        }
+
         writer.WriteEndObject();
         writer.Flush();
         return buffer.WrittenSpan.ToArray();

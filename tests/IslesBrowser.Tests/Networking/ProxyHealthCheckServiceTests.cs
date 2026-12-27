@@ -3,7 +3,6 @@ using System.Net.Sockets;
 using System.Text;
 using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Proxies;
-using IslesBrowser.Core.Runtime;
 using IslesBrowser.Infrastructure.Networking;
 using IslesBrowser.Infrastructure.Security;
 using IslesBrowser.Infrastructure.Storage;
@@ -92,6 +91,9 @@ public sealed class ProxyHealthCheckServiceTests : IDisposable
             var offlineRes = await service.CheckAsync(liveProxy.Id, lookupUrl: string.Empty, ct);
             Assert.True(offlineRes.Ok);
             Assert.Null(offlineRes.EgressIp);
+            var afterOffline = await repo.GetByIdAsync(liveProxy.Id, ct);
+            Assert.Equal("203.0.113.77", afterOffline?.LastHealth?.EgressIp);
+            Assert.Equal("America/New_York", afterOffline?.LastHealth?.Timezone);
 
             // 3. 批量并发检测（存活 + 不可达 + 重复代理 ID），验证自动去重、错误脱敏绝不泄露密码且快照均持久化
             var batch = await service.CheckManyAsync(
@@ -140,6 +142,39 @@ public sealed class ProxyHealthCheckServiceTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// 验证调用方主动取消检测时向上抛出取消异常，且不会把可用代理记录为失败。
+    /// </summary>
+    /// <param name="lookupSwallowsCancellation">查询客户端是否把取消吞成空结果。</param>
+    /// <returns>异步测试任务。</returns>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CheckAsync_WhenCallerCancels_ThrowsAndKeepsStoredHealth(bool lookupSwallowsCancellation)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var db = new SqliteDatabase(new AppPaths(_tempDir));
+        await db.InitializeAsync(ct);
+        var repo = new SqliteProxyRepository(db, new StubProtector());
+        var proxy = await repo.CreateAsync(new ProxyDraft("Good", ProxyProtocol.Socks5, "198.51.100.10", 1080), ct);
+        await repo.UpdateHealthAsync(
+            proxy.Id,
+            new ProxyHealthSnapshot(true, 42, "203.0.113.77", "US", "America/New_York", DateTimeOffset.UtcNow.AddMinutes(-1)),
+            ct);
+
+        using var callerCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var lookup = new CancellingEgressLookup(callerCts, lookupSwallowsCancellation);
+        var service = new ProxyHealthCheckService(repo, new FakeRelayFactory(), lookup);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => service.CheckAsync(proxy.Id, "https://ipwho.is/", callerCts.Token));
+
+        var stored = (await repo.GetByIdAsync(proxy.Id, ct))?.LastHealth;
+        Assert.NotNull(stored);
+        Assert.True(stored.Ok);
+        Assert.Equal(42, stored.LatencyMs);
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
@@ -184,6 +219,25 @@ public sealed class ProxyHealthCheckServiceTests : IDisposable
 
         /// <inheritdoc />
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>在查询途中触发调用方取消的出口查询替身。</summary>
+    private sealed class CancellingEgressLookup(CancellationTokenSource callerCts, bool swallowCancellation) : IEgressIpLookupClient
+    {
+        /// <inheritdoc />
+        public async Task<EgressNetworkInfo?> LookupAsync(
+            string lookupUrl,
+            int? localSocks5Port,
+            CancellationToken cancellationToken = default)
+        {
+            await callerCts.CancelAsync();
+            if (!swallowCancellation)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            return null;
+        }
     }
 
     /// <summary>测试专用固定出口信息查询替身。</summary>

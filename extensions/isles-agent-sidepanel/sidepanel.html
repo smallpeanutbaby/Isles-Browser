@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Isles Agent Side Panel</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="header">
+    <div>
+      <h1 class="title">Isles Agent</h1>
+      <div id="profileMeta" class="subtitle"></div>
+    </div>
+    <span id="statusBadge" class="badge" role="status"></span>
+  </header>
+
+  <section id="approvalCard" class="approval-card hidden" role="alertdialog" aria-labelledby="approvalTitle" aria-describedby="approvalDetails approvalHint">
+    <h2 id="approvalTitle" class="approval-title" data-text="approvalTitle">Approval needed</h2>
+    <dl id="approvalDetails" class="approval-details"></dl>
+    <p id="approvalHint" class="approval-hint" data-text="approvalHint">Esc rejects. Holding a key down never approves.</p>
+    <div class="approval-actions">
+      <button id="rejectBtn" type="button" class="btn btn-primary" data-text="reject">Reject (default)</button>
+      <button id="approveBtn" type="button" class="btn btn-secondary" data-text="approve">Approve once</button>
+    </div>
+  </section>
+
+  <main class="main">
+    <section class="composer">
+      <label class="label" for="goalInput" data-text="goalLabel">Task goal</label>
+      <textarea id="goalInput" class="textarea" rows="3" data-placeholder="goalPlaceholder" placeholder="Describe what the agent should do in this browser..."></textarea>
+      <div class="actions">
+        <button id="runBtn" type="button" class="btn btn-primary" data-text="run">Run</button>
+        <button id="pauseBtn" type="button" class="btn btn-secondary" data-text="pause" disabled>Pause</button>
+        <button id="resumeBtn" type="button" class="btn btn-secondary" data-text="resume" disabled>Resume</button>
+        <button id="cancelBtn" type="button" class="btn btn-secondary" data-text="cancel" disabled>Cancel</button>
+      </div>
+    </section>
+
+    <section class="timeline-section">
+      <h2 id="timelineTitle" class="section-title" data-text="timeline">Timeline</h2>
+      <div id="timeline" class="timeline" role="log" aria-labelledby="timelineTitle"></div>
+    </section>
+  </main>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

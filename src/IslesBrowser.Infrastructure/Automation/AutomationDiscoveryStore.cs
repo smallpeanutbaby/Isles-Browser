@@ -1,19 +1,19 @@
-using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Automation;
 
 namespace IslesBrowser.Infrastructure.Automation;
 
 /// <summary>
 /// 负责原子写入、读取、校验与安全清理本机自动化控制 API 的发现文件（<c>automation-api.json</c>）。
+/// 发现文件仅用于只读寻址，所有权严格由 <see cref="WorkspaceHostLockManager"/> 管理的 <c>workspace-host.lock</c> 授予。
 /// </summary>
 public static class AutomationDiscoveryStore
 {
-    private const string PublisherLockFileName = "automation-api.lock";
-
     /// <summary>
-    /// 为当前数据目录获取跨进程独占的自动化 API 发布者锁，保证同一数据目录至多存在一个对外发布的自动化守护/桌面宿主，并串行保护发现文件的写入与清理。
+    /// 为当前数据目录获取贯穿全生命周期的跨进程唯一宿主独占锁（委托至 <see cref="WorkspaceHostLockManager"/>），
+    /// 保证同一数据目录至多存在一个托管宿主，并串行保护发现文件的写入与清理。
     /// </summary>
     /// <param name="locksDirectory">
     /// 数据目录下的跨进程锁目录绝对路径。
@@ -21,31 +21,15 @@ public static class AutomationDiscoveryStore
     /// <returns>
     /// 获取成功返回独占锁句柄（由宿主持有至停机清理完成），已被其它存活宿主持有则返回 <see langword="null"/>。
     /// </returns>
-    public static IDisposable? TryAcquirePublisherLock(string locksDirectory)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(locksDirectory);
-        Directory.CreateDirectory(locksDirectory);
-        var lockPath = Path.Combine(locksDirectory, PublisherLockFileName);
-
-        try
-        {
-            var stream = new FileStream(
-                lockPath,
-                FileMode.OpenOrCreate,
-                FileAccess.ReadWrite,
-                FileShare.None,
-                bufferSize: 128,
-                FileOptions.None);
-            return new PublisherLockHandle(stream, lockPath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
+    public static IDisposable? TryAcquirePublisherLock(string locksDirectory) =>
+        WorkspaceHostLockManager.TryAcquire(
+            locksDirectory,
+            WorkspaceHostMode.CliServe,
+            ownerId: "publisher",
+            publishesDiscovery: true);
 
     /// <summary>
-    /// 通过临时文件原子替换将自动化 API 运行时发现信息写入磁盘。
+    /// 通过临时文件原子替换将自动化 API 运行时发现信息写入磁盘；Linux / macOS 上仅当前用户可读写。
     /// </summary>
     /// <param name="filePath">
     /// 发现文件绝对路径。
@@ -70,11 +54,29 @@ public static class AutomationDiscoveryStore
             Directory.CreateDirectory(parentDir);
         }
 
-        var json = JsonSerializer.Serialize(info, AutomationCoreJsonContext.Default.AutomationDiscoveryInfo);
+        var json = JsonSerializer.SerializeToUtf8Bytes(info, AutomationCoreJsonContext.Default.AutomationDiscoveryInfo);
         var tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            Options = FileOptions.Asynchronous,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            // 文件里有访问令牌：创建时就只允许当前用户读写，不能先按默认权限写出再收紧。
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
         try
         {
-            await File.WriteAllTextAsync(tempPath, json, cancellationToken).ConfigureAwait(false);
+            var stream = new FileStream(tempPath, options);
+            await using (stream.ConfigureAwait(false))
+            {
+                await stream.WriteAsync(json, cancellationToken).ConfigureAwait(false);
+            }
+
             File.Move(tempPath, filePath, overwrite: true);
         }
         catch
@@ -113,9 +115,23 @@ public static class AutomationDiscoveryStore
                 return null;
             }
 
-            if (!IsProcessAlive(info.ProcessId))
+            if (!WorkspaceHostLockManager.IsProcessMatchingIdentity(info.ProcessId, info.HostStartTicks))
             {
                 return null;
+            }
+
+            // 若同数据目录存在有效 workspace-host.lock 且携带强实例标识，校验发现文件未与当前持锁宿主失配。
+            var dataDir = Path.GetDirectoryName(filePath);
+            if (!string.IsNullOrWhiteSpace(dataDir))
+            {
+                var activeLock = WorkspaceHostLockManager.TryReadActiveRecord(Path.Combine(dataDir, "locks"));
+                if (activeLock is not null &&
+                    (activeLock.ProcessId != info.ProcessId ||
+                     (!string.IsNullOrWhiteSpace(info.InstanceNonce) &&
+                      !string.Equals(activeLock.InstanceNonce, info.InstanceNonce, StringComparison.Ordinal))))
+                {
+                    return null;
+                }
             }
 
             return info;
@@ -138,7 +154,14 @@ public static class AutomationDiscoveryStore
     /// <param name="expectedToken">
     /// 当前实例的 Bearer 令牌。
     /// </param>
-    public static void TryRemoveIfOwned(string filePath, int expectedProcessId, string expectedToken)
+    /// <param name="expectedInstanceNonce">
+    /// 可选当前实例的随机 Nonce 标识（非空时参与归属核对）。
+    /// </param>
+    public static void TryRemoveIfOwned(
+        string filePath,
+        int expectedProcessId,
+        string expectedToken,
+        string? expectedInstanceNonce = null)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
@@ -151,7 +174,10 @@ public static class AutomationDiscoveryStore
             var existing = JsonSerializer.Deserialize(json, AutomationCoreJsonContext.Default.AutomationDiscoveryInfo);
             if (existing is null ||
                 existing.ProcessId != expectedProcessId ||
-                !string.Equals(existing.Token, expectedToken, StringComparison.Ordinal))
+                !string.Equals(existing.Token, expectedToken, StringComparison.Ordinal) ||
+                (!string.IsNullOrWhiteSpace(expectedInstanceNonce) &&
+                 !string.IsNullOrWhiteSpace(existing.InstanceNonce) &&
+                 !string.Equals(existing.InstanceNonce, expectedInstanceNonce, StringComparison.Ordinal)))
             {
                 return;
             }
@@ -188,24 +214,6 @@ public static class AutomationDiscoveryStore
     }
 
     /// <summary>
-    /// 检查指定 PID 进程是否仍在运行。
-    /// </summary>
-    /// <param name="processId">操作系统 PID。</param>
-    /// <returns>存活返回 <see langword="true"/>。</returns>
-    private static bool IsProcessAlive(int processId)
-    {
-        try
-        {
-            using var proc = Process.GetProcessById(processId);
-            return !proc.HasExited;
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            return false;
-        }
-    }
-
-    /// <summary>
     /// 静默删除临时文件。
     /// </summary>
     /// <param name="path">文件路径。</param>
@@ -220,33 +228,6 @@ public static class AutomationDiscoveryStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-        }
-    }
-
-    /// <summary>
-    /// 封装自动化 API 发布者独占文件锁句柄，释放时关闭句柄并尽力清理锁文件。
-    /// </summary>
-    private sealed class PublisherLockHandle(FileStream stream, string lockPath) : IDisposable
-    {
-        private FileStream? _stream = stream;
-
-        /// <inheritdoc />
-        public void Dispose()
-        {
-            var current = Interlocked.Exchange(ref _stream, null);
-            if (current is null)
-            {
-                return;
-            }
-
-            try
-            {
-                current.Dispose();
-            }
-            finally
-            {
-                TryDeleteFile(lockPath);
-            }
         }
     }
 }

@@ -59,11 +59,15 @@ public sealed partial class MainShellView : Component, IDisposable
     private readonly State<string> _newScheduleName = new(string.Empty);
     private readonly State<string> _newScheduleScript = new(string.Empty);
     private readonly State<string> _newScheduleProfileId = new(AutomationPageView.NoTargetProfileOptionValue);
-    private readonly State<string> _newScheduleInitialUrl = new(string.Empty);
+    private readonly State<string> _newScheduleGroup = new(string.Empty);
     private readonly State<string> _newScheduleInterval = new("60");
     private readonly State<bool> _newScheduleHeadless = new(true);
     private readonly State<string?> _scheduleFormError = new((string?)null);
     private readonly State<bool> _automationBusy = new(false);
+
+    // 正在执行的脚本：键与页面上的行对应，取消令牌源只在 UI 线程上读写。
+    private readonly Dictionary<string, CancellationTokenSource> _automationRunCancellations = new(StringComparer.Ordinal);
+    private readonly State<IReadOnlySet<string>> _runningAutomationKeys = new(new HashSet<string>());
 
     private readonly State<bool> _showCreateProfileDialog = new(false);
     private readonly State<string> _newProfileName = new(string.Empty);
@@ -91,21 +95,30 @@ public sealed partial class MainShellView : Component, IDisposable
     private readonly State<string> _backupFilePath = new(string.Empty);
     private readonly State<string> _backupPassphrase = new(string.Empty);
     private readonly State<bool> _backupIncludePasswords = new(true);
+    private readonly State<bool> _backupConfirmOverwrite = new(false);
     private readonly State<string?> _backupDialogError = new((string?)null);
     private readonly State<bool> _backupBusy = new(false);
     private readonly State<(Guid Id, string Name)?> _pendingDeleteProfile = new(((Guid Id, string Name)?)null);
+    private readonly State<bool> _deleteProfileBusy = new(false);
+    private readonly State<IReadOnlyList<(Guid Id, string Name)>?> _pendingBulkDeleteProfiles = new((IReadOnlyList<(Guid Id, string Name)>?)null);
     private readonly State<(Guid Id, string Name, IReadOnlyList<Guid> BoundProfileIds, string? Notice, long Generation)?> _pendingDeleteProxy = new(((Guid Id, string Name, IReadOnlyList<Guid> BoundProfileIds, string? Notice, long Generation)?)null);
     private readonly State<bool> _deleteProxyBusy = new(false);
     private readonly Ref<Element> _deleteProxyCancelRef = new();
-    private readonly State<(Guid Id, string Name)?> _pendingDiskCleanup = new(((Guid Id, string Name)?)null);
+    private readonly State<IReadOnlyList<(Guid Id, string Name)>> _pendingDiskCleanups = new([]);
+    private readonly State<bool> _diskCleanupBusy = new(false);
+    private readonly State<ConfirmRequest?> _confirmRequest = new((ConfirmRequest?)null);
     private readonly State<BrowserProfile?> _editingFingerprintProfile = new((BrowserProfile?)null);
     private readonly State<FingerprintFormState> _fingerprintForm = new(new FingerprintFormState());
     private readonly State<string?> _fingerprintDialogError = new((string?)null);
     private readonly State<bool> _fingerprintDialogBusy = new(false);
+    private readonly State<bool> _fingerprintConflict = new(false);
 
     private readonly State<string> _kernelPathInput = new(string.Empty);
     private readonly State<string> _ipLookupInput = new(AppSettings.DefaultIpLookupUrl);
     private readonly State<bool> _enableRemoteDebugging = new(false);
+
+    // 「插件配置」页显示的是已保存的设置，不受设置页尚未保存的修改影响。
+    private readonly State<bool> _savedRemoteDebugging = new(false);
     private readonly State<bool> _enableAutomationApi = new(false);
     private readonly State<string> _automationApiPortInput = new("0");
     private readonly State<string?> _automationApiBaseUrl = new((string?)null);
@@ -116,6 +129,7 @@ public sealed partial class MainShellView : Component, IDisposable
     private readonly State<bool> _darkTheme;
     private readonly State<bool> _isMaximized = new(false);
     private readonly State<string> _languagePreference;
+    private readonly State<string> _activeSettingsTab = new(SettingsPageView.TabAppearance);
     private readonly State<string?> _statusMessage = new((string?)null);
     private readonly State<AlertTone> _statusTone = new(AlertTone.Info);
 
@@ -128,9 +142,13 @@ public sealed partial class MainShellView : Component, IDisposable
     private long _createProxyOpSeq;
     private long _deleteProxyOpSeq;
     private long _deleteProxyConfirmGen;
-    private long _batchProxyOpSeq;
-    private long _backupOpSeq;
     private long _fingerprintOpSeq;
+
+    // 设置读取成功之前不允许保存，否则会用输入框里的默认值盖掉用户原来的设置。
+    private bool _settingsLoaded;
+
+    // 用户在初始加载完成前已切换过外观偏好时，不再用加载到的旧值覆盖。
+    private bool _appearanceChangedByUser;
 
     /// <summary>
     /// 初始化桌面端主壳子视图。
@@ -139,14 +157,17 @@ public sealed partial class MainShellView : Component, IDisposable
     /// <param name="initialDarkTheme">启动时的初始深色主题状态。</param>
     /// <param name="initialLanguage">启动时的初始界面语言偏好（如 <c>auto</c>、<c>zh-CN</c>、<c>en-US</c>）。</param>
     /// <param name="logger">可选诊断日志记录器。</param>
+    /// <param name="agentController">可选内置 AI Agent 工作台应用控制器。</param>
     public MainShellView(
         WorkspaceController controller,
         bool initialDarkTheme = false,
         string? initialLanguage = null,
-        ILogger<MainShellView>? logger = null)
+        ILogger<MainShellView>? logger = null,
+        AgentWorkspaceController? agentController = null)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _logger = logger ?? NullLogger<MainShellView>.Instance;
+        _agentController = agentController;
         _darkTheme = new State<bool>(initialDarkTheme);
         _languagePreference = new State<string>(AppLocalizer.NormalizePreference(initialLanguage));
         _trayManager = new DesktopTrayManager(OnRestoreFromTray, ForceQuitApplication);
@@ -172,6 +193,7 @@ public sealed partial class MainShellView : Component, IDisposable
     /// </summary>
     public void Dispose()
     {
+        ClearAgentSensitiveStateOnDispose();
         _controller.SessionsChanged -= OnLauncherSessionsChanged;
         _controller.AutomationScheduleExecuted -= OnAutomationScheduleExecuted;
 
@@ -262,9 +284,12 @@ public sealed partial class MainShellView : Component, IDisposable
         _controller.SessionsChanged += OnLauncherSessionsChanged;
         _controller.AutomationScheduleExecuted -= OnAutomationScheduleExecuted;
         _controller.AutomationScheduleExecuted += OnAutomationScheduleExecuted;
+        SubscribeAgentEventBus();
         _controller.StartAutomationScheduler();
         _runningSessions.Value = _controller.GetRunningSessions();
         _ = LoadInitialDataAsync(freshCts.Token);
+        _ = RefreshAgentDataAsync();
+        _ = RestoreSidePanelOptInAsync(freshCts.Token);
     }
 
     /// <summary>
@@ -293,40 +318,46 @@ public sealed partial class MainShellView : Component, IDisposable
             : _isMaximized.Value;
         _ = _isMaximized.Value;
 
+        var isFlushLayout = section is NavSection.Agent or NavSection.AgentOperators or NavSection.AgentModels or NavSection.AgentSkills or NavSection.Settings;
         var mainChildren = new List<Node>();
-        var pendingCleanup = _pendingDiskCleanup.Value;
+        var pendingCleanups = _pendingDiskCleanups.Value;
         if (!string.IsNullOrWhiteSpace(message))
         {
-            mainChildren.Add(new ArcAlert
+            var alertNode = new ArcAlert
             {
                 Tone = tone,
                 Title = tone == AlertTone.Danger ? ShellLocalization.T(locale, "alert.error") : ShellLocalization.T(locale, "alert.info"),
                 Description = message,
                 Dismissible = true,
                 OnDismiss = () => _statusMessage.Value = null,
-            });
+            };
+            mainChildren.Add(isFlushLayout
+                ? new Div { Class = "isles-main-agent-alert", Children = [alertNode] }
+                : alertNode);
         }
 
-        if (pendingCleanup is { } cleanupTarget)
+        if (pendingCleanups.Count > 0)
         {
+            var cleanupBusy = _diskCleanupBusy.Value;
             mainChildren.Add(new Div
             {
-                Class = "isles-toolbar",
+                Class = "isles-cleanup-banner",
                 Children =
                 [
+                    .. pendingCleanups.Select(target => new ArcButton
+                    {
+                        Variant = ButtonVariant.Secondary,
+                        Size = ControlSize.Small,
+                        Disabled = cleanupBusy,
+                        OnClick = _ => StartRetryDiskCleanup(target.Id, target.Name),
+                        Children = [new Text(ShellLocalization.Tf(locale, "profiles.retryDiskCleanup", target.Name))],
+                    }),
                     new ArcButton
                     {
                         Variant = ButtonVariant.Secondary,
                         Size = ControlSize.Small,
-                        OnClick = _ => StartRetryDiskCleanup(cleanupTarget.Id, cleanupTarget.Name),
-                        Children = [new Text(ShellLocalization.Tf(locale, "profiles.retryDiskCleanup", cleanupTarget.Name))],
-                    },
-                    new ArcButton
-                    {
-                        Variant = ButtonVariant.Secondary,
-                        Size = ControlSize.Small,
-                        OnClick = _ => _pendingDiskCleanup.Value = null,
-                        Children = [new Text(ShellLocalization.T(locale, "common.cancel"))],
+                        OnClick = _ => _pendingDiskCleanups.Value = [],
+                        Children = [new Text(ShellLocalization.T(locale, "profiles.dismissDiskCleanup"))],
                     },
                 ],
             });
@@ -352,7 +383,12 @@ public sealed partial class MainShellView : Component, IDisposable
                 proxiesSnapshot,
                 _runningSessions.Value,
                 _launchingIds.Value,
-                _selectedProfileIds.Value,
+                ComputeVisibleProfileSelection(
+                    profilesSnapshot,
+                    proxiesSnapshot,
+                    _selectedProfileGroup.Value,
+                    _profileSearch.Value,
+                    _selectedProfileIds.Value),
                 _bulkProxySelection.Value,
                 _bulkGroupInput.Value,
                 _bulkBusy.Value,
@@ -361,8 +397,16 @@ public sealed partial class MainShellView : Component, IDisposable
                 _profileSearch.Value,
                 _selectedProfileGroup.Value,
                 _profileSearchRef,
-                v => _profileSearch.Value = v,
-                groupKey => _selectedProfileGroup.Value = groupKey,
+                v =>
+                {
+                    _profileSearch.Value = v;
+                    PruneProfileSelectionToVisible();
+                },
+                groupKey =>
+                {
+                    _selectedProfileGroup.Value = groupKey;
+                    PruneProfileSelectionToVisible();
+                },
                 () => { _ = RefreshListsAsync(); },
                 TileRunningWindows,
                 OpenWindowSyncDialog,
@@ -377,7 +421,7 @@ public sealed partial class MainShellView : Component, IDisposable
                 () => { _ = BulkStopSelectedAsync(); },
                 () => { _ = BulkApplyProxySelectedAsync(); },
                 () => { _ = BulkApplyGroupSelectedAsync(); },
-                () => { _ = BulkDeleteSelectedAsync(); },
+                RequestBulkDeleteSelected,
                 p => { _ = LaunchProfileAsync(p); },
                 p => { _ = LaunchProfileCheckupAsync(p); },
                 p => { _ = CloneProfileAsync(p); },
@@ -408,11 +452,12 @@ public sealed partial class MainShellView : Component, IDisposable
                 _newScheduleName.Value,
                 _newScheduleScript.Value,
                 _newScheduleProfileId.Value,
-                _newScheduleInitialUrl.Value,
+                _newScheduleGroup.Value,
                 _newScheduleInterval.Value,
                 _newScheduleHeadless.Value,
                 _scheduleFormError.Value,
                 _automationBusy.Value,
+                _runningAutomationKeys.Value,
                 () => { _ = RefreshAutomationDataAsync(); },
                 open =>
                 {
@@ -425,14 +470,20 @@ public sealed partial class MainShellView : Component, IDisposable
                 v => _newScheduleName.Value = v,
                 v => _newScheduleScript.Value = v,
                 v => _newScheduleProfileId.Value = v,
-                v => _newScheduleInitialUrl.Value = v,
+                v => _newScheduleGroup.Value = v,
                 v => _newScheduleInterval.Value = v,
                 v => _newScheduleHeadless.Value = v,
                 () => { _ = CreateAutomationScheduleAsync(); },
                 s => { _ = RunAutomationScheduleNowAsync(s); },
                 (s, enabled) => { _ = ToggleAutomationScheduleAsync(s, enabled); },
-                s => { _ = DeleteAutomationScheduleAsync(s); },
-                r => { _ = RerunAutomationReceiptAsync(r); }),
+                RequestDeleteAutomationSchedule,
+                r => { _ = RerunAutomationReceiptAsync(r); },
+                CancelAutomationRun),
+            NavSection.Agent => BuildAgentPage(locale, profilesSnapshot, kernel is not null),
+            NavSection.AgentOperators => BuildAgentOperatorsPage(locale),
+            NavSection.AgentModels => BuildAgentModelsPage(locale),
+            NavSection.AgentSkills => BuildAgentSkillsPage(locale),
+            NavSection.AgentPlugins => BuildAgentPluginsPage(locale),
             NavSection.Settings => SettingsPageView.Build(
                 locale,
                 _languagePreference.Value,
@@ -458,13 +509,25 @@ public sealed partial class MainShellView : Component, IDisposable
                 v => _enableRemoteDebugging.Value = v,
                 v => _enableAutomationApi.Value = v,
                 v => _automationApiPortInput.Value = v,
-                () => { _ = SaveAutomationSettingsAsync(); }),
+                () => { _ = SaveAutomationSettingsAsync(); },
+                _agentProviders.Value,
+                onNavigateAiSection: OnNavigateSection,
+                activeSettingsTab: _activeSettingsTab.Value,
+                onSelectSettingsTab: tab => _activeSettingsTab.Value = tab),
             _ => new Div(),
         });
 
         AppendShellDialogs(mainChildren, locale, profilesSnapshot, proxiesSnapshot, kernel);
 
         var activeScheduleCount = schedulesSnapshot.Count(s => s.Enabled);
+        var shownAgentRunId = _agentActiveRunId.Value;
+        var activeAgentRunCount = (IsCanvasRunActive() ? 1 : 0) + _pendingAgentApprovals.Value.Count(p => p.RunId != shownAgentRunId);
+        var mainClass = section switch
+        {
+            NavSection.Agent => "isles-main isles-main-agent",
+            NavSection.AgentOperators or NavSection.AgentModels or NavSection.AgentSkills or NavSection.Settings => "isles-main isles-main-flush",
+            _ => "isles-main",
+        };
         return new Div
         {
             Class = "isles-shell",
@@ -477,19 +540,37 @@ public sealed partial class MainShellView : Component, IDisposable
                     profilesSnapshot.Count,
                     proxiesSnapshot.Count,
                     activeScheduleCount,
+                    activeAgentRunCount,
                     kernel,
                     OnNavigateSection,
                     OnLanguageChanged,
-                    OnThemeToggled),
+                    OnThemeToggled,
+                    _agentProviders.Value.Count,
+                    _agentSkills.Value.Count,
+                    _aiMenuExpanded.Value,
+                    _agentRuns.Value,
+                    _agentActiveRunId.Value,
+                    OpenNewAgentTask,
+                    () => _aiMenuExpanded.Value = !_aiMenuExpanded.Peek(),
+                    SelectSidebarAgentRun,
+                    () =>
+                    {
+                        _activeSettingsTab.Value = SettingsPageView.TabKernel;
+                        OnNavigateSection(NavSection.Settings);
+                    },
+                    _agentOperators.Value.Count,
+                    _showAllAgentRuns.Value,
+                    () => _showAllAgentRuns.Value = !_showAllAgentRuns.Peek(),
+                    RequestClearFinishedRuns),
                 new Div
                 {
                     Class = "isles-right-col",
                     Children =
                     [
-                        ShellWindowTitleBar.Build(maximized, OnMinimizeWindow, OnToggleMaximizeWindow, OnCloseWindow),
+                        ShellWindowTitleBar.Build(maximized, OnMinimizeWindow, OnToggleMaximizeWindow, OnCloseWindow, locale),
                         new Div
                         {
-                            Class = "isles-main",
+                            Class = mainClass,
                             Children = [.. mainChildren],
                         },
                     ],
@@ -499,15 +580,35 @@ public sealed partial class MainShellView : Component, IDisposable
     }
 
     /// <summary>
-    /// 切换侧边栏主导航分区；切入“自动化”页时按需刷新最新运行回执与定时任务。
+    /// 统一写入当前激活导航分区的唯一入口：只要离开「供应商配置」或「设置」页，
+    /// 无论由侧栏点击还是全局快捷键（<c>Ctrl+K</c> / <c>Ctrl+N</c>）触发，均无条件清空明文 API Key 输入状态。
     /// </summary>
-    /// <param name="target">目标一级导航分区。</param>
+    /// <param name="target">目标导航分区。</param>
+    private void TransitionActiveSection(NavSection target)
+    {
+        var previous = _activeSection.Peek();
+        if (previous is NavSection.Settings or NavSection.AgentOperators && previous != target)
+        {
+            _newProviderApiKey.Value = string.Empty;
+        }
+
+        _activeSection.Value = target;
+    }
+
+    /// <summary>
+    /// 切换侧边栏主导航分区；离开供应商/设置页时立即擦除未提交的明文 API Key 输入，并按需刷新对应工作区数据。
+    /// </summary>
+    /// <param name="target">目标导航分区。</param>
     private void OnNavigateSection(NavSection target)
     {
-        _activeSection.Value = target;
+        TransitionActiveSection(target);
         if (target == NavSection.Automation)
         {
             _ = RefreshAutomationDataAsync();
+        }
+        else if (target is NavSection.Agent or NavSection.AgentOperators or NavSection.AgentModels or NavSection.AgentSkills or NavSection.AgentPlugins or NavSection.Settings)
+        {
+            _ = RefreshAgentDataAsync();
         }
     }
 
@@ -538,6 +639,9 @@ public sealed partial class MainShellView : Component, IDisposable
     /// </summary>
     /// <returns>存在打开弹窗返回 <see langword="true"/>。</returns>
     private bool HasAnyOpenModal() =>
+        _pendingAgentApprovals.Peek().Count > 0 ||
+        _confirmRequest.Peek() is not null ||
+        _showCreateScheduleForm.Peek() ||
         _showCreateProfileDialog.Peek() ||
         _showCreateProxyDialog.Peek() ||
         _showBatchProxyDialog.Peek() ||
@@ -545,6 +649,7 @@ public sealed partial class MainShellView : Component, IDisposable
         _showWindowSyncDialog.Peek() ||
         _editingFingerprintProfile.Peek() is not null ||
         _pendingDeleteProfile.Peek().HasValue ||
+        _pendingBulkDeleteProfiles.Peek() is not null ||
         _pendingDeleteProxy.Peek().HasValue;
 
     /// <summary>
@@ -552,6 +657,28 @@ public sealed partial class MainShellView : Component, IDisposable
     /// </summary>
     private void CloseTopModal()
     {
+        if (_pendingAgentApprovals.Peek() is [var pendingApproval, ..])
+        {
+            RejectPendingAgentApproval(pendingApproval.RunId, pendingApproval.ApprovalGeneration);
+            return;
+        }
+
+        if (_confirmRequest.Peek() is not null)
+        {
+            CloseConfirmRequest();
+            return;
+        }
+
+        if (_showCreateScheduleForm.Peek())
+        {
+            Reactive.Batch(() =>
+            {
+                _showCreateScheduleForm.Value = false;
+                _scheduleFormError.Value = null;
+            });
+            return;
+        }
+
         if (_pendingDeleteProxy.Peek().HasValue)
         {
             Interlocked.Increment(ref _deleteProxyOpSeq);
@@ -570,6 +697,12 @@ public sealed partial class MainShellView : Component, IDisposable
             return;
         }
 
+        if (_pendingBulkDeleteProfiles.Peek() is not null)
+        {
+            _pendingBulkDeleteProfiles.Value = null;
+            return;
+        }
+
         if (_showWindowSyncDialog.Peek())
         {
             Reactive.Batch(() =>
@@ -582,39 +715,19 @@ public sealed partial class MainShellView : Component, IDisposable
 
         if (_editingFingerprintProfile.Peek() is not null)
         {
-            Interlocked.Increment(ref _fingerprintOpSeq);
-            Reactive.Batch(() =>
-            {
-                _editingFingerprintProfile.Value = null;
-                _fingerprintDialogError.Value = null;
-                _fingerprintDialogBusy.Value = false;
-            });
+            CloseFingerprintEditor();
             return;
         }
 
         if (_showBackupDialog.Peek())
         {
-            Interlocked.Increment(ref _backupOpSeq);
-            Reactive.Batch(() =>
-            {
-                _showBackupDialog.Value = false;
-                _backupBusy.Value = false;
-                _backupPassphrase.Value = string.Empty;
-                _backupDialogError.Value = null;
-            });
+            CloseBackupDialog();
             return;
         }
 
         if (_showBatchProxyDialog.Peek())
         {
-            Interlocked.Increment(ref _batchProxyOpSeq);
-            Reactive.Batch(() =>
-            {
-                _showBatchProxyDialog.Value = false;
-                _batchProxyBusy.Value = false;
-                _batchProxyRaw.Value = string.Empty;
-                _batchProxyError.Value = null;
-            });
+            CloseBatchProxyDialog();
             return;
         }
 
@@ -693,7 +806,7 @@ public sealed partial class MainShellView : Component, IDisposable
                 {
                     if (_activeSection.Peek() != NavSection.Profiles)
                     {
-                        _activeSection.Value = NavSection.Profiles;
+                        TransitionActiveSection(NavSection.Profiles);
                         Root?.RequestAfterLayout(() => _profileSearchRef.Current?.Focus());
                     }
                     else
@@ -713,8 +826,15 @@ public sealed partial class MainShellView : Component, IDisposable
                     case NavSection.Automation:
                         _showCreateScheduleForm.Value = true;
                         break;
+                    case NavSection.Agent:
+                    case NavSection.AgentOperators:
+                    case NavSection.AgentModels:
+                    case NavSection.AgentSkills:
+                    case NavSection.AgentPlugins:
+                        OpenNewAgentTask();
+                        break;
                     default:
-                        _activeSection.Value = NavSection.Profiles;
+                        TransitionActiveSection(NavSection.Profiles);
                         OpenCreateProfileDialog();
                         break;
                 }
@@ -787,13 +907,27 @@ public sealed partial class MainShellView : Component, IDisposable
     /// <param name="e">事件参数。</param>
     private void OnLauncherSessionsChanged(object? sender, EventArgs e)
     {
-        var snapshot = _controller.GetRunningSessions();
         RunOnUi(() =>
         {
-            if (IsMounted)
+            if (!IsMounted)
             {
-                _runningSessions.Value = snapshot;
+                return;
             }
+
+            // 在 UI 线程上取快照：几个事件先后排队时，最后写入的一定是最新状态。
+            var sessions = _controller.GetRunningSessions();
+            var syncStatus = _controller.GetWindowSyncStatus();
+            if (syncStatus.Active && syncStatus.MasterProfileId is { } masterId && !sessions.ContainsKey(masterId))
+            {
+                // 主控浏览器已退出，同步随后会自行停止，按钮不应继续显示“同步中”。
+                syncStatus = syncStatus with { Active = false };
+            }
+
+            Reactive.Batch(() =>
+            {
+                _runningSessions.Value = sessions;
+                _windowSyncStatus.Value = syncStatus;
+            });
         });
     }
 
@@ -875,14 +1009,23 @@ public sealed partial class MainShellView : Component, IDisposable
     }
 
     /// <summary>
-    /// 在后台线程执行全部受管浏览器会话、自动化 API 与定时调度停机并切回 UI 线程关闭主窗口。
+    /// 在后台线程取消进行中的 AI 任务，停止全部受管浏览器会话、自动化 API 与定时调度，再切回 UI 线程关闭主窗口。
     /// </summary>
     /// <returns>关闭完成后的异步任务。</returns>
     private async Task CloseWindowGracefullyAsync()
     {
         try
         {
-            await _controller.ShutdownAllSessionsAsync().ConfigureAwait(false);
+            await Task.Run(async () =>
+            {
+                if (_agentController is not null)
+                {
+                    // 先让 AI 任务收尾并写入最终状态，再停止它们正在使用的浏览器。
+                    await _agentController.CancelAllRunsAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                }
+
+                await _controller.ShutdownAllSessionsAsync().ConfigureAwait(false);
+            }).ConfigureAwait(false);
         }
         finally
         {

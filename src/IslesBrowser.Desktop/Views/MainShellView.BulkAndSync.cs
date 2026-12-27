@@ -1,6 +1,8 @@
 using System.Globalization;
 using AwA.Arc;
 using AwAUI.UI;
+using IslesBrowser.Core.Environments;
+using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
 using IslesBrowser.Desktop.Localization;
 using IslesBrowser.Desktop.Services;
@@ -53,6 +55,96 @@ public sealed partial class MainShellView
     /// <summary>清空当前全部多选勾选状态。</summary>
     private void ClearProfileSelection() => _selectedProfileIds.Value = new HashSet<Guid>();
 
+    /// <summary>
+    /// 按与环境列表相同的分组筛选与搜索规则，计算“当前列表可见且已勾选”的环境标识集合，
+    /// 剔除已被删除或被筛选隐藏的勾选项，保证批量操作与“已选 N 项”只针对用户眼前看得到的行。
+    /// </summary>
+    /// <param name="profiles">全部环境列表。</param>
+    /// <param name="proxies">全部代理列表（供按代理名称搜索）。</param>
+    /// <param name="selectedGroupKey">当前分组筛选键值。</param>
+    /// <param name="searchQuery">当前搜索框文本。</param>
+    /// <param name="selectedIds">原始勾选集合。</param>
+    /// <returns>可见且已勾选的环境标识集合。</returns>
+    internal static HashSet<Guid> ComputeVisibleProfileSelection(
+        IReadOnlyList<BrowserProfile> profiles,
+        IReadOnlyList<ProxyServer> proxies,
+        string? selectedGroupKey,
+        string? searchQuery,
+        IReadOnlySet<Guid> selectedIds)
+    {
+        ArgumentNullException.ThrowIfNull(profiles);
+        ArgumentNullException.ThrowIfNull(proxies);
+        ArgumentNullException.ThrowIfNull(selectedIds);
+        var visibleSelected = new HashSet<Guid>();
+        if (selectedIds.Count == 0)
+        {
+            return visibleSelected;
+        }
+
+        var proxyLookup = proxies.ToDictionary(p => p.Id);
+        var effectiveGroupKey = ProfileGroupFilter.CoerceSelection(selectedGroupKey, profiles);
+        foreach (var profile in ProfileGroupFilter.Apply(profiles, proxyLookup, effectiveGroupKey, searchQuery))
+        {
+            if (selectedIds.Contains(profile.Id))
+            {
+                visibleSelected.Add(profile.Id);
+            }
+        }
+
+        return visibleSelected;
+    }
+
+    /// <summary>返回当前列表可见且已勾选的环境标识列表（批量操作的唯一取数入口）。</summary>
+    /// <returns>可见且已勾选的环境标识列表。</returns>
+    private List<Guid> GetVisibleSelectedProfileIds() =>
+        ComputeVisibleProfileSelection(
+            _profileItems.Peek(),
+            _proxyItems.Peek(),
+            _selectedProfileGroup.Peek(),
+            _profileSearch.Peek(),
+            _selectedProfileIds.Peek()).ToList();
+
+    /// <summary>切换分组筛选或搜索后，丢弃已被隐藏的勾选项，避免它们在之后被批量操作误伤或重新出现。</summary>
+    private void PruneProfileSelectionToVisible()
+    {
+        var current = _selectedProfileIds.Peek();
+        if (current.Count == 0)
+        {
+            return;
+        }
+
+        var visible = ComputeVisibleProfileSelection(
+            _profileItems.Peek(),
+            _proxyItems.Peek(),
+            _selectedProfileGroup.Peek(),
+            _profileSearch.Peek(),
+            current);
+        if (visible.Count != current.Count)
+        {
+            _selectedProfileIds.Value = visible;
+        }
+    }
+
+    /// <summary>为当前可见勾选项打开批量永久删除二次确认弹窗（按此刻勾选快照锁定删除目标）。</summary>
+    private void RequestBulkDeleteSelected()
+    {
+        if (_bulkBusy.Peek())
+        {
+            return;
+        }
+
+        var ids = GetVisibleSelectedProfileIds().ToHashSet();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        _pendingBulkDeleteProfiles.Value = _profileItems.Peek()
+            .Where(p => ids.Contains(p.Id))
+            .Select(p => (p.Id, p.Name))
+            .ToList();
+    }
+
     /// <summary>批量错峰启动已选中的全部未运行浏览器环境。</summary>
     /// <returns>批量启动完成后的异步任务。</returns>
     private async Task BulkLaunchSelectedAsync()
@@ -69,7 +161,7 @@ public sealed partial class MainShellView
             return;
         }
 
-        var selectedSet = _selectedProfileIds.Peek();
+        var selectedSet = GetVisibleSelectedProfileIds().ToHashSet();
         var targets = _profileItems.Peek().Where(p => selectedSet.Contains(p.Id)).ToList();
         if (targets.Count == 0)
         {
@@ -80,10 +172,11 @@ public sealed partial class MainShellView
         _bulkBusy.Value = true;
         try
         {
-            var (succeeded, failed, skipped) = await _controller.BulkLaunchProfilesAsync(targets, kernel, 400, ct).ConfigureAwait(false);
+            var (succeeded, failed, skipped, warned) = await _controller.BulkLaunchProfilesAsync(targets, kernel, 400, ct).ConfigureAwait(false);
+            var message = ShellLocalization.Tf(ActiveLocale, "profiles.bulk.launched", succeeded, failed, skipped);
             Notify(
-                failed == 0 ? AlertTone.Success : AlertTone.Warning,
-                ShellLocalization.Tf(ActiveLocale, "profiles.bulk.launched", succeeded, failed, skipped));
+                failed == 0 && warned == 0 ? AlertTone.Success : AlertTone.Warning,
+                warned == 0 ? message : ShellLocalization.Tf(ActiveLocale, "profiles.bulk.launchedEgressGap", message, warned));
         }
         catch (OperationCanceledException)
         {
@@ -114,7 +207,7 @@ public sealed partial class MainShellView
             return;
         }
 
-        var ids = _selectedProfileIds.Peek().ToList();
+        var ids = GetVisibleSelectedProfileIds();
         if (ids.Count == 0)
         {
             return;
@@ -158,7 +251,7 @@ public sealed partial class MainShellView
             return;
         }
 
-        var ids = _selectedProfileIds.Peek().ToList();
+        var ids = GetVisibleSelectedProfileIds();
         if (ids.Count == 0)
         {
             return;
@@ -215,7 +308,7 @@ public sealed partial class MainShellView
             return;
         }
 
-        var ids = _selectedProfileIds.Peek().ToList();
+        var ids = GetVisibleSelectedProfileIds();
         if (ids.Count == 0)
         {
             return;
@@ -262,26 +355,23 @@ public sealed partial class MainShellView
         }
     }
 
-    /// <summary>批量安全删除选中的已停止环境。</summary>
+    /// <summary>在用户确认后批量安全删除指定的已停止环境，并逐个说明没能删除或没清理干净的环境。</summary>
+    /// <param name="targets">确认弹窗锁定的待删除环境。</param>
     /// <returns>批量删除完成后的异步任务。</returns>
-    private async Task BulkDeleteSelectedAsync()
+    private async Task ExecuteBulkDeleteAsync(IReadOnlyList<(Guid Id, string Name)> targets)
     {
-        if (_bulkBusy.Peek())
-        {
-            return;
-        }
-
-        var ids = _selectedProfileIds.Peek().ToList();
-        if (ids.Count == 0)
+        if (_bulkBusy.Peek() || targets.Count == 0)
         {
             return;
         }
 
         var ct = GetLifecycleToken();
+        var ids = targets.Select(t => t.Id).ToList();
         _bulkBusy.Value = true;
         try
         {
-            var (deleted, skipped, _, updated) = await _controller.BulkDeleteProfilesAsync(ids, ct).ConfigureAwait(false);
+            // 资料目录可能很大，放到后台线程删除，避免界面卡住。
+            var result = await Task.Run(() => _controller.BulkDeleteProfilesAsync(ids, ct), ct).ConfigureAwait(false);
             RunOnUi(() =>
             {
                 if (ct.IsCancellationRequested || !IsMounted)
@@ -289,14 +379,27 @@ public sealed partial class MainShellView
                     return;
                 }
 
+                var locale = ActiveLocale;
+                var lines = new List<string> { ShellLocalization.Tf(locale, "profiles.bulk.deleted", result.Deleted, result.SkippedRunning) };
+                lines.AddRange(targets
+                    .Where(t => result.Failures.ContainsKey(t.Id))
+                    .Select(t => ShellLocalization.Tf(locale, "profiles.bulk.deleteFailedItem", t.Name, result.Failures[t.Id])));
+                var uncleaned = targets.Where(t => result.DiskCleanupErrors.ContainsKey(t.Id)).ToList();
+                lines.AddRange(uncleaned.Select(t => ShellLocalization.Tf(locale, "profiles.deletedDiskWarning", t.Name, result.DiskCleanupErrors[t.Id])));
+
                 Reactive.Batch(() =>
                 {
-                    _profileItems.Value = updated;
-                    _selectedProfileIds.Value = new HashSet<Guid>();
-                    _statusTone.Value = skipped == 0 ? AlertTone.Info : AlertTone.Warning;
-                    _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.bulk.deleted", deleted, skipped);
+                    // 删除失败的环境保持选中，方便直接重试。
+                    _selectedProfileIds.Value = new HashSet<Guid>(result.Failures.Keys);
+                    AddPendingDiskCleanups(uncleaned);
+                    _statusTone.Value = lines.Count > 1 || result.SkippedRunning > 0 ? AlertTone.Warning : AlertTone.Info;
+                    _statusMessage.Value = string.Join('\n', lines);
                 });
             });
+
+            // 指向已删环境的定时任务会被停用，同步刷新任务页。
+            await RefreshListsAsync().ConfigureAwait(false);
+            await RefreshAutomationDataAsync().ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -310,10 +413,19 @@ public sealed partial class MainShellView
         {
             RunOnUi(() =>
             {
-                if (IsMounted)
+                if (!IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
                 {
                     _bulkBusy.Value = false;
-                }
+                    if (ReferenceEquals(_pendingBulkDeleteProfiles.Peek(), targets))
+                    {
+                        _pendingBulkDeleteProfiles.Value = null;
+                    }
+                });
             });
         }
     }
@@ -424,17 +536,30 @@ public sealed partial class MainShellView
         }
     }
 
+    /// <summary>触发窗口平铺。</summary>
+    private void TileRunningWindows() => _ = TileRunningWindowsAsync();
+
     /// <summary>按网格模式一键排布当前运行中的受管浏览器窗口。</summary>
-    private void TileRunningWindows()
+    /// <returns>排布完成后的异步任务。</returns>
+    private async Task TileRunningWindowsAsync()
     {
-        var result = _controller.ArrangeRunningWindows(WindowLayoutMode.Grid);
-        if (result.ArrangedCount > 0)
+        try
         {
-            Notify(AlertTone.Success, ShellLocalization.Tf(ActiveLocale, "profiles.tiled", result.Mode.ToString(), result.ArrangedCount));
+            // 移动别的进程的窗口要等对方响应，某个浏览器卡死时不能连带卡住本窗口。
+            var result = await Task.Run(() => _controller.ArrangeRunningWindows(WindowLayoutMode.Grid)).ConfigureAwait(false);
+            if (result.ArrangedCount > 0)
+            {
+                Notify(AlertTone.Success, ShellLocalization.Tf(ActiveLocale, "profiles.tiled", result.ArrangedCount));
+            }
+            else
+            {
+                Notify(AlertTone.Info, ShellLocalization.T(ActiveLocale, "profiles.tileNone"));
+            }
         }
-        else
+        catch (Exception ex) when (IsRecoverableUiException(ex))
         {
-            Notify(AlertTone.Info, ShellLocalization.T(ActiveLocale, "profiles.tileNone"));
+            DesktopLog.BulkOperationFailed(_logger, ex);
+            Notify(AlertTone.Danger, ex.Message);
         }
     }
 
@@ -597,11 +722,27 @@ public sealed partial class MainShellView
         }
     }
 
+    /// <summary>
+    /// 保存前确认设置已经读取成功；否则输入框里还是默认值，此时不保存，而是重新读取并请用户核对。
+    /// </summary>
+    /// <returns>可以保存时返回 <see langword="true"/>。</returns>
+    private async Task<bool> EnsureSettingsLoadedAsync()
+    {
+        if (_settingsLoaded)
+        {
+            return true;
+        }
+
+        Notify(AlertTone.Warning, ShellLocalization.T(ActiveLocale, "settings.notLoadedYet"));
+        await LoadInitialDataAsync(GetLifecycleToken()).ConfigureAwait(false);
+        return false;
+    }
+
     /// <summary>原子保存内核路径与出口 IP 查询接口并重新探测可用内核。</summary>
     /// <returns>保存与检测完成后的异步任务。</returns>
     private async Task SaveSettingsAsync()
     {
-        if (_savingKernelSettings.Peek())
+        if (_savingKernelSettings.Peek() || !await EnsureSettingsLoadedAsync().ConfigureAwait(false))
         {
             return;
         }
@@ -657,7 +798,7 @@ public sealed partial class MainShellView
     /// <returns>保存与应用完成后的异步任务。</returns>
     private async Task SaveAutomationSettingsAsync()
     {
-        if (_savingAutomationSettings.Peek())
+        if (_savingAutomationSettings.Peek() || !await EnsureSettingsLoadedAsync().ConfigureAwait(false))
         {
             return;
         }
@@ -693,6 +834,7 @@ public sealed partial class MainShellView
                 {
                     _automationApiPortInput.Value = parsedPort.ToString(CultureInfo.InvariantCulture);
                     _automationApiBaseUrl.Value = baseUrl;
+                    _savedRemoteDebugging.Value = enableCdp;
                     _statusTone.Value = AlertTone.Success;
                     _statusMessage.Value = !string.IsNullOrWhiteSpace(baseUrl)
                         ? ShellLocalization.Tf(locale, "settings.automation.savedApiOn", baseUrl)
@@ -743,6 +885,7 @@ public sealed partial class MainShellView
             return;
         }
 
+        _appearanceChangedByUser = true;
         _darkTheme.Value = isDark;
         ArcTheme.Apply(t => AppTheme.Configure(t, isDark));
         Root?.Host?.Window?.SetTheme(isDark ? AwAUI.Platform.WindowTheme.Dark : AwAUI.Platform.WindowTheme.Light);
@@ -759,6 +902,7 @@ public sealed partial class MainShellView
             return;
         }
 
+        _appearanceChangedByUser = true;
         _languagePreference.Value = normalized;
         var resolved = AppLocalizer.ResolveEffectiveCode(normalized);
         _trayManager.UpdateLabels(
@@ -776,6 +920,7 @@ public sealed partial class MainShellView
             return;
         }
 
+        _appearanceChangedByUser = true;
         _minimizeToTrayOnClose.Value = minimizeToTray;
         _ = _controller.PersistMinimizeToTrayAsync(minimizeToTray, GetLifecycleToken());
     }

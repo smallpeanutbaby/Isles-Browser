@@ -12,6 +12,7 @@ using ArcSelect = AwA.Arc.Select;
 using ArcSelectOption = AwA.Arc.SelectOption;
 using ArcStatusDot = AwA.Arc.StatusDot;
 using ArcTooltip = AwA.Arc.Tooltip;
+using ClickArea = AwAUI.UI.Button;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -353,9 +354,10 @@ internal static class ProfilesPageView
             {
                 var chipKey = chip.Key;
                 var isActive = string.Equals(effectiveGroupKey, chipKey, StringComparison.OrdinalIgnoreCase);
-                chipNodes.Add(new Div
+                chipNodes.Add(new ClickArea
                 {
-                    Class = isActive ? "isles-group-chip isles-group-chip-active" : "isles-group-chip",
+                    Class = isActive ? "isles-click isles-group-chip isles-group-chip-active" : "isles-click isles-group-chip",
+                    Attributes = { ["aria-pressed"] = isActive ? "true" : "false" },
                     OnClick = _ => onGroupSelected(chipKey),
                     Children =
                     [
@@ -640,14 +642,20 @@ internal static class ProfilesPageView
                 });
                 if (activeSession.CdpPort is int cdpPort)
                 {
-                    titleChildren.Add(new Text($"CDP :{cdpPort.ToString(CultureInfo.InvariantCulture)}") { Class = "isles-inline-tag" });
+                    titleChildren.Add(new Text(ShellLocalization.Tf(locale, "profiles.debugPort", cdpPort.ToString(CultureInfo.InvariantCulture))) { Class = "isles-inline-tag" });
                 }
             }
 
             var proxyNodeChildren = new List<Node>();
             if (p.ProxyId is Guid pid && proxyLookup.TryGetValue(pid, out var boundProxy))
             {
-                proxyNodeChildren.Add(new Text($"{boundProxy.Protocol.ToString().ToUpperInvariant()} · {boundProxy.Host}:{boundProxy.Port}") { Class = "isles-proxy-endpoint" });
+                var endpoint = $"{boundProxy.Protocol.ToString().ToUpperInvariant()} · {boundProxy.Host}:{boundProxy.Port}";
+                proxyNodeChildren.Add(new ArcTooltip
+                {
+                    Content = endpoint,
+                    Class = "isles-tip-wrap",
+                    Children = [new Text(endpoint) { Class = "isles-proxy-endpoint" }],
+                });
                 proxyNodeChildren.Add(new Text(boundProxy.Name) { Class = "isles-inline-tag" });
                 if (boundProxy.LastHealth is { } pxHealth)
                 {
@@ -657,7 +665,14 @@ internal static class ProfilesPageView
                     }
                     else if (!pxHealth.Ok)
                     {
-                        proxyNodeChildren.Add(new Text(ShellLocalization.T(locale, "profiles.proxyOffline")) { Class = "isles-health-fail" });
+                        proxyNodeChildren.Add(new ArcTooltip
+                        {
+                            Content = string.IsNullOrWhiteSpace(pxHealth.ErrorMessage)
+                                ? ShellLocalization.T(locale, "proxies.health.failed")
+                                : pxHealth.ErrorMessage,
+                            Class = "isles-tip-wrap",
+                            Children = [new Text(ShellLocalization.T(locale, "profiles.proxyOffline")) { Class = "isles-health-fail" }],
+                        });
                     }
                 }
             }
@@ -681,9 +696,12 @@ internal static class ProfilesPageView
                         Class = "isles-col-check",
                         Children =
                         [
-                            new Div
+                            new ClickArea
                             {
-                                Class = isSelected ? "isles-checkbox isles-checkbox-checked" : "isles-checkbox",
+                                Class = isSelected ? "isles-click isles-checkbox isles-checkbox-checked" : "isles-click isles-checkbox",
+                                Role = Role.CheckBox,
+                                AriaLabel = ShellLocalization.Tf(locale, "profiles.selectRow", p.Name),
+                                Attributes = { ["aria-checked"] = isSelected ? "true" : "false" },
                                 OnClick = _ => onToggleSelect(p.Id),
                                 Children = isSelected ? [new Text("✓") { Class = "isles-checkbox-mark" }] : [],
                             },
@@ -714,9 +732,10 @@ internal static class ProfilesPageView
                                 Content = ShellLocalization.T(locale, "profiles.action.clone"),
                                 Children =
                                 [
-                                    new Div
+                                    new ClickArea
                                     {
-                                        Class = "isles-icon-btn",
+                                        Class = "isles-click isles-icon-btn",
+                                        AriaLabel = ShellLocalization.T(locale, "profiles.action.clone"),
                                         OnClick = _ => onClone(p),
                                         Children = [new Icon(ArcIcons.Copy) { Size = "15px" }],
                                     },
@@ -727,9 +746,10 @@ internal static class ProfilesPageView
                                 Content = ShellLocalization.T(locale, "profiles.action.editFp"),
                                 Children =
                                 [
-                                    new Div
+                                    new ClickArea
                                     {
-                                        Class = "isles-icon-btn",
+                                        Class = "isles-click isles-icon-btn",
+                                        AriaLabel = ShellLocalization.T(locale, "profiles.action.editFp"),
                                         OnClick = _ => onEditFingerprint(p),
                                         Children = [new Icon(ArcIcons.Settings) { Size = "15px" }],
                                     },
@@ -740,9 +760,10 @@ internal static class ProfilesPageView
                                 Content = ShellLocalization.T(locale, "profiles.action.checkup"),
                                 Children =
                                 [
-                                    new Div
+                                    new ClickArea
                                     {
-                                        Class = "isles-icon-btn",
+                                        Class = "isles-click isles-icon-btn",
+                                        AriaLabel = ShellLocalization.T(locale, "profiles.action.checkup"),
                                         OnClick = _ => onLaunchCheckup(p),
                                         Children = [new Icon(ArcIcons.ShieldCheck) { Size = "15px" }],
                                     },
@@ -769,9 +790,10 @@ internal static class ProfilesPageView
                                 Content = ShellLocalization.T(locale, "profiles.action.delete"),
                                 Children =
                                 [
-                                    new Div
+                                    new ClickArea
                                     {
-                                        Class = "isles-icon-danger",
+                                        Class = "isles-click isles-icon-danger",
+                                        AriaLabel = ShellLocalization.T(locale, "profiles.action.delete"),
                                         OnClick = _ => onDelete(p.Id, p.Name),
                                         Children = [new Icon(ArcIcons.Trash2) { Size = "15px" }],
                                     },
@@ -798,9 +820,12 @@ internal static class ProfilesPageView
                             Class = "isles-col-check",
                             Children =
                             [
-                                new Div
+                                new ClickArea
                                 {
-                                    Class = allSelected ? "isles-checkbox isles-checkbox-checked" : "isles-checkbox",
+                                    Class = allSelected ? "isles-click isles-checkbox isles-checkbox-checked" : "isles-click isles-checkbox",
+                                    Role = Role.CheckBox,
+                                    AriaLabel = ShellLocalization.T(locale, "profiles.selectAll"),
+                                    Attributes = { ["aria-checked"] = allSelected ? "true" : "false" },
                                     OnClick = _ => onToggleSelectAll(filteredIds),
                                     Children = allSelected ? [new Text("✓") { Class = "isles-checkbox-mark" }] : [],
                                 },

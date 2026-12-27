@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace IslesBrowser.Cli;
@@ -8,7 +9,7 @@ namespace IslesBrowser.Cli;
 public static class Program
 {
     /// <summary>
-    /// 挂载 <c>Ctrl+C</c> 优雅取消处理并运行 CLI 主路由器。
+    /// 挂载 <c>Ctrl+C</c> 与终止信号的优雅取消处理并运行 CLI 主路由器。
     /// </summary>
     /// <param name="args">
     /// 进程启动参数。
@@ -34,6 +35,13 @@ public static class Program
             e.Cancel = true;
             cts.Cancel();
         };
+
+        // 服务管理器与 kill 默认发送 SIGTERM，同样要先关闭浏览器并释放宿主锁再退出。
+        using var terminateSignal = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+        {
+            context.Cancel = true;
+            cts.Cancel();
+        });
 
         return await CliApplication.RunAsync(args, Console.In, Console.Out, Console.Error, cts.Token).ConfigureAwait(false);
     }

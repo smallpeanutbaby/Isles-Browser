@@ -1,7 +1,9 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Automation;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Proxies;
@@ -10,13 +12,21 @@ using IslesBrowser.Core.Runtime;
 namespace IslesBrowser.Infrastructure.Automation;
 
 /// <summary>
-/// 供 CLI、MCP Server 与集成测试使用的强类型本地回环自动化 API HTTP 客户端（禁用系统代理，自动注入 Bearer 令牌）。
+/// 供 CLI、MCP Server 与集成测试使用的强类型本地回环自动化 API HTTP 客户端（禁用系统代理，自动注入 Bearer 令牌与宿主签发能力票据）。
 /// </summary>
 public sealed class AutomationApiClient : IDisposable
 {
+    private static readonly TimeSpan DefaultRequestTimeout = AutomationApiTimeLimits.ServerRequest + AutomationApiTimeLimits.ClientGrace;
+
+    // 任务本身的工作时长之外，留给启动浏览器、建立连接和收尾的时间。
+    private static readonly TimeSpan AgentSetupAllowance = TimeSpan.FromMinutes(2);
+
     private readonly HttpClient _http;
     private readonly string _baseUrl;
     private readonly string _token;
+    private readonly string? _adminToken;
+    private readonly bool _allowInteractiveAdminCapabilities;
+    private readonly string _connectionNonce = Guid.NewGuid().ToString("N");
 
     /// <summary>
     /// 使用已校验的本机发现信息初始化 API 客户端。
@@ -24,10 +34,15 @@ public sealed class AutomationApiClient : IDisposable
     /// <param name="discovery">
     /// 本地回环自动化 API 发现信息。
     /// </param>
-    public AutomationApiClient(AutomationDiscoveryInfo discovery)
+    /// <param name="allowInteractiveAdminCapabilities">
+    /// 是否允许使用发现文件中的本地管理员凭证申请 Tier 3 能力令牌（默认安全模式 MCP 须传 <see langword="false"/>）。
+    /// </param>
+    public AutomationApiClient(AutomationDiscoveryInfo discovery, bool allowInteractiveAdminCapabilities = true)
         : this(
             discovery?.BaseUrl ?? throw new ArgumentNullException(nameof(discovery)),
-            discovery.Token)
+            discovery.Token,
+            discovery.AdminToken,
+            allowInteractiveAdminCapabilities)
     {
     }
 
@@ -40,7 +55,17 @@ public sealed class AutomationApiClient : IDisposable
     /// <param name="token">
     /// Bearer 鉴权令牌。
     /// </param>
-    public AutomationApiClient(string baseUrl, string token)
+    /// <param name="adminToken">
+    /// 可选本地管理员票据签发凭证（仅当前用户 ACL 发现文件拥有）。
+    /// </param>
+    /// <param name="allowInteractiveAdminCapabilities">
+    /// 是否允许使用管理员凭证申请 Tier 3 能力令牌。
+    /// </param>
+    public AutomationApiClient(
+        string baseUrl,
+        string token,
+        string? adminToken = null,
+        bool allowInteractiveAdminCapabilities = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
         ArgumentException.ThrowIfNullOrWhiteSpace(token);
@@ -53,6 +78,8 @@ public sealed class AutomationApiClient : IDisposable
 
         _baseUrl = uri.GetLeftPart(UriPartial.Authority);
         _token = token;
+        _adminToken = string.IsNullOrWhiteSpace(adminToken) ? null : adminToken.Trim();
+        _allowInteractiveAdminCapabilities = allowInteractiveAdminCapabilities && _adminToken is not null;
         _http = new HttpClient(new SocketsHttpHandler
         {
             UseProxy = false,
@@ -60,9 +87,96 @@ public sealed class AutomationApiClient : IDisposable
             ConnectTimeout = TimeSpan.FromSeconds(3),
         })
         {
-            // 客户端总超时严格长于服务端默认 25s 请求超时与 2s 错误写回窗口，确保优先收到明确 504 JSON 响应。
-            Timeout = TimeSpan.FromSeconds(40),
+            // 时限按单次请求施加（见 SendAsync），且总比服务端更长，以便收到服务端自己写回的超时答复。
+            Timeout = Timeout.InfiniteTimeSpan,
         };
+    }
+
+    /// <summary>获取当前客户端实例绑定的连接防转交随机数。</summary>
+    public string ConnectionNonce => _connectionNonce;
+
+    /// <summary>获取普通请求的时限。</summary>
+    internal TimeSpan RequestTimeout { get; init; } = DefaultRequestTimeout;
+
+    /// <summary>
+    /// 向宿主申请短效进程级 HMAC 能力令牌（Tier 3 或交互式授权自动附加本地管理员凭证并须经宿主严格校验）。
+    /// </summary>
+    /// <param name="profileId">目标环境标识。</param>
+    /// <param name="audience">受众通道（<c>api</c> 或 <c>mcp</c>）。</param>
+    /// <param name="maxTier">最高工具安全等级（<c>tier0</c>/<c>tier1</c>/<c>tier2</c>/<c>tier3</c>）。</param>
+    /// <param name="interactiveAuthorized">是否请求显式交互式管理员授权。</param>
+    /// <param name="ttlSeconds">期望有效期秒数。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>宿主签发的能力令牌响应。</returns>
+    public Task<AutomationApiModels.IssueCapabilityResponse> IssueCapabilityAsync(
+        Guid? profileId,
+        string audience = "api",
+        string maxTier = "tier1",
+        bool interactiveAuthorized = false,
+        int ttlSeconds = 60,
+        CancellationToken cancellationToken = default)
+    {
+        var payload = new AutomationApiModels.IssueCapabilityRequest
+        {
+            ProfileId = profileId,
+            Audience = audience,
+            MaxTier = maxTier,
+            InteractiveAuthorized = interactiveAuthorized,
+            TtlSeconds = ttlSeconds,
+        };
+        var json = JsonSerializer.Serialize(payload, AutomationApiJsonContext.Default.IssueCapabilityRequest);
+        var content = new StringContent(json, Encoding.UTF8, "application/json");
+        var includeAdmin = interactiveAuthorized || string.Equals(maxTier, "tier3", StringComparison.OrdinalIgnoreCase);
+        return SendAsync(
+            HttpMethod.Post,
+            "/api/v1/capabilities/issue",
+            content,
+            AutomationApiJsonContext.Default.IssueCapabilityResponse,
+            cancellationToken,
+            connectionNonce: _connectionNonce,
+            includeAdminToken: includeAdmin);
+    }
+
+    /// <summary>
+    /// 在宿主进程内通过统一 <c>BrowserToolRuntime</c> 与真实 <c>AgentRelayKillSwitch</c> 执行单环境内置 Agent 任务。
+    /// </summary>
+    /// <param name="request">任务请求体。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>任务结束时的运行记录。</returns>
+    public Task<AgentRun> RunAgentAsync(
+        AutomationApiModels.AgentRunApiRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var json = JsonSerializer.Serialize(request, AutomationApiJsonContext.Default.AgentRunApiRequest);
+        return SendAsync(
+            HttpMethod.Post,
+            "/api/v1/agent/run",
+            new StringContent(json, Encoding.UTF8, "application/json"),
+            AutomationApiJsonContext.Default.AgentRun,
+            cancellationToken,
+            includeHostAdminToken: true,
+            timeout: AgentRunRequest.DefaultRunTimeout + AgentSetupAllowance);
+    }
+
+    /// <summary>
+    /// 在宿主进程内通过受限 <c>depth=1</c> Coordinator 与真实 <c>AgentRelayKillSwitch</c> 执行多环境批量 Agent 任务。
+    /// </summary>
+    /// <param name="request">批量请求体。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>批量汇总报告。</returns>
+    public Task<MultiProfileBatchReport> RunAgentBatchAsync(
+        AutomationApiModels.AgentBatchApiRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var json = JsonSerializer.Serialize(request, AutomationApiJsonContext.Default.AgentBatchApiRequest);
+        return SendAsync(
+            HttpMethod.Post,
+            "/api/v1/agent/batch",
+            new StringContent(json, Encoding.UTF8, "application/json"),
+            AutomationApiJsonContext.Default.MultiProfileBatchReport,
+            cancellationToken,
+            includeHostAdminToken: true,
+            timeout: Math.Max(1, request.ProfileIds.Count) * (AgentRunRequest.DefaultRunTimeout + AgentSetupAllowance));
     }
 
     /// <summary>
@@ -263,7 +377,9 @@ public sealed class AutomationApiClient : IDisposable
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>目标列表响应。</returns>
     public Task<AutomationApiModels.TargetsListResponse> ListTargetsAsync(Guid profileId, CancellationToken cancellationToken = default) =>
-        SendAsync(
+        SendManagedSessionAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Get,
             $"/api/v1/sessions/{profileId:D}/targets",
             null,
@@ -271,13 +387,15 @@ public sealed class AutomationApiClient : IDisposable
             cancellationToken);
 
     /// <summary>
-    /// 通过 CDP 导出指定运行中环境的全部 Cookie。
+    /// 通过 CDP 导出指定运行中环境的全部 Cookie（要求 Tier 3 管理员能力令牌）。
     /// </summary>
     /// <param name="profileId">环境标识。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>标准化 Cookie 导出封套。</returns>
     public Task<CookieExportEnvelope> ExportCookiesAsync(Guid profileId, CancellationToken cancellationToken = default) =>
-        SendAsync(
+        SendManagedSessionAsync(
+            profileId,
+            isTier3: true,
             HttpMethod.Get,
             $"/api/v1/sessions/{profileId:D}/cookies",
             null,
@@ -285,7 +403,7 @@ public sealed class AutomationApiClient : IDisposable
             cancellationToken);
 
     /// <summary>
-    /// 将 JSON 或 Netscape 文本格式的 Cookie 导入指定运行中环境。
+    /// 将 JSON 或 Netscape 文本格式的 Cookie 导入指定运行中环境（要求 Tier 3 管理员能力令牌）。
     /// </summary>
     /// <param name="profileId">环境标识。</param>
     /// <param name="rawCookiePayload">Cookie 文本或 JSON 载荷。</param>
@@ -295,7 +413,9 @@ public sealed class AutomationApiClient : IDisposable
         Guid profileId,
         string rawCookiePayload,
         CancellationToken cancellationToken = default) =>
-        SendAsync(
+        SendManagedSessionAsync(
+            profileId,
+            isTier3: true,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/cookies",
             new StringContent(rawCookiePayload ?? string.Empty, Encoding.UTF8, "text/plain"),
@@ -315,7 +435,9 @@ public sealed class AutomationApiClient : IDisposable
         string url,
         string? targetId = null,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/navigate",
             new AutomationApiModels.NavigateRequest { Url = url, TargetId = targetId },
@@ -336,7 +458,9 @@ public sealed class AutomationApiClient : IDisposable
         string? targetId = null,
         bool includeScreenshot = false,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/observe",
             new AutomationApiModels.ObserveRequest { TargetId = targetId, IncludeScreenshot = includeScreenshot },
@@ -345,7 +469,7 @@ public sealed class AutomationApiClient : IDisposable
             cancellationToken);
 
     /// <summary>
-    /// 在运行中环境页面执行 JavaScript 表达式。
+    /// 在运行中环境页面执行 JavaScript 表达式（要求 Tier 3 管理员能力令牌）。
     /// </summary>
     /// <param name="profileId">环境标识。</param>
     /// <param name="expression">JS 表达式。</param>
@@ -359,7 +483,9 @@ public sealed class AutomationApiClient : IDisposable
         string? targetId = null,
         bool awaitPromise = true,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: true,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/eval",
             new AutomationApiModels.EvalRequest { Expression = expression, TargetId = targetId, AwaitPromise = awaitPromise },
@@ -380,7 +506,9 @@ public sealed class AutomationApiClient : IDisposable
         string? targetId = null,
         bool fullPage = false,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/screenshot",
             new AutomationApiModels.ScreenshotRequest { TargetId = targetId, FullPage = fullPage },
@@ -430,12 +558,16 @@ public sealed class AutomationApiClient : IDisposable
     /// <param name="maxConcurrency">最大并发数。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>批量健康检查响应。</returns>
-    public Task<AutomationApiModels.BatchCheckProxiesResponse> CheckProxiesAsync(
+    public async Task<AutomationApiModels.BatchCheckProxiesResponse> CheckProxiesAsync(
         IReadOnlyList<Guid>? proxyIds = null,
         string? lookupUrl = null,
         int maxConcurrency = 4,
-        CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var count = proxyIds is { Count: > 0 }
+            ? proxyIds.Count
+            : (await ListProxiesAsync(cancellationToken).ConfigureAwait(false)).Proxies.Count;
+        return await SendJsonAsync(
             HttpMethod.Post,
             "/api/v1/proxies/check-all",
             new AutomationApiModels.BatchCheckProxiesRequest
@@ -446,7 +578,9 @@ public sealed class AutomationApiClient : IDisposable
             },
             AutomationApiJsonContext.Default.BatchCheckProxiesRequest,
             AutomationApiJsonContext.Default.BatchCheckProxiesResponse,
-            cancellationToken);
+            cancellationToken,
+            AutomationApiTimeLimits.ForProxyChecks(DefaultRequestTimeout, count, maxConcurrency)).ConfigureAwait(false);
+    }
 
     /// <summary>一键排布运行中的受管浏览器窗口。</summary>
     /// <param name="mode">排布模式（<c>grid</c>/<c>horizontal</c>/<c>vertical</c>/<c>cascade</c>）。</param>
@@ -478,7 +612,9 @@ public sealed class AutomationApiClient : IDisposable
         string selector,
         string? targetId = null,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/click",
             new AutomationApiModels.ClickRequest { Selector = selector, TargetId = targetId },
@@ -503,7 +639,9 @@ public sealed class AutomationApiClient : IDisposable
         bool pressEnter = false,
         string? targetId = null,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/type",
             new AutomationApiModels.TypeTextRequest
@@ -533,7 +671,9 @@ public sealed class AutomationApiClient : IDisposable
         bool visible = true,
         string? targetId = null,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/wait",
             new AutomationApiModels.WaitForSelectorRequest
@@ -545,7 +685,8 @@ public sealed class AutomationApiClient : IDisposable
             },
             AutomationApiJsonContext.Default.WaitForSelectorRequest,
             AutomationApiJsonContext.Default.WaitForSelectorResponse,
-            cancellationToken);
+            cancellationToken,
+            AutomationApiTimeLimits.ForSelectorWait(DefaultRequestTimeout, timeoutMs));
 
     /// <summary>在运行中环境页面派发滚轮滚动事件。</summary>
     /// <param name="profileId">环境标识。</param>
@@ -562,7 +703,9 @@ public sealed class AutomationApiClient : IDisposable
         string? selector = null,
         string? targetId = null,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            profileId,
+            isTier3: false,
             HttpMethod.Post,
             $"/api/v1/sessions/{profileId:D}/scroll",
             new AutomationApiModels.ScrollRequest
@@ -617,7 +760,7 @@ public sealed class AutomationApiClient : IDisposable
     public Task<WindowSyncStatus> GetWindowSyncStatusAsync(CancellationToken cancellationToken = default) =>
         SendAsync(HttpMethod.Get, "/api/v1/sync", null, AutomationApiJsonContext.Default.WindowSyncStatus, cancellationToken);
 
-    /// <summary>启动多窗口受控 CDP 同步器。</summary>
+    /// <summary>启动多窗口受控 CDP 同步器，自动申领绑定主控环境的能力令牌。</summary>
     /// <param name="masterProfileId">主控环境标识。</param>
     /// <param name="followerProfileIds">从属环境标识列表。</param>
     /// <param name="jitterMinMs">拟人抖动下限毫秒数。</param>
@@ -630,7 +773,9 @@ public sealed class AutomationApiClient : IDisposable
         int jitterMinMs = 20,
         int jitterMaxMs = 120,
         CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        SendManagedSessionJsonAsync(
+            masterProfileId,
+            isTier3: false,
             HttpMethod.Post,
             "/api/v1/sync/start",
             new AutomationApiModels.StartWindowSyncRequest
@@ -650,27 +795,117 @@ public sealed class AutomationApiClient : IDisposable
     public Task<WindowSyncStatus> StopWindowSyncAsync(CancellationToken cancellationToken = default) =>
         SendAsync(HttpMethod.Post, "/api/v1/sync/stop", null, AutomationApiJsonContext.Default.WindowSyncStatus, cancellationToken);
 
-    /// <summary>向同步窗口组广播一条显式操作。</summary>
+    /// <summary>向同步窗口组广播一条显式操作，自动申领绑定主控环境的能力令牌（脚本求值需启用 Tier 3 管理员能力）。</summary>
     /// <param name="action">同步动作。</param>
     /// <param name="includeMaster">是否同时在主控窗口执行。</param>
     /// <param name="cancellationToken">取消令牌。</param>
     /// <returns>广播结果统计。</returns>
-    public Task<WindowSyncBroadcastResult> BroadcastWindowSyncAsync(
+    public async Task<WindowSyncBroadcastResult> BroadcastWindowSyncAsync(
         WindowSyncAction action,
         bool includeMaster = true,
-        CancellationToken cancellationToken = default) =>
-        SendJsonAsync(
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var status = await GetWindowSyncStatusAsync(cancellationToken).ConfigureAwait(false);
+        if (status.MasterProfileId is not Guid masterProfileId)
+        {
+            throw new InvalidOperationException("Window synchronizer is not active. Start a sync group first.");
+        }
+
+        return await SendManagedSessionJsonAsync(
+            masterProfileId,
+            isTier3: action.Kind == WindowSyncActionKind.Evaluate,
             HttpMethod.Post,
             "/api/v1/sync/action",
             new AutomationApiModels.BroadcastWindowSyncRequest { Action = action, IncludeMaster = includeMaster },
             AutomationApiJsonContext.Default.BroadcastWindowSyncRequest,
             AutomationApiJsonContext.Default.WindowSyncBroadcastResult,
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// 释放底层 HTTP 客户端。
     /// </summary>
     public void Dispose() => _http.Dispose();
+
+    /// <summary>
+    /// 先向宿主申领绑定本连接与环境代次的短效能力令牌，再发送受管浏览器会话 JSON 请求。
+    /// </summary>
+    /// <typeparam name="TReq">请求 DTO 类型。</typeparam>
+    /// <typeparam name="TResp">响应 DTO 类型。</typeparam>
+    /// <param name="profileId">目标环境标识。</param>
+    /// <param name="isTier3">是否属于 Tier 3 管理员原语。</param>
+    /// <param name="method">HTTP 方法。</param>
+    /// <param name="path">请求路径。</param>
+    /// <param name="payload">请求对象。</param>
+    /// <param name="reqTypeInfo">请求源生成元数据。</param>
+    /// <param name="respTypeInfo">响应源生成元数据。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <param name="timeout">可选请求时限（默认 40 秒）。</param>
+    /// <returns>响应 DTO 对象。</returns>
+    private async Task<TResp> SendManagedSessionJsonAsync<TReq, TResp>(
+        Guid profileId,
+        bool isTier3,
+        HttpMethod method,
+        string path,
+        TReq payload,
+        JsonTypeInfo<TReq> reqTypeInfo,
+        JsonTypeInfo<TResp> respTypeInfo,
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
+    {
+        var json = JsonSerializer.Serialize(payload, reqTypeInfo);
+        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+        return await SendManagedSessionAsync(profileId, isTier3, method, path, content, respTypeInfo, cancellationToken, timeout)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 先向宿主申领绑定本连接与环境代次的短效能力令牌，再发送受管浏览器会话请求。
+    /// </summary>
+    /// <typeparam name="TResp">响应 DTO 类型。</typeparam>
+    /// <param name="profileId">目标环境标识。</param>
+    /// <param name="isTier3">是否属于 Tier 3 管理员原语。</param>
+    /// <param name="method">HTTP 方法。</param>
+    /// <param name="path">请求路径。</param>
+    /// <param name="content">可选请求正文。</param>
+    /// <param name="respTypeInfo">响应源生成元数据。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <param name="timeout">可选请求时限（默认 40 秒）。</param>
+    /// <returns>响应 DTO 对象。</returns>
+    private async Task<TResp> SendManagedSessionAsync<TResp>(
+        Guid profileId,
+        bool isTier3,
+        HttpMethod method,
+        string path,
+        HttpContent? content,
+        JsonTypeInfo<TResp> respTypeInfo,
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
+    {
+        if (isTier3 && !_allowInteractiveAdminCapabilities)
+        {
+            throw new UnauthorizedAccessException("Tier 3 admin capability issuance is disabled for this AutomationApiClient.");
+        }
+
+        var cap = await IssueCapabilityAsync(
+            profileId,
+            audience: "api",
+            maxTier: isTier3 ? "tier3" : "tier1",
+            interactiveAuthorized: isTier3,
+            ttlSeconds: 30,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return await SendAsync(
+            method,
+            path,
+            content,
+            respTypeInfo,
+            cancellationToken,
+            capabilityToken: cap.Token,
+            connectionNonce: _connectionNonce,
+            timeout: timeout).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// 发送 JSON 请求并源生成反序列化强类型响应。
@@ -683,6 +918,7 @@ public sealed class AutomationApiClient : IDisposable
     /// <param name="reqTypeInfo">请求源生成类型元数据。</param>
     /// <param name="respTypeInfo">响应源生成类型元数据。</param>
     /// <param name="cancellationToken">取消令牌。</param>
+    /// <param name="timeout">可选请求时限（默认 40 秒）。</param>
     /// <returns>响应 DTO 对象。</returns>
     private Task<TResp> SendJsonAsync<TReq, TResp>(
         HttpMethod method,
@@ -690,15 +926,16 @@ public sealed class AutomationApiClient : IDisposable
         TReq payload,
         JsonTypeInfo<TReq> reqTypeInfo,
         JsonTypeInfo<TResp> respTypeInfo,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null)
     {
         var json = JsonSerializer.Serialize(payload, reqTypeInfo);
         var content = new StringContent(json, Encoding.UTF8, "application/json");
-        return SendAsync(method, path, content, respTypeInfo, cancellationToken);
+        return SendAsync(method, path, content, respTypeInfo, cancellationToken, timeout: timeout);
     }
 
     /// <summary>
-    /// 执行带 Bearer 鉴权的回环 HTTP 请求并统一解包服务端错误响应。
+    /// 执行带 Bearer 鉴权及可选能力令牌头的回环 HTTP 请求并统一解包服务端错误响应。
     /// </summary>
     /// <typeparam name="TResp">响应 DTO 类型。</typeparam>
     /// <param name="method">HTTP 方法。</param>
@@ -706,21 +943,62 @@ public sealed class AutomationApiClient : IDisposable
     /// <param name="content">可选请求内容。</param>
     /// <param name="respTypeInfo">响应源生成类型元数据。</param>
     /// <param name="cancellationToken">取消令牌。</param>
+    /// <param name="capabilityToken">可选宿主签发能力令牌。</param>
+    /// <param name="connectionNonce">可选连接防转交随机数。</param>
+    /// <param name="includeAdminToken">是否附加本地管理员票据签发凭证（仅在开启交互管理员能力时附加）。</param>
+    /// <param name="includeHostAdminToken">是否附加本地发现文件中的管理员凭证（用于宿主端 Agent 编排调用，独立于 Tier 3 开关）。</param>
+    /// <param name="timeout">可选请求时限（默认 40 秒）；Agent 任务按任务本身的时长上限设置。</param>
     /// <returns>响应对象。</returns>
+    /// <exception cref="HttpRequestException">无法连接宿主，或宿主在时限内没有答复。</exception>
     private async Task<TResp> SendAsync<TResp>(
         HttpMethod method,
         string path,
         HttpContent? content,
         JsonTypeInfo<TResp> respTypeInfo,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? capabilityToken = null,
+        string? connectionNonce = null,
+        bool includeAdminToken = false,
+        bool includeHostAdminToken = false,
+        TimeSpan? timeout = null)
     {
         using var req = new HttpRequestMessage(method, $"{_baseUrl}{path}") { Content = content };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        if (!string.IsNullOrWhiteSpace(capabilityToken))
+        {
+            req.Headers.TryAddWithoutValidation("X-Isles-Capability", capabilityToken);
+        }
 
-        using var resp = await _http.SendAsync(req, cancellationToken).ConfigureAwait(false);
-        var rawBody = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(connectionNonce))
+        {
+            req.Headers.TryAddWithoutValidation("X-Isles-Connection-Nonce", connectionNonce);
+        }
 
-        if (!resp.IsSuccessStatusCode)
+        if (((includeAdminToken && _allowInteractiveAdminCapabilities) || includeHostAdminToken) &&
+            !string.IsNullOrWhiteSpace(_adminToken))
+        {
+            req.Headers.TryAddWithoutValidation("X-Isles-Admin-Token", _adminToken);
+        }
+
+        var limit = timeout ?? RequestTimeout;
+        using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        requestCts.CancelAfter(limit);
+
+        HttpStatusCode statusCode;
+        string rawBody;
+        try
+        {
+            using var resp = await _http.SendAsync(req, requestCts.Token).ConfigureAwait(false);
+            statusCode = resp.StatusCode;
+            rawBody = await resp.Content.ReadAsStringAsync(requestCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // 自己的时限到了，不是调用方取消：两者不能混淆，否则调用方会当成用户中断而丢掉其余结果。
+            throw new HttpRequestException($"The Isles Browser host did not answer within {limit.TotalSeconds:0} seconds.", ex);
+        }
+
+        if ((int)statusCode is < 200 or > 299)
         {
             string message;
             try
@@ -728,11 +1006,11 @@ public sealed class AutomationApiClient : IDisposable
                 var err = JsonSerializer.Deserialize(rawBody, AutomationApiJsonContext.Default.ErrorResponse);
                 message = !string.IsNullOrWhiteSpace(err?.Error)
                     ? err.Error
-                    : $"Automation API returned HTTP {(int)resp.StatusCode}.";
+                    : $"Automation API returned HTTP {(int)statusCode}.";
             }
             catch (JsonException)
             {
-                message = $"Automation API returned HTTP {(int)resp.StatusCode}.";
+                message = $"Automation API returned HTTP {(int)statusCode}.";
             }
 
             throw new InvalidOperationException(message);

@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using IslesBrowser.Core.Environments;
 using IslesBrowser.Core.Fingerprints;
@@ -20,6 +22,8 @@ namespace IslesBrowser.Tests.Kernel;
 /// </summary>
 public sealed class ProfileSessionManagerTests : IDisposable
 {
+    private static readonly EgressNetworkInfo SampleEgress = new("203.0.113.55", "JP", "Asia/Tokyo", 35.68, 139.76);
+
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"isles-session-{Guid.NewGuid():N}");
 
     /// <summary>
@@ -51,6 +55,148 @@ public sealed class ProfileSessionManagerTests : IDisposable
         var relay = Assert.Single(relayFactory.CreatedRelays);
         Assert.True(relay.Started);
         Assert.False(relay.Disposed);
+    }
+
+    /// <summary>
+    /// 验证代理出口查询失败时使用最近一次已知出口信息；没有任何已知信息时拒绝以默认美国人格启动。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task LaunchAsync_WhenProxyEgressLookupFails_UsesLastKnownExitOrRefuses()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var proxyId = Guid.NewGuid();
+        var proxies = new InMemoryProxyRepository(proxyId, new ProxyCredentials(ProxyProtocol.Socks5, "198.51.100.1", 1080, "u", "p"));
+        var relayFactory = new FakeProxyRelayFactory();
+        var processLauncher = new FakeKernelProcessLauncher();
+        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient((EgressNetworkInfo?)null));
+        var profile = CreateProfile(proxyId);
+
+        var refused = await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
+
+        Assert.False(refused.Succeeded);
+        Assert.Contains("exit region", refused.ErrorMessage, StringComparison.Ordinal);
+        Assert.Empty(processLauncher.SpawnedProcesses);
+        Assert.True(Assert.Single(relayFactory.CreatedRelays).Disposed);
+
+        var pinned = profile with { Id = Guid.NewGuid(), FingerprintOverrides = new FingerprintOverrides { RegionCode = "DE" } };
+        var pinnedLaunch = await manager.LaunchAsync(pinned, CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
+        Assert.True(pinnedLaunch.Succeeded, pinnedLaunch.ErrorMessage);
+        Assert.Equal("Europe/Berlin", pinnedLaunch.Session!.Timezone);
+        Assert.NotNull(pinnedLaunch.Session.StartupWarning);
+
+        proxies.LastHealth = new ProxyHealthSnapshot(false, null, "203.0.113.55", "JP", "Asia/Tokyo", DateTimeOffset.UtcNow.AddHours(-1), "timed out");
+        var launched = await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
+
+        Assert.True(launched.Succeeded, launched.ErrorMessage);
+        Assert.Equal("Asia/Tokyo", launched.Session!.Timezone);
+        Assert.Equal("ja-JP", launched.Session.Locale);
+        Assert.Equal("203.0.113.55", launched.Session.PublicIp);
+        Assert.Null(launched.Session.StartupWarning);
+    }
+
+    /// <summary>
+    /// 验证代理启动时查询成功会更新已知出口信息，IPv6 出口沿用同一国家的已知 IPv4；直连查询失败时仍可启动但附带提示。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task LaunchAsync_StoresProxyExitAndWarnsWhenDirectRegionUnknown()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var proxyId = Guid.NewGuid();
+        var proxies = new InMemoryProxyRepository(proxyId, new ProxyCredentials(ProxyProtocol.Socks5, "198.51.100.1", 1080, "u", "p"));
+        var egress = new FakeEgressLookupClient(SampleEgress);
+        using var manager = CreateManager(proxies, new FakeKernelProcessLauncher(), new FakeProxyRelayFactory(), egress);
+
+        var first = await manager.LaunchAsync(CreateProfile(proxyId), CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        Assert.True(proxies.LastHealth?.Ok);
+        Assert.Equal("Asia/Tokyo", proxies.LastHealth?.Timezone);
+
+        egress.Result = SampleEgress with { PublicIp = "2001:db8::1" };
+        var ipv6 = await manager.LaunchAsync(CreateProfile(proxyId), CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
+        Assert.True(ipv6.Succeeded, ipv6.ErrorMessage);
+        Assert.Equal("203.0.113.55", ipv6.Session!.PublicIp);
+        Assert.Null(ipv6.Session.StartupWarning);
+
+        egress.Result = null;
+        var direct = await manager.LaunchAsync(CreateProfile(proxyId: null), CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
+        Assert.True(direct.Succeeded, direct.ErrorMessage);
+        Assert.Contains("exit region", direct.Session!.StartupWarning, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 验证显式 CDP 端口已被其他程序占用时，在拉起内核前即返回明确错误。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task LaunchAsync_WhenRequestedCdpPortIsTaken_FailsBeforeStartingKernel()
+    {
+        using var occupant = new TcpListener(IPAddress.Loopback, 0);
+        occupant.Start();
+        var port = ((IPEndPoint)occupant.LocalEndpoint).Port;
+        var processLauncher = new FakeKernelProcessLauncher();
+        using var manager = CreateManager(new InMemoryProxyRepository(), processLauncher, new FakeProxyRelayFactory(), new FakeEgressLookupClient(SampleEgress));
+        var profile = CreateProfile(proxyId: null);
+
+        var result = await manager.LaunchAsync(
+            profile,
+            CreateKernelInfo(),
+            new AppSettings(),
+            new ProfileLaunchOptions(EnableRemoteDebugging: true, RemoteDebuggingPort: port),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("in use by another program", result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Empty(processLauncher.SpawnedProcesses);
+        using var lease = new FileProfileLeaseManager(new AppPaths(_tempDir)).TryAcquire(profile.Id);
+        Assert.NotNull(lease);
+    }
+
+    /// <summary>
+    /// 验证 Agent 会话运行期间普通启动得到明确失败且不会关闭该会话；不支持严格出网的启动器不得用于 Agent 会话。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task LaunchAsync_NormalLaunchOfAgentSession_FailsWithoutStoppingIt()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var resolver = new FakeCdpEndpointResolver(new CdpEndpointInfo(49321, "http://127.0.0.1:49321", "ws://127.0.0.1:49321/devtools/browser/a"));
+        var process = new FakeKernelProcess(5150);
+        using var manager = CreateManager(
+            new InMemoryProxyRepository(),
+            new StrictEgressKernelProcessLauncher(process),
+            new FakeProxyRelayFactory(),
+            new FakeEgressLookupClient(SampleEgress),
+            cdpResolver: resolver);
+        var profile = CreateProfile(proxyId: null);
+
+        var agent = await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), new ProfileLaunchOptions(AgentControlled: true), ct);
+        Assert.True(agent.Succeeded, agent.ErrorMessage);
+
+        var normal = await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), options: null, ct);
+
+        Assert.False(normal.Succeeded);
+        Assert.Contains("agent mode", normal.ErrorMessage, StringComparison.Ordinal);
+        Assert.True(manager.IsRunning(profile.Id));
+        Assert.False(process.CloseMainWindowCalled);
+
+        var legacyLauncher = new FakeKernelProcessLauncher();
+        using var legacyManager = CreateManager(
+            new InMemoryProxyRepository(),
+            legacyLauncher,
+            new FakeProxyRelayFactory(),
+            new FakeEgressLookupClient(SampleEgress),
+            cdpResolver: resolver);
+        var unsupported = await legacyManager.LaunchAsync(
+            CreateProfile(proxyId: null),
+            CreateKernelInfo(),
+            new AppSettings(),
+            new ProfileLaunchOptions(AgentControlled: true),
+            ct);
+        Assert.False(unsupported.Succeeded);
+        Assert.Contains("strict agent egress", unsupported.ErrorMessage, StringComparison.Ordinal);
+        Assert.Empty(legacyLauncher.SpawnedProcesses);
     }
 
     /// <summary>
@@ -101,7 +247,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
             cts.Cancel();
             return new FakeKernelProcess(4242);
         });
-        var egress = new FakeEgressLookupClient((EgressNetworkInfo?)null);
+        var egress = new FakeEgressLookupClient(SampleEgress);
 
         using var manager = CreateManager(
             proxies,
@@ -141,7 +287,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
             return p;
         });
 
-        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient((EgressNetworkInfo?)null));
+        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient(SampleEgress));
         var profile = CreateProfile(proxyId);
 
         var result = await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
@@ -202,7 +348,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
         var fakeProc = new FakeKernelProcess(5100) { ExitOnCloseMainWindow = true };
         var processLauncher = new FakeKernelProcessLauncher(() => fakeProc);
 
-        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient((EgressNetworkInfo?)null));
+        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient(SampleEgress));
         var profile = CreateProfile(proxyId);
         await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
 
@@ -318,7 +464,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
         var fakeProc = new FakeKernelProcess(5500) { ExitOnCloseMainWindow = true };
         var processLauncher = new FakeKernelProcessLauncher(() => fakeProc);
 
-        var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient((EgressNetworkInfo?)null));
+        var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient(SampleEgress));
         var profile = CreateProfile(proxyId);
         await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
 
@@ -379,7 +525,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
         var fakeProc = new FakeKernelProcess(5600) { ExitOnCloseMainWindow = true };
         var processLauncher = new FakeKernelProcessLauncher(() => fakeProc);
 
-        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient((EgressNetworkInfo?)null));
+        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient(SampleEgress));
         var profile = CreateProfile(proxyId);
         await manager.LaunchAsync(profile, CreateKernelInfo(), new AppSettings(), cancellationToken: ct);
 
@@ -469,7 +615,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
         var fakeProc = new FakeKernelProcess(6200) { ExitOnCloseMainWindow = true };
         var processLauncher = new FakeKernelProcessLauncher(() => fakeProc);
 
-        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient((EgressNetworkInfo?)null));
+        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient(SampleEgress));
 
         // 1. 空集合同步完成一次 StopAllAsync。
         await manager.StopAllAsync(ct);
@@ -511,7 +657,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
             return proc;
         });
 
-        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient((EgressNetworkInfo?)null));
+        using var manager = CreateManager(proxies, processLauncher, relayFactory, new FakeEgressLookupClient(SampleEgress));
 
         for (var round = 0; round < 3; round++)
         {
@@ -584,7 +730,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
             proxies,
             processLauncher,
             relayFactory,
-            new FakeEgressLookupClient((EgressNetworkInfo?)null),
+            new FakeEgressLookupClient(SampleEgress),
             cdpResolver: resolver);
 
         var profile = CreateProfile(proxyId);
@@ -826,7 +972,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
             new InMemoryProxyRepository(proxyId, creds),
             processLauncher,
             relayFactory,
-            new FakeEgressLookupClient((EgressNetworkInfo?)null),
+            new FakeEgressLookupClient(SampleEgress),
             cdpResolver: resolver);
 
         var profile = CreateProfile(proxyId);
@@ -884,7 +1030,7 @@ public sealed class ProfileSessionManagerTests : IDisposable
             new InMemoryProxyRepository(proxyId, creds),
             processLauncher,
             relayFactory,
-            new FakeEgressLookupClient((EgressNetworkInfo?)null),
+            new FakeEgressLookupClient(SampleEgress),
             gracefulTimeout: TimeSpan.FromMilliseconds(40));
 
         var profile = CreateProfile(proxyId);
@@ -1211,9 +1357,16 @@ public sealed class ProfileSessionManagerTests : IDisposable
         public Task<IReadOnlyList<ProxyServer>> ListAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<ProxyServer>>([]);
 
+        /// <summary>
+        /// 获取或设置最近一次写入的健康快照。
+        /// </summary>
+        public ProxyHealthSnapshot? LastHealth { get; set; }
+
         /// <inheritdoc />
         public Task<ProxyServer?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
-            Task.FromResult<ProxyServer?>(null);
+            Task.FromResult(_creds.TryGetValue(id, out var c)
+                ? new ProxyServer(id, "Proxy", c.Protocol, c.Host, c.Port, c.Username, c.Password is not null, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, LastHealth)
+                : null);
 
         /// <inheritdoc />
         public Task<ProxyCredentials?> GetCredentialsByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
@@ -1242,8 +1395,11 @@ public sealed class ProfileSessionManagerTests : IDisposable
         public Task<bool> UpdateHealthAsync(
             Guid id,
             ProxyHealthSnapshot snapshot,
-            CancellationToken cancellationToken = default) =>
-            Task.FromResult(false);
+            CancellationToken cancellationToken = default)
+        {
+            LastHealth = snapshot;
+            return Task.FromResult(true);
+        }
     }
 
     /// <summary>
@@ -1302,15 +1458,15 @@ public sealed class ProfileSessionManagerTests : IDisposable
     /// </summary>
     private sealed class FakeEgressLookupClient : IEgressIpLookupClient
     {
-        private readonly Func<CancellationToken, Task<EgressNetworkInfo?>> _handler;
+        private readonly Func<CancellationToken, Task<EgressNetworkInfo?>>? _handler;
 
         /// <summary>
         /// 使用固定返回值构造替身。
         /// </summary>
         /// <param name="fixedResult">固定返回的出口信息。</param>
         public FakeEgressLookupClient(EgressNetworkInfo? fixedResult)
-            : this(_ => Task.FromResult(fixedResult))
         {
+            Result = fixedResult;
         }
 
         /// <summary>
@@ -1322,9 +1478,14 @@ public sealed class ProfileSessionManagerTests : IDisposable
             _handler = handler;
         }
 
+        /// <summary>
+        /// 获取或设置未提供委托时返回的出口信息。
+        /// </summary>
+        public EgressNetworkInfo? Result { get; set; }
+
         /// <inheritdoc />
         public Task<EgressNetworkInfo?> LookupAsync(string lookupUrl, int? localSocks5Port, CancellationToken cancellationToken = default) =>
-            _handler(cancellationToken);
+            _handler is null ? Task.FromResult(Result) : _handler(cancellationToken);
     }
 
     /// <summary>
@@ -1539,6 +1700,36 @@ public sealed class ProfileSessionManagerTests : IDisposable
             SpawnedProcesses.Add(proc);
             return proc;
         }
+    }
+
+    /// <summary>
+    /// 支持 Agent 严格出网重载的内核进程启动器替身。
+    /// </summary>
+    private sealed class StrictEgressKernelProcessLauncher(FakeKernelProcess process) : IKernelProcessLauncher
+    {
+        /// <inheritdoc />
+        public IKernelProcess StartWithPipes(
+            string executablePath,
+            string userDataDirectory,
+            string fingerprintJson,
+            byte[] osCryptKey,
+            int? localSocks5Port,
+            string? initialUrl = null,
+            int? remoteDebuggingPort = null,
+            bool headless = false) => process;
+
+        /// <inheritdoc />
+        public IKernelProcess StartWithPipes(
+            string executablePath,
+            string userDataDirectory,
+            string fingerprintJson,
+            byte[] osCryptKey,
+            int? localSocks5Port,
+            IReadOnlyList<string>? startupUrls,
+            int? remoteDebuggingPort,
+            bool headless,
+            IReadOnlyList<string>? extensionPaths,
+            bool agentStrictEgress) => process;
     }
 
     /// <summary>

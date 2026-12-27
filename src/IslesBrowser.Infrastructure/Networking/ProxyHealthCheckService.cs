@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using System.Net.Sockets;
-using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Proxies;
-using IslesBrowser.Infrastructure.Kernel;
 
 namespace IslesBrowser.Infrastructure.Networking;
 
@@ -69,16 +67,27 @@ public sealed class ProxyHealthCheckService : IProxyHealthChecker
         if (string.IsNullOrWhiteSpace(lookupUrl))
         {
             // 纯离线模式：仅测试上游代理 TCP 连通性与握手延迟，不向第三方出口查询接口发任何公网请求。
-            result = await CheckTcpOnlyAsync(proxyId, creds, sw, cts.Token).ConfigureAwait(false);
+            result = await CheckTcpOnlyAsync(proxyId, creds, sw, cts.Token, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            result = await CheckViaRelayAndEgressAsync(proxyId, creds, lookupUrl.Trim(), sw, cts.Token).ConfigureAwait(false);
+            result = await CheckViaRelayAndEgressAsync(proxyId, creds, lookupUrl.Trim(), sw, cts.Token, cancellationToken).ConfigureAwait(false);
         }
+
+        // 查询客户端会把取消吞成空结果；调用方主动取消不代表代理故障，不得写入健康快照。
+        cancellationToken.ThrowIfCancellationRequested();
 
         try
         {
-            await _proxies.UpdateHealthAsync(proxyId, result.ToSnapshot(), CancellationToken.None).ConfigureAwait(false);
+            var snapshot = result.ToSnapshot();
+            if (snapshot.EgressIp is null &&
+                (await _proxies.GetByIdAsync(proxyId, cancellationToken).ConfigureAwait(false))?.LastHealth is { EgressIp: not null } known)
+            {
+                // 保留最近一次已知出口信息，供启动时出口查询失败后对齐地区人格。
+                snapshot = snapshot with { EgressIp = known.EgressIp, CountryCode = known.CountryCode, Timezone = known.Timezone };
+            }
+
+            await _proxies.UpdateHealthAsync(proxyId, snapshot, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -143,14 +152,16 @@ public sealed class ProxyHealthCheckService : IProxyHealthChecker
     /// <param name="creds">代理凭据。</param>
     /// <param name="lookupUrl">出口查询地址。</param>
     /// <param name="sw">计时器。</param>
-    /// <param name="ct">取消令牌。</param>
+    /// <param name="ct">含单条超时的取消令牌。</param>
+    /// <param name="callerToken">调用方取消令牌。</param>
     /// <returns>检测结果。</returns>
     private async Task<ProxyHealthCheckResult> CheckViaRelayAndEgressAsync(
         Guid proxyId,
         ProxyCredentials creds,
         string lookupUrl,
         Stopwatch sw,
-        CancellationToken ct)
+        CancellationToken ct,
+        CancellationToken callerToken)
     {
         IProxyRelay? relay = null;
         try
@@ -182,9 +193,9 @@ public sealed class ProxyHealthCheckService : IProxyHealthChecker
                 CountryCode: null,
                 Timezone: null,
                 CheckedAtUtc: checkedAt,
-                ErrorMessage: "Proxy tunnel failed or egress lookup returned no valid IPv4 response.");
+                ErrorMessage: "Proxy tunnel failed or egress lookup returned no valid IP address.");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
         {
             sw.Stop();
             return new ProxyHealthCheckResult(
@@ -223,13 +234,15 @@ public sealed class ProxyHealthCheckService : IProxyHealthChecker
     /// <param name="proxyId">代理标识。</param>
     /// <param name="creds">代理凭据。</param>
     /// <param name="sw">计时器。</param>
-    /// <param name="ct">取消令牌。</param>
+    /// <param name="ct">含单条超时的取消令牌。</param>
+    /// <param name="callerToken">调用方取消令牌。</param>
     /// <returns>检测结果。</returns>
     private static async Task<ProxyHealthCheckResult> CheckTcpOnlyAsync(
         Guid proxyId,
         ProxyCredentials creds,
         Stopwatch sw,
-        CancellationToken ct)
+        CancellationToken ct,
+        CancellationToken callerToken)
     {
         try
         {
@@ -246,7 +259,7 @@ public sealed class ProxyHealthCheckService : IProxyHealthChecker
                 CheckedAtUtc: DateTimeOffset.UtcNow,
                 ErrorMessage: null);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
         {
             sw.Stop();
             return new ProxyHealthCheckResult(

@@ -22,6 +22,7 @@ public sealed class ProfileKeyStore : IProfileDataStore
     private const string KeyFileName = ".isles-oscrypt.dpapi";
     private const string KeyInitLockFileName = ".isles-oscrypt.lock";
     private static readonly TimeSpan InitLockTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ReadRetryTimeout = TimeSpan.FromSeconds(2);
 
     private readonly AppPaths _paths;
     private readonly ISecretProtector _protector;
@@ -177,7 +178,7 @@ public sealed class ProfileKeyStore : IProfileDataStore
     /// </returns>
     private async Task<byte[]> ReadExistingKeyAsync(Guid profileId, string keyPath, CancellationToken cancellationToken)
     {
-        var cipher = await File.ReadAllBytesAsync(keyPath, cancellationToken).ConfigureAwait(false);
+        var cipher = await ReadFileBytesSharedAsync(keyPath, cancellationToken).ConfigureAwait(false);
         var encoded = _protector.Unprotect(cipher);
         var raw = Convert.FromBase64String(encoded);
         if (raw.Length != KeySizeBytes)
@@ -187,6 +188,38 @@ public sealed class ProfileKeyStore : IProfileDataStore
         }
 
         return raw;
+    }
+
+    /// <summary>
+    /// 以兼容并发原子重命名（<see cref="FileShare.Delete"/>）的共享模式读取密钥文件，并对 Windows <c>MoveFileExW</c> 句柄收尾或杀软瞬时扫描锁做有界重试。
+    /// </summary>
+    /// <param name="keyPath">密钥文件绝对路径。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>完整密文字节数组。</returns>
+    private static async Task<byte[]> ReadFileBytesSharedAsync(string keyPath, CancellationToken cancellationToken)
+    {
+        var deadline = DateTime.UtcNow + ReadRetryTimeout;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await using var fs = new FileStream(
+                    keyPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    bufferSize: 4096,
+                    FileOptions.Asynchronous);
+                var buffer = new byte[fs.Length];
+                await fs.ReadExactlyAsync(buffer, cancellationToken).ConfigureAwait(false);
+                return buffer;
+            }
+            catch (IOException ex) when (ex is not FileNotFoundException and not DirectoryNotFoundException && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>

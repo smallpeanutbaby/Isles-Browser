@@ -57,8 +57,8 @@ public static class ChromiumBookmarksSeeder
         for (var i = barChildren.Count - 1; i >= 0; i--)
         {
             if (barChildren[i] is JsonObject existing &&
-                string.Equals(existing["type"]?.GetValue<string>(), "folder", StringComparison.Ordinal) &&
-                string.Equals(existing["name"]?.GetValue<string>(), ManagedFolderName, StringComparison.Ordinal))
+                HasStringValue(existing, "type", "folder") &&
+                HasStringValue(existing, "name", ManagedFolderName))
             {
                 barChildren.RemoveAt(i);
                 removedExisting = true;
@@ -155,6 +155,16 @@ public static class ChromiumBookmarksSeeder
 
         throw new InvalidDataException($"Existing Chromium Bookmarks file '{bookmarksPath}' does not contain a JSON object root; refusing to overwrite.");
     }
+
+    /// <summary>判断属性是否为指定字符串（类型不符的异常节点视为不匹配）。</summary>
+    /// <param name="node">JSON 对象。</param>
+    /// <param name="key">属性名。</param>
+    /// <param name="expected">期望值。</param>
+    /// <returns>属性为相同字符串返回 <see langword="true"/>。</returns>
+    private static bool HasStringValue(JsonObject node, string key, string expected) =>
+        node[key] is JsonValue value &&
+        value.TryGetValue<string>(out var text) &&
+        string.Equals(text, expected, StringComparison.Ordinal);
 
     /// <summary>确保父对象下存在指定名称的嵌套 <see cref="JsonObject"/>。</summary>
     /// <param name="parent">父 JSON 对象。</param>

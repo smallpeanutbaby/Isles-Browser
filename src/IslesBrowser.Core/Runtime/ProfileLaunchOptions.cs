@@ -1,3 +1,4 @@
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Environments;
 
 namespace IslesBrowser.Core.Runtime;
@@ -26,13 +27,26 @@ namespace IslesBrowser.Core.Runtime;
 /// <param name="AdditionalExtensionPaths">
 /// 可选本次启动额外挂载的本地已解压扩展目录绝对路径列表（将与环境自身的 <see cref="BrowserProfile.ExtensionPaths"/> 合并去重）。
 /// </param>
+/// <param name="AgentControlled">
+/// 是否以 Agent 受控安全模式启动（强制启用本地回环 CDP、挂载 <c>AgentEgressRelay</c> 独立 Kill Switch 出网闸门、
+/// 禁用 QUIC 与回环旁路，且拒绝静默复用普通非 Agent 会话）。
+/// </param>
+/// <param name="AgentAllowedDomains">
+/// 当 <see cref="AgentControlled"/> 为 <see langword="true"/> 时，该会话出网闸门在首个任务开始前使用的允许域名白名单（缺省时拒绝全部外部域名）；之后每个任务各用自己的白名单。
+/// </param>
+/// <param name="EnableAgentSidePanel">
+/// 是否为本次会话按需挂载零侵入 MV3 浏览器内置 Agent 侧边栏扩展（形态 2，默认关闭 Opt-In）。
+/// </param>
 public sealed record ProfileLaunchOptions(
     string? InitialUrl = null,
     bool? EnableRemoteDebugging = null,
     int? RemoteDebuggingPort = null,
     bool Headless = false,
     IReadOnlyList<string>? AdditionalStartupUrls = null,
-    IReadOnlyList<string>? AdditionalExtensionPaths = null)
+    IReadOnlyList<string>? AdditionalExtensionPaths = null,
+    bool AgentControlled = false,
+    AllowedDomainSet? AgentAllowedDomains = null,
+    bool EnableAgentSidePanel = false)
 {
     /// <summary>
     /// 校验启动参数中的端口号、开关一致性与初始 URL / 附加启动页列表合法性，防止非法端口或命令行开关注入。
@@ -44,6 +58,13 @@ public sealed record ProfileLaunchOptions(
             throw new ArgumentException(
                 "Cannot specify RemoteDebuggingPort when EnableRemoteDebugging is explicitly disabled.",
                 nameof(RemoteDebuggingPort));
+        }
+
+        if (AgentControlled && EnableRemoteDebugging == false)
+        {
+            throw new ArgumentException(
+                "Cannot disable remote debugging when AgentControlled is enabled.",
+                nameof(EnableRemoteDebugging));
         }
 
         if (RemoteDebuggingPort.HasValue && (RemoteDebuggingPort.Value < 0 || RemoteDebuggingPort.Value > 65535))

@@ -34,6 +34,8 @@ public static class AutomationApiModels
     /// <param name="KernelVersion">内核版本（若就绪）。</param>
     /// <param name="KernelPath">内核可执行文件路径（若就绪）。</param>
     /// <param name="ActiveSessions">当前活动会话数量。</param>
+    /// <param name="HostInstanceNonce">当前活跃宿主实例随机标识（供客户端握手核对）。</param>
+    /// <param name="OwnerId">当前活跃宿主归属标识。</param>
     public sealed record HealthResponse(
         [property: JsonPropertyName("ok")] bool Ok,
         [property: JsonPropertyName("version")] string Version,
@@ -43,7 +45,9 @@ public static class AutomationApiModels
         [property: JsonPropertyName("kernelReady")] bool KernelReady,
         [property: JsonPropertyName("kernelVersion")] string? KernelVersion,
         [property: JsonPropertyName("kernelPath")] string? KernelPath,
-        [property: JsonPropertyName("activeSessions")] int ActiveSessions);
+        [property: JsonPropertyName("activeSessions")] int ActiveSessions,
+        [property: JsonPropertyName("hostInstanceNonce")][property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HostInstanceNonce = null,
+        [property: JsonPropertyName("ownerId")][property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OwnerId = null);
 
     /// <summary>
     /// 表示带实时运行会话信息的环境列表条目。
@@ -299,6 +303,22 @@ public static class AutomationApiModels
         /// <summary>可选本次启动额外隔离挂载的本地已解压扩展目录绝对路径列表。</summary>
         [JsonPropertyName("extensionPaths")]
         public IReadOnlyList<string>? ExtensionPaths { get; init; }
+
+        /// <summary>是否以 Agent 专属受控模式启动（独立 <c>AgentEgressRelay</c> Kill Switch 与禁 QUIC/PAC）。</summary>
+        [JsonPropertyName("agentControlled")]
+        public bool AgentControlled { get; init; }
+
+        /// <summary>当 <see cref="AgentControlled"/> 为 <see langword="true"/> 时的可选允许公网域名规则列表。</summary>
+        [JsonPropertyName("agentAllowedDomains")]
+        public IReadOnlyList<string>? AgentAllowedDomains { get; init; }
+
+        /// <summary>当 <see cref="AgentControlled"/> 为 <see langword="true"/> 时是否显式允许任意公网域名。</summary>
+        [JsonPropertyName("allowAnyPublic")]
+        public bool AllowAnyPublic { get; init; }
+
+        /// <summary>是否同时挂载零侵入浏览器内置 Agent 侧边栏（形态 2）。</summary>
+        [JsonPropertyName("enableAgentSidePanel")]
+        public bool EnableAgentSidePanel { get; init; }
     }
 
     /// <summary>表示一键窗口排布请求体。</summary>
@@ -617,4 +637,131 @@ public static class AutomationApiModels
     public sealed record CdpCommandResponse(
         [property: JsonPropertyName("method")] string Method,
         [property: JsonPropertyName("result")] JsonElement Result);
+
+    /// <summary>
+    /// 表示向宿主申请短效进程级 HMAC 能力令牌的请求体（签发 Tier 3 必须同时通过独立本地管理员凭证校验）。
+    /// </summary>
+    public sealed record IssueCapabilityRequest
+    {
+        /// <summary>目标浏览器环境标识。</summary>
+        [JsonPropertyName("profileId")]
+        public Guid? ProfileId { get; init; }
+
+        /// <summary>目标受众通道（仅允许 <c>api</c> 或 <c>mcp</c>）。</summary>
+        [JsonPropertyName("audience")]
+        public string Audience { get; init; } = "api";
+
+        /// <summary>请求的最高工具安全等级（<c>tier0</c>/<c>tier1</c>/<c>tier2</c>/<c>tier3</c>）。</summary>
+        [JsonPropertyName("maxTier")]
+        public string MaxTier { get; init; } = "tier1";
+
+        /// <summary>是否请求交互式管理员授权（仅 Tier 3 且携带有效管理员凭证时允许）。</summary>
+        [JsonPropertyName("interactiveAuthorized")]
+        public bool InteractiveAuthorized { get; init; }
+
+        /// <summary>期望有效期秒数（5..300，默认 60）。</summary>
+        [JsonPropertyName("ttlSeconds")]
+        public int TtlSeconds { get; init; } = 60;
+    }
+
+    /// <summary>
+    /// 表示宿主签发的短效进程级 HMAC 能力令牌响应体。
+    /// </summary>
+    /// <param name="Token">已签名的 HMAC 能力令牌。</param>
+    /// <param name="ExpiresAtUtc">过期 UTC 时间。</param>
+    /// <param name="HostInstanceNonce">签发宿主实例 Nonce。</param>
+    /// <param name="OwnerId">签发宿主归属标识。</param>
+    /// <param name="SessionGeneration">绑定的会话代次。</param>
+    /// <param name="RelayIdentity">绑定的中继身份标识（若目标为 Agent 受控会话）。</param>
+    public sealed record IssueCapabilityResponse(
+        [property: JsonPropertyName("token")] string Token,
+        [property: JsonPropertyName("expiresAtUtc")] DateTimeOffset ExpiresAtUtc,
+        [property: JsonPropertyName("hostInstanceNonce")] string HostInstanceNonce,
+        [property: JsonPropertyName("ownerId")] string OwnerId,
+        [property: JsonPropertyName("sessionGeneration")] long SessionGeneration,
+        [property: JsonPropertyName("relayIdentity")] string? RelayIdentity = null);
+
+    /// <summary>
+    /// 表示通过宿主统一 <c>BrowserToolRuntime</c> 与真实 <c>AgentRelayKillSwitch</c> 执行单环境 Agent 任务的 API 请求体。
+    /// </summary>
+    public sealed record AgentRunApiRequest
+    {
+        /// <summary>目标环境标识。</summary>
+        [JsonPropertyName("profileId")]
+        public Guid ProfileId { get; init; }
+
+        /// <summary>目标 AI 模型 Provider 标识。</summary>
+        [JsonPropertyName("providerId")]
+        public Guid ProviderId { get; init; }
+
+        /// <summary>自然语言目标描述。</summary>
+        [JsonPropertyName("goal")]
+        public string Goal { get; init; } = string.Empty;
+
+        /// <summary>显式允许访问的域名规则列表。</summary>
+        [JsonPropertyName("allowedDomains")]
+        public IReadOnlyList<string>? AllowedDomains { get; init; }
+
+        /// <summary>是否显式允许访问任意公网域名。</summary>
+        [JsonPropertyName("allowAnyPublic")]
+        public bool AllowAnyPublic { get; init; }
+
+        /// <summary>可选最大步骤预算覆盖。</summary>
+        [JsonPropertyName("maxSteps")]
+        public int? MaxSteps { get; init; }
+
+        /// <summary>环境未运行时是否自动以 Agent 受控模式启动。</summary>
+        [JsonPropertyName("autoLaunchIfStopped")]
+        public bool AutoLaunchIfStopped { get; init; }
+
+        /// <summary>自动启动时是否使用无头模式。</summary>
+        [JsonPropertyName("headless")]
+        public bool Headless { get; init; }
+
+        /// <summary>自动启动时是否挂载零侵入 Side Panel（形态 2）。</summary>
+        [JsonPropertyName("enableSidePanel")]
+        public bool EnableSidePanel { get; init; }
+    }
+
+    /// <summary>
+    /// 表示通过宿主统一 Coordinator（<c>depth=1</c>）与真实 <c>AgentRelayKillSwitch</c> 执行多环境批量 Agent 任务的 API 请求体。
+    /// </summary>
+    public sealed record AgentBatchApiRequest
+    {
+        /// <summary>参与批量执行的隔离环境标识列表。</summary>
+        [JsonPropertyName("profileIds")]
+        public IReadOnlyList<Guid> ProfileIds { get; init; } = [];
+
+        /// <summary>目标 AI 模型 Provider 标识。</summary>
+        [JsonPropertyName("providerId")]
+        public Guid ProviderId { get; init; }
+
+        /// <summary>自然语言目标描述。</summary>
+        [JsonPropertyName("goal")]
+        public string Goal { get; init; } = string.Empty;
+
+        /// <summary>显式允许访问的域名规则列表。</summary>
+        [JsonPropertyName("allowedDomains")]
+        public IReadOnlyList<string>? AllowedDomains { get; init; }
+
+        /// <summary>是否显式允许访问任意公网域名。</summary>
+        [JsonPropertyName("allowAnyPublic")]
+        public bool AllowAnyPublic { get; init; }
+
+        /// <summary>最大并发环境数（1..4，默认 2）。</summary>
+        [JsonPropertyName("maxConcurrency")]
+        public int MaxConcurrency { get; init; } = 2;
+
+        /// <summary>可选单环境最大步骤预算覆盖。</summary>
+        [JsonPropertyName("maxSteps")]
+        public int? MaxSteps { get; init; }
+
+        /// <summary>环境未运行时是否自动以 Agent 受控模式启动。</summary>
+        [JsonPropertyName("autoLaunchIfStopped")]
+        public bool AutoLaunchIfStopped { get; init; }
+
+        /// <summary>自动启动时是否使用无头模式。</summary>
+        [JsonPropertyName("headless")]
+        public bool Headless { get; init; }
+    }
 }

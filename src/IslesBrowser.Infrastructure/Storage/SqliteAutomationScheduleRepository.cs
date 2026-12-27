@@ -25,7 +25,7 @@ public sealed class SqliteAutomationScheduleRepository : IAutomationScheduleRepo
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, name, script_path, target_profile_id, target_group_name, interval_minutes,
-                   headless, enabled, last_run_at, last_run_succeeded, last_error, created_at, updated_at
+                   headless, enabled, last_run_at, last_run_succeeded, last_error, created_at, updated_at, target_deleted
             FROM automation_schedules
             ORDER BY created_at DESC, name ASC;
             """;
@@ -47,7 +47,7 @@ public sealed class SqliteAutomationScheduleRepository : IAutomationScheduleRepo
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT id, name, script_path, target_profile_id, target_group_name, interval_minutes,
-                   headless, enabled, last_run_at, last_run_succeeded, last_error, created_at, updated_at
+                   headless, enabled, last_run_at, last_run_succeeded, last_error, created_at, updated_at, target_deleted
             FROM automation_schedules
             WHERE id = $id;
             """;
@@ -120,13 +120,15 @@ public sealed class SqliteAutomationScheduleRepository : IAutomationScheduleRepo
                 script_path = $script_path,
                 target_profile_id = $target_profile_id,
                 target_group_name = $target_group_name,
+                target_deleted = CASE WHEN $target_profile_id IS NULL AND $target_group_name IS NULL THEN target_deleted ELSE 0 END,
                 interval_minutes = $interval_minutes,
                 headless = $headless,
                 enabled = $enabled,
                 updated_at = $updated_at
             WHERE id = $id
+              AND NOT (target_deleted = 1 AND $enabled = 1 AND $target_profile_id IS NULL AND $target_group_name IS NULL)
             RETURNING id, name, script_path, target_profile_id, target_group_name, interval_minutes,
-                      headless, enabled, last_run_at, last_run_succeeded, last_error, created_at, updated_at;
+                      headless, enabled, last_run_at, last_run_succeeded, last_error, created_at, updated_at, target_deleted;
             """;
         cmd.Parameters.AddWithValue("$id", id.ToString("D"));
         cmd.Parameters.AddWithValue("$name", clean.Name);
@@ -138,13 +140,21 @@ public sealed class SqliteAutomationScheduleRepository : IAutomationScheduleRepo
         cmd.Parameters.AddWithValue("$enabled", clean.Enabled ? 1 : 0);
         cmd.Parameters.AddWithValue("$updated_at", now.ToString("O", CultureInfo.InvariantCulture));
 
-        await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
-            throw new KeyNotFoundException($"Automation schedule '{id}' was not found.");
+            if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return ReadRow(reader);
+            }
         }
 
-        return ReadRow(reader);
+        if (await GetByIdAsync(id, cancellationToken).ConfigureAwait(false) is { TargetDeleted: true })
+        {
+            throw new InvalidOperationException(
+                $"Automation schedule '{clean.Name}' targets a deleted profile; assign a new target before enabling it.");
+        }
+
+        throw new KeyNotFoundException($"Automation schedule '{id}' was not found.");
     }
 
     /// <inheritdoc />
@@ -189,6 +199,144 @@ public sealed class SqliteAutomationScheduleRepository : IAutomationScheduleRepo
         return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
+    /// <inheritdoc />
+    public async Task<AutomationScheduleClaim?> TryClaimScheduleAsync(
+        Guid id,
+        string ownerId,
+        TimeSpan leaseDuration,
+        DateTimeOffset utcNow,
+        bool requireEnabled = true,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerId);
+        var duration = leaseDuration > TimeSpan.Zero ? leaseDuration : TimeSpan.FromMinutes(2);
+        var nowUtc = utcNow.ToUniversalTime();
+        var expiresAt = nowUtc.Add(duration);
+        var claimToken = Guid.NewGuid().ToString("N");
+
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        // 显式使用 BEGIN IMMEDIATE 立即获取写锁，保证跨进程并发竞争下同一定时任务至多被一个进程原子抢占。
+        await using (var begin = conn.CreateCommand())
+        {
+            begin.CommandText = "BEGIN IMMEDIATE;";
+            await begin.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = requireEnabled
+                ? """
+                  UPDATE automation_schedules
+                  SET claim_owner = $owner,
+                      claim_token = $token,
+                      claim_heartbeat_at = $now,
+                      claim_expires_at = $expires
+                  WHERE id = $id
+                    AND enabled = 1
+                    AND (claim_expires_at IS NULL OR claim_expires_at <= $now);
+                  """
+                : """
+                  UPDATE automation_schedules
+                  SET claim_owner = $owner,
+                      claim_token = $token,
+                      claim_heartbeat_at = $now,
+                      claim_expires_at = $expires
+                  WHERE id = $id
+                    AND (claim_expires_at IS NULL OR claim_expires_at <= $now);
+                  """;
+            cmd.Parameters.AddWithValue("$id", id.ToString("D"));
+            cmd.Parameters.AddWithValue("$owner", ownerId.Trim());
+            cmd.Parameters.AddWithValue("$token", claimToken);
+            cmd.Parameters.AddWithValue("$expires", expiresAt.ToString("O", CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("$now", nowUtc.ToString("O", CultureInfo.InvariantCulture));
+
+            var affected = await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await using var end = conn.CreateCommand();
+            end.CommandText = affected == 1 ? "COMMIT;" : "ROLLBACK;";
+            await end.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+            return affected == 1
+                ? new AutomationScheduleClaim(id, ownerId.Trim(), claimToken, expiresAt)
+                : null;
+        }
+        catch
+        {
+            try
+            {
+                await using var rb = conn.CreateCommand();
+                rb.CommandText = "ROLLBACK;";
+                await rb.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (SqliteException)
+            {
+            }
+
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> RenewClaimHeartbeatAsync(
+        Guid id,
+        string claimToken,
+        TimeSpan leaseDuration,
+        DateTimeOffset utcNow,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(claimToken))
+        {
+            return false;
+        }
+
+        var duration = leaseDuration > TimeSpan.Zero ? leaseDuration : TimeSpan.FromMinutes(2);
+        var nowUtc = utcNow.ToUniversalTime();
+        var nextExpires = nowUtc.Add(duration);
+
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE automation_schedules
+            SET claim_heartbeat_at = $now,
+                claim_expires_at = $expires
+            WHERE id = $id
+              AND claim_token = $token;
+            """;
+        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
+        cmd.Parameters.AddWithValue("$token", claimToken);
+        cmd.Parameters.AddWithValue("$now", nowUtc.ToString("O", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$expires", nextExpires.ToString("O", CultureInfo.InvariantCulture));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> ReleaseClaimAsync(
+        Guid id,
+        string claimToken,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(claimToken))
+        {
+            return false;
+        }
+
+        await using var conn = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            UPDATE automation_schedules
+            SET claim_owner = NULL,
+                claim_token = NULL,
+                claim_heartbeat_at = NULL,
+                claim_expires_at = NULL
+            WHERE id = $id
+              AND claim_token = $token;
+            """;
+        cmd.Parameters.AddWithValue("$id", id.ToString("D"));
+        cmd.Parameters.AddWithValue("$token", claimToken);
+        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+    }
+
     /// <summary>将游标行反序列化为 <see cref="AutomationSchedule"/>。</summary>
     /// <param name="reader">SQLite 数据读取器。</param>
     /// <returns>任务记录。</returns>
@@ -222,6 +370,9 @@ public sealed class SqliteAutomationScheduleRepository : IAutomationScheduleRepo
             lastRunOk,
             lastError,
             createdAt,
-            updatedAt);
+            updatedAt)
+        {
+            TargetDeleted = reader.GetInt32(13) != 0,
+        };
     }
 }

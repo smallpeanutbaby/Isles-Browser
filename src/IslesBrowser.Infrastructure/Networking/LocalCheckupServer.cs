@@ -19,6 +19,7 @@ public sealed class LocalCheckupServer : ICheckupServer
     private const int MaxConcurrentConnections = 32;
     private const int ConnectionTimeoutMs = 5000;
     private static readonly TimeSpan ShutdownDrainTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan AcceptRetryDelay = TimeSpan.FromMilliseconds(100);
 
     private static readonly byte[] BadRequestBytes = Encoding.UTF8.GetBytes("Bad Request");
     private static readonly byte[] ForbiddenHostBytes = Encoding.UTF8.GetBytes("Forbidden Host");
@@ -205,7 +206,17 @@ public sealed class LocalCheckupServer : ICheckupServer
             }
             catch (SocketException)
             {
-                break;
+                // 单次接入失败（连接被重置、句柄暂时耗尽）不代表监听失效，短暂等待后继续受理。
+                try
+                {
+                    await Task.Delay(AcceptRetryDelay, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                continue;
             }
 
             bool entered;
@@ -219,26 +230,49 @@ public sealed class LocalCheckupServer : ICheckupServer
                 break;
             }
 
-            if (!entered)
+            if (entered)
             {
-                var rejectId = Interlocked.Increment(ref _nextClientId);
-                _activeClients[rejectId] = Task.Run(() => SendBusyAndCloseAsync(rejectId, client, cancellationToken), CancellationToken.None);
-                continue;
+                RunTracked(() => HandleAdmittedClientAsync(client, expectedPort, cancellationToken));
             }
-
-            var clientId = Interlocked.Increment(ref _nextClientId);
-            _activeClients[clientId] = Task.Run(() => RunTrackedClientAsync(clientId, client, expectedPort, cancellationToken), CancellationToken.None);
+            else
+            {
+                RunTracked(() => SendBusyAndCloseAsync(client, cancellationToken));
+            }
         }
+    }
+
+    /// <summary>
+    /// 在后台执行连接处理，并在启动前登记其完成信号，确保停机收尾能等到它且完成后不残留登记。
+    /// </summary>
+    /// <param name="handler">单条连接的处理逻辑。</param>
+    private void RunTracked(Func<Task> handler)
+    {
+        var clientId = Interlocked.Increment(ref _nextClientId);
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _activeClients[clientId] = completion.Task;
+        _ = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    await handler().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _activeClients.TryRemove(clientId, out _);
+                    completion.TrySetResult();
+                }
+            },
+            CancellationToken.None);
     }
 
     /// <summary>
     /// 在达到最大并发上限时向多余连接快速返回 <c>503 Service Unavailable</c> 并关闭套接字。
     /// </summary>
-    /// <param name="clientId">连接追踪序号。</param>
     /// <param name="client">待拒绝的客户端连接。</param>
     /// <param name="shutdownToken">停止取消令牌。</param>
     /// <returns>拒绝完成后的异步任务。</returns>
-    private async Task SendBusyAndCloseAsync(long clientId, TcpClient client, CancellationToken shutdownToken)
+    private static async Task SendBusyAndCloseAsync(TcpClient client, CancellationToken shutdownToken)
     {
         try
         {
@@ -254,10 +288,6 @@ public sealed class LocalCheckupServer : ICheckupServer
         }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException)
         {
-        }
-        finally
-        {
-            _activeClients.TryRemove(clientId, out _);
         }
     }
 
@@ -303,14 +333,13 @@ public sealed class LocalCheckupServer : ICheckupServer
     }
 
     /// <summary>
-    /// 执行受并发信号量与停机收尾追踪的单条客户端请求。
+    /// 处理已占用并发名额的单条客户端请求，并在结束时归还名额。
     /// </summary>
-    /// <param name="clientId">连接追踪序号。</param>
     /// <param name="client">客户端套接字。</param>
     /// <param name="expectedPort">当前监听端口。</param>
     /// <param name="shutdownToken">停止取消令牌。</param>
     /// <returns>处理完成后的异步任务。</returns>
-    private async Task RunTrackedClientAsync(long clientId, TcpClient client, int expectedPort, CancellationToken shutdownToken)
+    private async Task HandleAdmittedClientAsync(TcpClient client, int expectedPort, CancellationToken shutdownToken)
     {
         try
         {
@@ -325,8 +354,6 @@ public sealed class LocalCheckupServer : ICheckupServer
             catch (ObjectDisposedException)
             {
             }
-
-            _activeClients.TryRemove(clientId, out _);
         }
     }
 

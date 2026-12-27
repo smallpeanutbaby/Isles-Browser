@@ -26,10 +26,10 @@ public interface IKernelProcess : IDisposable
     int ExitCode { get; }
 
     /// <summary>
-    /// 向浏览器主窗口发送优雅关闭消息。
+    /// 请求浏览器正常退出：Windows 上向其全部顶层窗口发送关闭消息，POSIX 上发送 <c>SIGTERM</c>。
     /// </summary>
     /// <returns>
-    /// 成功投递关闭消息返回 <see langword="true"/>。
+    /// 成功投递关闭请求返回 <see langword="true"/>。
     /// </returns>
     bool CloseMainWindow();
 

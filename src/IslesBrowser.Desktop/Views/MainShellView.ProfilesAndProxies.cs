@@ -7,6 +7,7 @@ using IslesBrowser.Core.Fingerprints;
 using IslesBrowser.Core.Kernel;
 using IslesBrowser.Core.Proxies;
 using IslesBrowser.Core.Runtime;
+using IslesBrowser.Core.Settings;
 using IslesBrowser.Core.Transfer;
 using IslesBrowser.Desktop.Localization;
 using IslesBrowser.Desktop.Services;
@@ -93,7 +94,8 @@ public sealed partial class MainShellView
                 _newProfileNotes.Value = v;
                 _profileDialogError.Value = null;
             }),
-            () => { _ = CreateProfileAsync(); }));
+            () => { _ = CreateProfileAsync(); },
+            RequestDeleteSelectedTemplate));
 
         mainChildren.Add(CreateProxyDialogView.Build(
             locale,
@@ -149,14 +151,7 @@ public sealed partial class MainShellView
             {
                 if (!open)
                 {
-                    Interlocked.Increment(ref _batchProxyOpSeq);
-                    Reactive.Batch(() =>
-                    {
-                        _showBatchProxyDialog.Value = false;
-                        _batchProxyBusy.Value = false;
-                        _batchProxyRaw.Value = string.Empty;
-                        _batchProxyError.Value = null;
-                    });
+                    CloseBatchProxyDialog();
                 }
                 else
                 {
@@ -178,33 +173,29 @@ public sealed partial class MainShellView
             _backupPassphrase.Value,
             _backupIncludePasswords.Value,
             _backupDialogError.Value,
+            _backupConfirmOverwrite.Value,
             _backupBusy.Value,
             open =>
             {
                 if (!open)
                 {
-                    Interlocked.Increment(ref _backupOpSeq);
-                    Reactive.Batch(() =>
-                    {
-                        _showBackupDialog.Value = false;
-                        _backupBusy.Value = false;
-                        _backupPassphrase.Value = string.Empty;
-                        _backupDialogError.Value = null;
-                    });
+                    CloseBackupDialog();
                 }
                 else
                 {
                     _showBackupDialog.Value = true;
                 }
             },
-            importMode =>
+            importMode => Reactive.Batch(() =>
             {
                 _backupImportMode.Value = importMode;
+                _backupConfirmOverwrite.Value = false;
                 _backupDialogError.Value = null;
-            },
+            }),
             v => Reactive.Batch(() =>
             {
                 _backupFilePath.Value = v;
+                _backupConfirmOverwrite.Value = false;
                 _backupDialogError.Value = null;
             }),
             v => Reactive.Batch(() =>
@@ -225,17 +216,12 @@ public sealed partial class MainShellView
             editingProfile is not null && _runningSessions.Value.ContainsKey(editingProfile.Id),
             _fingerprintDialogError.Value,
             _fingerprintDialogBusy.Value,
+            _fingerprintConflict.Value ? ReloadFingerprintEditor : null,
             open =>
             {
                 if (!open)
                 {
-                    Interlocked.Increment(ref _fingerprintOpSeq);
-                    Reactive.Batch(() =>
-                    {
-                        _editingFingerprintProfile.Value = null;
-                        _fingerprintDialogError.Value = null;
-                        _fingerprintDialogBusy.Value = false;
-                    });
+                    CloseFingerprintEditor();
                 }
             },
             updatedForm => Reactive.Batch(() =>
@@ -296,6 +282,8 @@ public sealed partial class MainShellView
             locale,
             pendingDelete.HasValue,
             pendingDelete?.Name ?? string.Empty,
+            pendingDelete is { } deleteTarget ? ListScheduleNamesTargeting([deleteTarget.Id]) : [],
+            _deleteProfileBusy.Value,
             open =>
             {
                 if (!open)
@@ -307,8 +295,29 @@ public sealed partial class MainShellView
             {
                 if (_pendingDeleteProfile.Peek() is { } target)
                 {
-                    _pendingDeleteProfile.Value = null;
                     _ = DeleteProfileAsync(target.Id, target.Name);
+                }
+            }));
+
+        var pendingBulkDelete = _pendingBulkDeleteProfiles.Value;
+        mainChildren.Add(DeleteProfileDialogView.BuildBulk(
+            locale,
+            pendingBulkDelete is not null,
+            pendingBulkDelete?.Select(t => t.Name).ToList() ?? [],
+            pendingBulkDelete is not null ? ListScheduleNamesTargeting([.. pendingBulkDelete.Select(t => t.Id)]) : [],
+            pendingBulkDelete is not null && _bulkBusy.Value,
+            open =>
+            {
+                if (!open)
+                {
+                    _pendingBulkDeleteProfiles.Value = null;
+                }
+            },
+            () =>
+            {
+                if (_pendingBulkDeleteProfiles.Peek() is { } targets)
+                {
+                    _ = ExecuteBulkDeleteAsync(targets);
                 }
             }));
 
@@ -343,6 +352,37 @@ public sealed partial class MainShellView
                     _ = ConfirmDeleteProxyAsync(snapshot.Id, snapshot.Name, snapshot.BoundProfileIds, snapshot.Generation);
                 }
             }));
+
+        mainChildren.Add(ConfirmDialogView.Build(
+            locale,
+            _confirmRequest.Value,
+            open =>
+            {
+                if (!open)
+                {
+                    CloseConfirmRequest();
+                }
+            },
+            () =>
+            {
+                if (_confirmRequest.Peek() is { } request)
+                {
+                    CloseConfirmRequest();
+                    request.OnConfirm();
+                }
+            }));
+
+        var pendingAgentApproval = _pendingAgentApprovals.Value is [var firstApproval, ..] ? firstApproval : null;
+        var approvalProfileName = pendingAgentApproval is not null
+            ? profilesSnapshot.FirstOrDefault(p => p.Id == pendingAgentApproval.ProfileId)?.Name ?? pendingAgentApproval.ProfileId.ToString("N")[..8]
+            : string.Empty;
+        mainChildren.Add(AgentApprovalDialogView.Build(
+            locale,
+            pendingAgentApproval,
+            approvalProfileName,
+            _agentRejectButtonRef,
+            RejectPendingAgentApproval,
+            ApprovePendingAgentApproval));
     }
 
     /// <summary>重置创建环境表单并打开模态对话框。</summary>
@@ -394,32 +434,86 @@ public sealed partial class MainShellView
         });
     }
 
-    /// <summary>重置批量代理导入表单并打开模态对话框。</summary>
+    /// <summary>关闭共用确认框，并执行它登记的关闭后操作。</summary>
+    private void CloseConfirmRequest()
+    {
+        var request = _confirmRequest.Peek();
+        _confirmRequest.Value = null;
+        request?.OnClosed?.Invoke();
+    }
+
+    /// <summary>列出指向指定环境、且仍在启用的定时任务名称。</summary>
+    /// <param name="profileIds">环境标识集合。</param>
+    /// <returns>定时任务名称列表。</returns>
+    private List<string> ListScheduleNamesTargeting(HashSet<Guid> profileIds) =>
+        _automationSchedules.Value
+            .Where(s => s.Enabled && s.TargetProfileId is { } targetId && profileIds.Contains(targetId))
+            .Select(s => s.Name)
+            .ToList();
+
+    /// <summary>打开批量代理导入弹窗；上一次导入仍在进行时只重新显示弹窗。</summary>
     private void OpenBatchProxyDialog()
     {
-        Interlocked.Increment(ref _batchProxyOpSeq);
         Reactive.Batch(() =>
         {
             _batchProxyRaw.Value = string.Empty;
             _batchProxyError.Value = null;
-            _batchProxyBusy.Value = false;
             _showBatchProxyDialog.Value = true;
         });
     }
 
-    /// <summary>初始化默认备份路径并打开加密备份/恢复模态对话框。</summary>
-    private void OpenBackupDialog()
+    /// <summary>关闭批量代理导入弹窗；进行中的导入会继续，结果在页面顶部提示。</summary>
+    private void CloseBatchProxyDialog()
     {
-        Interlocked.Increment(ref _backupOpSeq);
         Reactive.Batch(() =>
         {
-            _backupImportMode.Value = false;
-            _backupFilePath.Value = _controller.GetDefaultBackupFilePath();
+            _showBatchProxyDialog.Value = false;
+            _batchProxyRaw.Value = string.Empty;
+            _batchProxyError.Value = null;
+        });
+    }
+
+    /// <summary>打开加密备份/恢复弹窗并填入默认备份路径；上一次操作仍在进行时只重新显示弹窗。</summary>
+    private void OpenBackupDialog()
+    {
+        Reactive.Batch(() =>
+        {
+            if (!_backupBusy.Peek())
+            {
+                _backupImportMode.Value = false;
+                _backupFilePath.Value = _controller.GetDefaultBackupFilePath();
+                _backupIncludePasswords.Value = true;
+            }
+
             _backupPassphrase.Value = string.Empty;
-            _backupIncludePasswords.Value = true;
+            _backupConfirmOverwrite.Value = false;
             _backupDialogError.Value = null;
-            _backupBusy.Value = false;
             _showBackupDialog.Value = true;
+        });
+    }
+
+    /// <summary>关闭加密备份/恢复弹窗并清除口令；进行中的操作会继续，结果在页面顶部提示。</summary>
+    private void CloseBackupDialog()
+    {
+        Reactive.Batch(() =>
+        {
+            _showBackupDialog.Value = false;
+            _backupPassphrase.Value = string.Empty;
+            _backupConfirmOverwrite.Value = false;
+            _backupDialogError.Value = null;
+        });
+    }
+
+    /// <summary>关闭指纹编辑弹窗，并让尚未返回的保存结果不再影响弹窗状态。</summary>
+    private void CloseFingerprintEditor()
+    {
+        Interlocked.Increment(ref _fingerprintOpSeq);
+        Reactive.Batch(() =>
+        {
+            _editingFingerprintProfile.Value = null;
+            _fingerprintDialogError.Value = null;
+            _fingerprintDialogBusy.Value = false;
+            _fingerprintConflict.Value = false;
         });
     }
 
@@ -430,11 +524,9 @@ public sealed partial class MainShellView
     {
         try
         {
-            var snapshot = await _controller.LoadInitialSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            var templates = await _controller.ListTemplatesAsync(cancellationToken).ConfigureAwait(false);
-            var schedules = await _controller.ListAutomationSchedulesAsync(cancellationToken).ConfigureAwait(false);
-            var runs = await _controller.ListAutomationRunsAsync(50, cancellationToken).ConfigureAwait(false);
-            var syncStatus = _controller.GetWindowSyncStatus();
+            var snapshot = await Task.Run(
+                () => _controller.LoadInitialSnapshotAsync(cancellationToken),
+                cancellationToken).ConfigureAwait(false);
             RunOnUi(() =>
             {
                 if (cancellationToken.IsCancellationRequested || !IsMounted)
@@ -444,22 +536,28 @@ public sealed partial class MainShellView
 
                 Reactive.Batch(() =>
                 {
-                    _kernelPathInput.Value = snapshot.Settings.KernelPath ?? string.Empty;
-                    _ipLookupInput.Value = snapshot.Settings.IpLookupUrl;
-                    _enableRemoteDebugging.Value = snapshot.Settings.EnableRemoteDebugging;
-                    _enableAutomationApi.Value = snapshot.Settings.EnableAutomationApi;
-                    _automationApiPortInput.Value = snapshot.Settings.AutomationApiPort.ToString(CultureInfo.InvariantCulture);
-                    _automationApiBaseUrl.Value = _controller.AutomationApiBaseUrl;
-                    _minimizeToTrayOnClose.Value = snapshot.Settings.MinimizeToTrayOnClose;
-                    _darkTheme.Value = snapshot.Settings.PreferDarkTheme;
-                    _languagePreference.Value = AppLocalizer.NormalizePreference(snapshot.Settings.Language);
-                    _profileItems.Value = snapshot.Profiles;
-                    _proxyItems.Value = snapshot.Proxies;
-                    _templateItems.Value = templates;
-                    _automationSchedules.Value = schedules;
-                    _automationRuns.Value = runs;
-                    _windowSyncStatus.Value = syncStatus;
-                    _kernelInfo.Value = snapshot.Kernel;
+                    if (snapshot.Settings is { } settings)
+                    {
+                        ApplyLoadedSettings(settings);
+                        _kernelInfo.Value = snapshot.Kernel;
+                    }
+
+                    if (snapshot.Profiles is { } profiles)
+                    {
+                        _profileItems.Value = profiles;
+                        SyncDefaultAgentProfileSelection(profiles);
+                    }
+
+                    _proxyItems.Value = snapshot.Proxies ?? _proxyItems.Peek();
+                    _templateItems.Value = snapshot.Templates ?? _templateItems.Peek();
+                    _automationSchedules.Value = snapshot.Schedules ?? _automationSchedules.Peek();
+                    _automationRuns.Value = snapshot.Runs ?? _automationRuns.Peek();
+                    _windowSyncStatus.Value = _controller.GetWindowSyncStatus();
+                    if (snapshot.Errors.Count > 0)
+                    {
+                        _statusTone.Value = AlertTone.Danger;
+                        _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "error.loadFailed", string.Join("; ", snapshot.Errors.Distinct()));
+                    }
                 });
             });
         }
@@ -471,6 +569,27 @@ public sealed partial class MainShellView
             DesktopLog.LoadInitialFailed(_logger, ex);
             Notify(AlertTone.Danger, ShellLocalization.Tf(ActiveLocale, "error.loadFailed", ex.Message));
         }
+    }
+
+    /// <summary>把读取到的设置填入设置页表单，并允许之后的保存。</summary>
+    /// <param name="settings">已读取的设置。</param>
+    private void ApplyLoadedSettings(AppSettings settings)
+    {
+        _kernelPathInput.Value = settings.KernelPath ?? string.Empty;
+        _ipLookupInput.Value = settings.IpLookupUrl;
+        _enableRemoteDebugging.Value = settings.EnableRemoteDebugging;
+        _savedRemoteDebugging.Value = settings.EnableRemoteDebugging;
+        _enableAutomationApi.Value = settings.EnableAutomationApi;
+        _automationApiPortInput.Value = settings.AutomationApiPort.ToString(CultureInfo.InvariantCulture);
+        _automationApiBaseUrl.Value = _controller.AutomationApiBaseUrl;
+        if (!_appearanceChangedByUser)
+        {
+            _minimizeToTrayOnClose.Value = settings.MinimizeToTrayOnClose;
+            _darkTheme.Value = settings.PreferDarkTheme;
+            _languagePreference.Value = AppLocalizer.NormalizePreference(settings.Language);
+        }
+
+        _settingsLoaded = true;
     }
 
     /// <summary>刷新环境与代理列表。</summary>
@@ -492,6 +611,7 @@ public sealed partial class MainShellView
                 {
                     _profileItems.Value = profiles;
                     _proxyItems.Value = proxies;
+                    SyncDefaultAgentProfileSelection(profiles);
                 });
             });
         }
@@ -516,7 +636,17 @@ public sealed partial class MainShellView
             _fingerprintForm.Value = FingerprintFormState.FromProfile(profile);
             _fingerprintDialogError.Value = null;
             _fingerprintDialogBusy.Value = false;
+            _fingerprintConflict.Value = false;
         });
+    }
+
+    /// <summary>放弃当前输入，改用刚读取到的最新配置重新填写指纹表单。</summary>
+    private void ReloadFingerprintEditor()
+    {
+        if (_editingFingerprintProfile.Peek() is { } latest)
+        {
+            OpenFingerprintEditor(latest);
+        }
     }
 
     /// <summary>校验并持久化自定义指纹细粒度微调结果，刷新环境列表并通知用户。</summary>
@@ -572,6 +702,7 @@ public sealed partial class MainShellView
                     _editingFingerprintProfile.Value = null;
                     _fingerprintDialogBusy.Value = false;
                     _fingerprintDialogError.Value = null;
+                    _fingerprintConflict.Value = false;
                     _profileItems.Value = updatedList;
                     _statusTone.Value = AlertTone.Success;
                     _statusMessage.Value = isRunning
@@ -603,14 +734,16 @@ public sealed partial class MainShellView
                         _fingerprintDialogBusy.Value = false;
                         if (reloaded is not null)
                         {
+                            // 只更新基准版本并保留用户的输入，由用户决定覆盖保存还是重新载入。
                             _editingFingerprintProfile.Value = reloaded;
-                            _fingerprintForm.Value = FingerprintFormState.FromProfile(reloaded);
+                            _fingerprintConflict.Value = true;
                             _fingerprintDialogError.Value = ShellLocalization.T(ActiveLocale, "dialog.fp.concurrencyConflict");
                         }
                         else
                         {
                             _editingFingerprintProfile.Value = null;
                             _fingerprintDialogError.Value = null;
+                            _fingerprintConflict.Value = false;
                             _statusTone.Value = AlertTone.Warning;
                             _statusMessage.Value = ShellLocalization.T(ActiveLocale, "dialog.fp.deletedConcurrently");
                         }
@@ -789,10 +922,17 @@ public sealed partial class MainShellView
     /// <returns>删除完成后的异步任务。</returns>
     private async Task DeleteProfileAsync(Guid id, string name)
     {
+        if (_deleteProfileBusy.Peek())
+        {
+            return;
+        }
+
         var ct = GetLifecycleToken();
+        _deleteProfileBusy.Value = true;
         try
         {
-            var result = await _controller.DeleteProfileAsync(id, ct).ConfigureAwait(false);
+            // 资料目录可能很大，放到后台线程删除，避免界面卡住。
+            var result = await Task.Run(() => _controller.DeleteProfileAsync(id, ct), ct).ConfigureAwait(false);
             if (result.Status == ProfileDeleteStatus.Running)
             {
                 Notify(AlertTone.Warning, ShellLocalization.Tf(ActiveLocale, "profiles.deleteWhileRunning", name));
@@ -805,8 +945,10 @@ public sealed partial class MainShellView
                 return;
             }
 
-            if (result.Status != ProfileDeleteStatus.Deleted || result.UpdatedProfiles is null)
+            if (result.Status == ProfileDeleteStatus.NotFound)
             {
+                Notify(AlertTone.Warning, ShellLocalization.Tf(ActiveLocale, "profiles.alreadyDeleted", name));
+                await RefreshListsAsync().ConfigureAwait(false);
                 return;
             }
 
@@ -819,25 +961,23 @@ public sealed partial class MainShellView
 
                 Reactive.Batch(() =>
                 {
-                    _profileItems.Value = result.UpdatedProfiles;
+                    _profileItems.Value = result.UpdatedProfiles ?? _profileItems.Peek().Where(p => p.Id != id).ToList();
                     if (string.IsNullOrWhiteSpace(result.DiskCleanupError))
                     {
-                        if (_pendingDiskCleanup.Peek()?.Id == id)
-                        {
-                            _pendingDiskCleanup.Value = null;
-                        }
-
                         _statusTone.Value = AlertTone.Info;
                         _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.deleted", name);
                     }
                     else
                     {
-                        _pendingDiskCleanup.Value = (id, name);
+                        AddPendingDiskCleanups([(id, name)]);
                         _statusTone.Value = AlertTone.Warning;
                         _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.deletedDiskWarning", name, result.DiskCleanupError);
                     }
                 });
             });
+
+            // 指向该环境的定时任务会被停用，同步刷新任务页。
+            await RefreshAutomationDataAsync().ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -847,7 +987,31 @@ public sealed partial class MainShellView
             DesktopLog.DeleteProfileUiFailed(_logger, ex, id);
             Notify(AlertTone.Danger, ex.Message);
         }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (!IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _deleteProfileBusy.Value = false;
+                    if (_pendingDeleteProfile.Peek()?.Id == id)
+                    {
+                        _pendingDeleteProfile.Value = null;
+                    }
+                });
+            });
+        }
     }
+
+    /// <summary>把清理失败的环境加入待重试列表（同一环境只保留一条）。</summary>
+    /// <param name="targets">清理失败的环境。</param>
+    private void AddPendingDiskCleanups(List<(Guid Id, string Name)> targets) =>
+        _pendingDiskCleanups.Value = _pendingDiskCleanups.Peek().Concat(targets).DistinctBy(t => t.Id).ToList();
 
     /// <summary>触发异步重试清理残留环境磁盘目录。</summary>
     /// <param name="id">环境唯一标识。</param>
@@ -860,7 +1024,13 @@ public sealed partial class MainShellView
     /// <returns>重试完成后的异步任务。</returns>
     private async Task RetryDiskCleanupAsync(Guid id, string name)
     {
+        if (_diskCleanupBusy.Peek())
+        {
+            return;
+        }
+
         var ct = GetLifecycleToken();
+        _diskCleanupBusy.Value = true;
         try
         {
             var error = await Task.Run(() => _controller.RetryProfileDiskCleanup(id), ct).ConfigureAwait(false);
@@ -875,11 +1045,7 @@ public sealed partial class MainShellView
                 {
                     if (string.IsNullOrWhiteSpace(error))
                     {
-                        if (_pendingDiskCleanup.Peek()?.Id == id)
-                        {
-                            _pendingDiskCleanup.Value = null;
-                        }
-
+                        _pendingDiskCleanups.Value = _pendingDiskCleanups.Peek().Where(t => t.Id != id).ToList();
                         _statusTone.Value = AlertTone.Success;
                         _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "profiles.diskCleanupRetried", name);
                     }
@@ -898,6 +1064,16 @@ public sealed partial class MainShellView
         {
             DesktopLog.DeleteProfileUiFailed(_logger, ex, id);
             Notify(AlertTone.Danger, ex.Message);
+        }
+        finally
+        {
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _diskCleanupBusy.Value = false;
+                }
+            });
         }
     }
 
@@ -1128,6 +1304,11 @@ public sealed partial class MainShellView
                         _newProfileProxyId.Value = CreateProfileDialogView.DirectProxyOptionValue;
                     }
 
+                    if (string.Equals(_bulkProxySelection.Peek(), deletedIdText, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _bulkProxySelection.Value = CreateProfileDialogView.DirectProxyOptionValue;
+                    }
+
                     _statusTone.Value = AlertTone.Info;
                     _statusMessage.Value = result.Status == ProxyDeleteStatus.Deleted
                         ? ShellLocalization.Tf(ActiveLocale, "proxies.deleted", name)
@@ -1182,15 +1363,14 @@ public sealed partial class MainShellView
             return;
         }
 
-        var opSeq = Interlocked.Increment(ref _batchProxyOpSeq);
         _batchProxyBusy.Value = true;
         _batchProxyError.Value = null;
         try
         {
-            var (outcome, updatedProxies) = await _controller.ImportBatchProxiesAsync(raw, ct).ConfigureAwait(false);
+            var (outcome, updatedProxies) = await Task.Run(() => _controller.ImportBatchProxiesAsync(raw, ct), ct).ConfigureAwait(false);
             RunOnUi(() =>
             {
-                if (ct.IsCancellationRequested || !IsMounted || Volatile.Read(ref _batchProxyOpSeq) != opSeq)
+                if (ct.IsCancellationRequested || !IsMounted)
                 {
                     return;
                 }
@@ -1199,9 +1379,7 @@ public sealed partial class MainShellView
                 Reactive.Batch(() =>
                 {
                     _batchProxyBusy.Value = false;
-                    _showBatchProxyDialog.Value = false;
-                    _batchProxyRaw.Value = string.Empty;
-                    _batchProxyError.Value = null;
+                    CloseBatchProxyDialog();
                     _proxyItems.Value = updatedProxies;
                     _statusTone.Value = outcome.Errors.Count == 0 ? AlertTone.Success : AlertTone.Warning;
                     _statusMessage.Value = outcome.Errors.Count == 0
@@ -1216,15 +1394,38 @@ public sealed partial class MainShellView
         catch (Exception ex) when (IsRecoverableUiException(ex))
         {
             DesktopLog.BatchProxyUiFailed(_logger, ex);
-            RunOnUi(() =>
+            FinishDialogActionWithError(_showBatchProxyDialog, _batchProxyBusy, _batchProxyError, ex.Message);
+        }
+    }
+
+    /// <summary>结束一次弹窗操作并显示失败原因；用户已关闭弹窗时改为在页面顶部提示，避免失败被悄悄吞掉。</summary>
+    /// <param name="dialogOpen">弹窗是否仍打开。</param>
+    /// <param name="busy">该操作的忙碌状态。</param>
+    /// <param name="dialogError">弹窗内的错误文本。</param>
+    /// <param name="message">失败原因。</param>
+    private void FinishDialogActionWithError(State<bool> dialogOpen, State<bool> busy, State<string?> dialogError, string message)
+    {
+        RunOnUi(() =>
+        {
+            if (!IsMounted)
             {
-                if (IsMounted && Volatile.Read(ref _batchProxyOpSeq) == opSeq)
+                return;
+            }
+
+            Reactive.Batch(() =>
+            {
+                busy.Value = false;
+                if (dialogOpen.Peek())
                 {
-                    _batchProxyBusy.Value = false;
-                    _batchProxyError.Value = ex.Message;
+                    dialogError.Value = message;
+                }
+                else
+                {
+                    _statusTone.Value = AlertTone.Danger;
+                    _statusMessage.Value = message;
                 }
             });
-        }
+        });
     }
 
     /// <summary>执行工作区加密导出或从加密备份文件原子恢复。</summary>
@@ -1254,7 +1455,7 @@ public sealed partial class MainShellView
             return;
         }
 
-        var opSeq = Interlocked.Increment(ref _backupOpSeq);
+        var overwriteExisting = _backupConfirmOverwrite.Peek();
         _backupBusy.Value = true;
         _backupDialogError.Value = null;
         try
@@ -1262,10 +1463,23 @@ public sealed partial class MainShellView
             if (!importMode)
             {
                 var includePasswords = _backupIncludePasswords.Peek();
-                var (profileCount, proxyCount) = await _controller.ExportBackupToFileAsync(filePath, passphrase, includePasswords, ct).ConfigureAwait(false);
+                var counts = await Task.Run(
+                    () => _controller.ExportBackupToFileAsync(filePath, passphrase, includePasswords, overwriteExisting, ct),
+                    ct).ConfigureAwait(false);
+                if (counts is not { } exported)
+                {
+                    FinishDialogActionWithError(
+                        _showBackupDialog,
+                        _backupBusy,
+                        _backupDialogError,
+                        ShellLocalization.Tf(ActiveLocale, "dialog.backup.confirmOverwrite", filePath));
+                    RunOnUi(() => _backupConfirmOverwrite.Value = _showBackupDialog.Peek());
+                    return;
+                }
+
                 RunOnUi(() =>
                 {
-                    if (ct.IsCancellationRequested || !IsMounted || Volatile.Read(ref _backupOpSeq) != opSeq)
+                    if (ct.IsCancellationRequested || !IsMounted)
                     {
                         return;
                     }
@@ -1273,10 +1487,9 @@ public sealed partial class MainShellView
                     Reactive.Batch(() =>
                     {
                         _backupBusy.Value = false;
-                        _backupPassphrase.Value = string.Empty;
-                        _showBackupDialog.Value = false;
+                        CloseBackupDialog();
                         _statusTone.Value = AlertTone.Success;
-                        _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "backup.exported", profileCount, proxyCount, filePath);
+                        _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "backup.exported", exported.ProfileCount, exported.ProxyCount, filePath);
                     });
                 });
             }
@@ -1284,21 +1497,18 @@ public sealed partial class MainShellView
             {
                 if (!File.Exists(filePath))
                 {
-                    RunOnUi(() =>
-                    {
-                        if (IsMounted && Volatile.Read(ref _backupOpSeq) == opSeq)
-                        {
-                            _backupBusy.Value = false;
-                            _backupDialogError.Value = ShellLocalization.T(ActiveLocale, "dialog.backup.errFileNotFound");
-                        }
-                    });
+                    FinishDialogActionWithError(
+                        _showBackupDialog,
+                        _backupBusy,
+                        _backupDialogError,
+                        ShellLocalization.T(ActiveLocale, "dialog.backup.errFileNotFound"));
                     return;
                 }
 
-                var outcome = await _controller.ImportBackupFromFileAsync(filePath, passphrase, ct).ConfigureAwait(false);
+                var outcome = await Task.Run(() => _controller.ImportBackupFromFileAsync(filePath, passphrase, ct), ct).ConfigureAwait(false);
                 RunOnUi(() =>
                 {
-                    if (ct.IsCancellationRequested || !IsMounted || Volatile.Read(ref _backupOpSeq) != opSeq)
+                    if (ct.IsCancellationRequested || !IsMounted)
                     {
                         return;
                     }
@@ -1306,8 +1516,7 @@ public sealed partial class MainShellView
                     Reactive.Batch(() =>
                     {
                         _backupBusy.Value = false;
-                        _backupPassphrase.Value = string.Empty;
-                        _showBackupDialog.Value = false;
+                        CloseBackupDialog();
                         if (outcome.UpdatedProfiles is not null)
                         {
                             _profileItems.Value = outcome.UpdatedProfiles;
@@ -1318,16 +1527,7 @@ public sealed partial class MainShellView
                             _proxyItems.Value = outcome.UpdatedProxies;
                         }
 
-                        if (string.IsNullOrWhiteSpace(outcome.RefreshWarning))
-                        {
-                            _statusTone.Value = AlertTone.Success;
-                            _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "backup.imported", outcome.Result.ImportedProfiles, outcome.Result.ImportedProxies);
-                        }
-                        else
-                        {
-                            _statusTone.Value = AlertTone.Warning;
-                            _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "backup.importedRefreshWarning", outcome.Result.ImportedProfiles, outcome.Result.ImportedProxies);
-                        }
+                        (_statusTone.Value, _statusMessage.Value) = DescribeImportOutcome(ActiveLocale, outcome);
                     });
                 });
             }
@@ -1338,27 +1538,39 @@ public sealed partial class MainShellView
         catch (Exception ex) when (ex is CryptographicException or FormatException)
         {
             DesktopLog.BackupDecryptFailed(_logger, ex);
-            RunOnUi(() =>
-            {
-                if (IsMounted && Volatile.Read(ref _backupOpSeq) == opSeq)
-                {
-                    _backupBusy.Value = false;
-                    _backupDialogError.Value = ShellLocalization.T(ActiveLocale, "dialog.backup.errDecryptFailed");
-                }
-            });
+            FinishDialogActionWithError(
+                _showBackupDialog,
+                _backupBusy,
+                _backupDialogError,
+                ShellLocalization.T(ActiveLocale, "dialog.backup.errDecryptFailed"));
         }
         catch (Exception ex) when (IsRecoverableUiException(ex))
         {
             DesktopLog.BackupActionFailed(_logger, ex);
-            RunOnUi(() =>
-            {
-                if (IsMounted && Volatile.Read(ref _backupOpSeq) == opSeq)
-                {
-                    _backupBusy.Value = false;
-                    _backupDialogError.Value = ex.Message;
-                }
-            });
+            FinishDialogActionWithError(_showBackupDialog, _backupBusy, _backupDialogError, ex.Message);
         }
+    }
+
+    /// <summary>生成备份导入成功后的提示：列表刷新失败，或有环境换了新编号时改用警告样式并说明原因。</summary>
+    /// <param name="locale">当前语言代码。</param>
+    /// <param name="outcome">导入结果。</param>
+    /// <returns>提示样式与正文。</returns>
+    internal static (AlertTone Tone, string Message) DescribeImportOutcome(string locale, WorkspaceImportOutcome outcome)
+    {
+        var refreshed = string.IsNullOrWhiteSpace(outcome.RefreshWarning);
+        var message = ShellLocalization.Tf(
+            locale,
+            refreshed ? "backup.imported" : "backup.importedRefreshWarning",
+            outcome.Result.ImportedProfiles,
+            outcome.Result.ImportedProxies);
+        if (outcome.Result.ReidentifiedProfiles is not { Count: > 0 } renewed)
+        {
+            return (refreshed ? AlertTone.Success : AlertTone.Warning, message);
+        }
+
+        const int MaxNames = 5;
+        var names = string.Join(", ", renewed.Take(MaxNames)) + (renewed.Count > MaxNames ? " …" : string.Empty);
+        return (AlertTone.Warning, ShellLocalization.Tf(locale, "backup.reidentified", message, renewed.Count, names));
     }
 
     /// <summary>启动指定环境并打开离线指纹自检页。</summary>
@@ -1367,7 +1579,19 @@ public sealed partial class MainShellView
     private async Task LaunchProfileCheckupAsync(BrowserProfile profile)
     {
         var locale = ActiveLocale;
-        var checkupUrl = _controller.GetCheckupUrl(locale, profile.Name, _darkTheme.Peek());
+        string checkupUrl;
+        try
+        {
+            checkupUrl = _controller.GetCheckupUrl(locale, profile.Name, _darkTheme.Peek());
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            // 自检页要在本机开一个端口，可能因端口被占用或被拦截而失败。
+            DesktopLog.LaunchUiFailed(_logger, ex, profile.Id);
+            Notify(AlertTone.Danger, ShellLocalization.Tf(locale, "profiles.launch.failed", profile.Name, ex.Message));
+            return;
+        }
+
         if (_controller.IsProfileRunning(profile.Id))
         {
             Notify(AlertTone.Info, ShellLocalization.Tf(locale, "profiles.checkupAlreadyRunning", profile.Name, checkupUrl));
@@ -1418,7 +1642,14 @@ public sealed partial class MainShellView
                     successMsg = ShellLocalization.Tf(locale, "profiles.launched", profile.Name, result.Session.ProcessId, result.Session.Timezone);
                 }
 
-                Notify(AlertTone.Success, successMsg);
+                if (result.Session.StartupWarning is null)
+                {
+                    Notify(AlertTone.Success, successMsg);
+                }
+                else
+                {
+                    Notify(AlertTone.Warning, ShellLocalization.Tf(locale, "profiles.launch.egressGap", successMsg));
+                }
             }
             else if (result.ExitCode == KernelSwitches.ConfigRejectedExitCode)
             {
@@ -1426,7 +1657,7 @@ public sealed partial class MainShellView
             }
             else
             {
-                Notify(AlertTone.Danger, ShellLocalization.Tf(locale, "profiles.launch.failed", profile.Name, result.ErrorMessage ?? "Unknown error"));
+                Notify(AlertTone.Danger, ShellLocalization.Tf(locale, "profiles.launch.failed", profile.Name, result.ErrorMessage ?? ShellLocalization.T(locale, "common.unknownError")));
             }
         }
         catch (OperationCanceledException)
@@ -1516,6 +1747,11 @@ public sealed partial class MainShellView
     /// <returns>保存完成后的异步任务。</returns>
     private async Task SaveCurrentFingerprintAsTemplateAsync()
     {
+        if (_fingerprintDialogBusy.Peek())
+        {
+            return;
+        }
+
         var form = _fingerprintForm.Peek();
         ProfileDraft draft;
         try
@@ -1529,9 +1765,12 @@ public sealed partial class MainShellView
         }
 
         var ct = GetLifecycleToken();
+        var opSeq = Interlocked.Increment(ref _fingerprintOpSeq);
+        _fingerprintDialogBusy.Value = true;
+        _fingerprintDialogError.Value = null;
         try
         {
-            var templateName = $"{draft.Name} Template";
+            var templateName = ShellLocalization.Tf(ActiveLocale, "dialog.fp.templateName", draft.Name);
             var tplDraft = new ProfileTemplateDraft(
                 templateName,
                 draft.Notes,
@@ -1550,6 +1789,11 @@ public sealed partial class MainShellView
 
                 Reactive.Batch(() =>
                 {
+                    if (Volatile.Read(ref _fingerprintOpSeq) == opSeq)
+                    {
+                        _fingerprintDialogBusy.Value = false;
+                    }
+
                     _templateItems.Value = updatedTemplates;
                     _statusTone.Value = AlertTone.Success;
                     _statusMessage.Value = ShellLocalization.Tf(ActiveLocale, "dialog.fp.templateSaved", created.Name);
@@ -1561,7 +1805,79 @@ public sealed partial class MainShellView
         }
         catch (Exception ex) when (IsRecoverableUiException(ex))
         {
-            _fingerprintDialogError.Value = ex.Message;
+            RunOnUi(() =>
+            {
+                if (IsMounted && Volatile.Read(ref _fingerprintOpSeq) == opSeq)
+                {
+                    Reactive.Batch(() =>
+                    {
+                        _fingerprintDialogBusy.Value = false;
+                        _fingerprintDialogError.Value = ex.Message;
+                    });
+                }
+            });
+        }
+    }
+
+    /// <summary>请用户确认删除创建弹窗中选中的模板。</summary>
+    private void RequestDeleteSelectedTemplate()
+    {
+        if (!Guid.TryParse(_newProfileTemplateId.Peek(), out var templateId) ||
+            _templateItems.Peek().FirstOrDefault(t => t.Id == templateId) is not { } template)
+        {
+            return;
+        }
+
+        var locale = ActiveLocale;
+        Reactive.Batch(() =>
+        {
+            // 不叠加两层弹窗：先收起创建弹窗，确认框关闭后再回来，已填写的内容不变。
+            _showCreateProfileDialog.Value = false;
+            _confirmRequest.Value = new ConfirmRequest(
+                ShellLocalization.T(locale, "confirm.deleteTemplate.title"),
+                ShellLocalization.Tf(locale, "confirm.deleteTemplate.body", template.Name),
+                ShellLocalization.T(locale, "common.delete"),
+                () => { _ = DeleteTemplateAsync(templateId); },
+                () => _showCreateProfileDialog.Value = true);
+        });
+    }
+
+    /// <summary>删除指定的环境模板，并把创建弹窗的模板选择恢复为默认。</summary>
+    /// <param name="templateId">模板标识。</param>
+    /// <returns>删除完成后的异步任务。</returns>
+    private async Task DeleteTemplateAsync(Guid templateId)
+    {
+        var ct = GetLifecycleToken();
+        try
+        {
+            var updated = await _controller.DeleteTemplateAsync(templateId, ct).ConfigureAwait(false);
+            RunOnUi(() =>
+            {
+                if (ct.IsCancellationRequested || !IsMounted)
+                {
+                    return;
+                }
+
+                Reactive.Batch(() =>
+                {
+                    _templateItems.Value = updated;
+                    _newProfileTemplateId.Value = CreateProfileDialogView.NoTemplateOptionValue;
+                });
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex) when (IsRecoverableUiException(ex))
+        {
+            DesktopLog.CreateProfileUiFailed(_logger, ex);
+            RunOnUi(() =>
+            {
+                if (IsMounted)
+                {
+                    _profileDialogError.Value = ex.Message;
+                }
+            });
         }
     }
 

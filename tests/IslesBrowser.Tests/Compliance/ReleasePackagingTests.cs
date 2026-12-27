@@ -77,6 +77,8 @@ public sealed partial class ReleasePackagingTests : IDisposable
             Assert.Contains("sdk/typescript/isles-client.mjs", names);
             Assert.Contains("sdk/typescript/isles-client.d.ts", names);
             Assert.Contains("sdk/python/isles_browser/client.py", names);
+            Assert.Contains("extensions/isles-agent-sidepanel/manifest.json", names);
+            Assert.Contains("extensions/isles-agent-sidepanel/sidepanel.js", names);
             Assert.Contains("RELEASE-MANIFEST.json", names);
             Assert.DoesNotContain(names, n => n.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase));
             Assert.DoesNotContain("IslesBrowser.Desktop.xml", names);
@@ -202,6 +204,7 @@ public sealed partial class ReleasePackagingTests : IDisposable
         Directory.CreateDirectory(Path.Combine(fakeRepo, "docs"));
         Directory.CreateDirectory(Path.Combine(fakeRepo, "sdk", "typescript"));
         Directory.CreateDirectory(Path.Combine(fakeRepo, "sdk", "python", "isles_browser"));
+        Directory.CreateDirectory(Path.Combine(fakeRepo, "extensions", "isles-agent-sidepanel"));
         File.Copy(Path.Combine(repoRoot, "LICENSE"), Path.Combine(fakeRepo, "LICENSE"));
         File.Copy(Path.Combine(repoRoot, "NOTICE"), Path.Combine(fakeRepo, "NOTICE"));
         File.Copy(Path.Combine(repoRoot, "THIRD-PARTY-NOTICES.md"), Path.Combine(fakeRepo, "THIRD-PARTY-NOTICES.md"));
@@ -214,6 +217,13 @@ public sealed partial class ReleasePackagingTests : IDisposable
         File.Copy(Path.Combine(repoRoot, "sdk", "python", "pyproject.toml"), Path.Combine(fakeRepo, "sdk", "python", "pyproject.toml"));
         File.Copy(Path.Combine(repoRoot, "sdk", "python", "isles_browser", "__init__.py"), Path.Combine(fakeRepo, "sdk", "python", "isles_browser", "__init__.py"));
         File.Copy(Path.Combine(repoRoot, "sdk", "python", "isles_browser", "client.py"), Path.Combine(fakeRepo, "sdk", "python", "isles_browser", "client.py"));
+        foreach (var extFile in new[] { "manifest.json", "background.js", "sidepanel.html", "sidepanel.css", "sidepanel.js" })
+        {
+            File.Copy(
+                Path.Combine(repoRoot, "extensions", "isles-agent-sidepanel", extFile),
+                Path.Combine(fakeRepo, "extensions", "isles-agent-sidepanel", extFile));
+        }
+
         var sentinelLock = Path.Combine(fakeRepo, "src", "IslesBrowser.Desktop", "obj", "aot.lock.json");
         File.WriteAllText(sentinelLock, "{\"sentinel\":true}");
 

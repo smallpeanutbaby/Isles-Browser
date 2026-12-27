@@ -41,6 +41,7 @@ public interface IWorkspaceTransferService
 
     /// <summary>
     /// 使用用户口令解密备份包并将其中的代理与浏览器环境导入本机 SQLite（自动重映射代理外键并由目标机 DPAPI 重新加密密码）。
+    /// 环境沿用备份中的标识以保持确定性指纹不变；标识已被占用时改用新标识并在结果中列出。
     /// </summary>
     /// <param name="archiveJson">
     /// 加密备份包 JSON 文本。
@@ -52,7 +53,7 @@ public interface IWorkspaceTransferService
     /// 取消令牌。
     /// </param>
     /// <returns>
-    /// 导入的环境与代理数量统计。
+    /// 导入的环境与代理数量统计，以及获得新标识的环境名称。
     /// </returns>
     Task<WorkspaceImportResult> ImportEncryptedBackupAsync(
         string archiveJson,

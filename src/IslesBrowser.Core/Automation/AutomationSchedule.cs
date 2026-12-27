@@ -29,4 +29,11 @@ public sealed record AutomationSchedule(
     bool? LastRunSucceeded,
     string? LastError,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt)
+{
+    /// <summary>
+    /// 获取该任务指定的单个环境是否已被删除。此时 <see cref="TargetProfileId"/> 同样为空，
+    /// 但含义是“目标丢失”而非“全部环境”，任务必须保持停用且禁止执行。
+    /// </summary>
+    public bool TargetDeleted { get; init; }
+}

@@ -10,14 +10,13 @@ namespace IslesBrowser.Infrastructure.Kernel;
 
 /// <summary>
 /// 面向 Linux / macOS 的 POSIX 匿名管道内核启动器：
-/// 使用 <c>libc pipe()</c> 创建两条匿名管道，通过 <c>fcntl(F_SETFD, FD_CLOEXEC)</c> 禁止写端被子进程继承，
+/// 使用 <c>libc pipe()</c> 创建两条匿名管道，通过 <c>ioctl(FIOCLEX)</c> 禁止写端被子进程继承，
 /// 将指纹人格 JSON 与 32 字节 <c>os_crypt</c> 密钥写入内存管道后经 <c>--fury-fp-fd</c> 与 <c>--fury-oscrypt-fd</c> 传递给 Chromium 内核，
 /// 拉起后父进程立即关闭全部读写端描述符送达 EOF（零落盘、零命令行敏感泄露）。
 /// </summary>
 public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
 {
-    private const int FSetFd = 2;
-    private const int FdCloExec = 1;
+    private static readonly Lock LaunchLock = new();
 
     /// <inheritdoc />
     public IKernelProcess StartWithPipes(
@@ -70,7 +69,31 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
         IReadOnlyList<string>? startupUrls,
         int? remoteDebuggingPort,
         bool headless,
-        IReadOnlyList<string>? extensionPaths)
+        IReadOnlyList<string>? extensionPaths) =>
+        StartWithPipes(
+            executablePath,
+            userDataDirectory,
+            fingerprintJson,
+            osCryptKey,
+            localSocks5Port,
+            startupUrls,
+            remoteDebuggingPort,
+            headless,
+            extensionPaths,
+            agentStrictEgress: false);
+
+    /// <inheritdoc />
+    public IKernelProcess StartWithPipes(
+        string executablePath,
+        string userDataDirectory,
+        string fingerprintJson,
+        byte[] osCryptKey,
+        int? localSocks5Port,
+        IReadOnlyList<string>? startupUrls,
+        int? remoteDebuggingPort,
+        bool headless,
+        IReadOnlyList<string>? extensionPaths,
+        bool agentStrictEgress)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -87,57 +110,63 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
         }
 
         var fpBytes = Encoding.UTF8.GetBytes(fingerprintJson);
-        CreatePipePair(out var fpReadFd, out var fpWriteFd);
-        var keyReadFd = -1;
-        var keyWriteFd = -1;
-        try
+
+        // 读端在拉起子进程期间可被继承：并发启动必须互斥，否则一个环境的浏览器会拿到另一个环境的密钥管道。
+        lock (LaunchLock)
         {
-            CreatePipePair(out keyReadFd, out keyWriteFd);
-
-            // 写端标记 FD_CLOEXEC 防止泄漏至子进程；读端清除 FD_CLOEXEC 允许子进程直接按 fd 读取。
-            SetCloExec(fpWriteFd, enable: true);
-            SetCloExec(keyWriteFd, enable: true);
-            SetCloExec(fpReadFd, enable: false);
-            SetCloExec(keyReadFd, enable: false);
-
-            WriteAllToFd(fpWriteFd, fpBytes);
-            WriteAllToFd(keyWriteFd, osCryptKey);
-
-            // 提前关闭父进程写端：数据已驻留内核管道缓冲区，子进程读完后立即收到 EOF。
-            SafeCloseFd(ref fpWriteFd);
-            SafeCloseFd(ref keyWriteFd);
-
-            var args = BuildArguments(
-                userDataDirectory,
-                fpReadFd,
-                keyReadFd,
-                localSocks5Port,
-                startupUrls,
-                remoteDebuggingPort,
-                headless,
-                extensionPaths);
-
-            var psi = new ProcessStartInfo
+            CreatePipePair(out var fpReadFd, out var fpWriteFd);
+            var keyReadFd = -1;
+            var keyWriteFd = -1;
+            try
             {
-                FileName = executablePath,
-                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
-                UseShellExecute = false,
-            };
-            foreach (var arg in args)
-            {
-                psi.ArgumentList.Add(arg);
+                CreatePipePair(out keyReadFd, out keyWriteFd);
+
+                // 写端标记 FD_CLOEXEC 防止泄漏至子进程；读端清除 FD_CLOEXEC 允许子进程直接按 fd 读取。
+                SetCloExec(fpWriteFd, enable: true);
+                SetCloExec(keyWriteFd, enable: true);
+                SetCloExec(fpReadFd, enable: false);
+                SetCloExec(keyReadFd, enable: false);
+
+                WriteAllToFd(fpWriteFd, fpBytes);
+                WriteAllToFd(keyWriteFd, osCryptKey);
+
+                // 提前关闭父进程写端：数据已驻留内核管道缓冲区，子进程读完后立即收到 EOF。
+                SafeCloseFd(ref fpWriteFd);
+                SafeCloseFd(ref keyWriteFd);
+
+                var args = BuildArguments(
+                    userDataDirectory,
+                    fpReadFd,
+                    keyReadFd,
+                    localSocks5Port,
+                    startupUrls,
+                    remoteDebuggingPort,
+                    headless,
+                    extensionPaths,
+                    agentStrictEgress);
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = executablePath,
+                    WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
+                    UseShellExecute = false,
+                };
+                foreach (var arg in args)
+                {
+                    psi.ArgumentList.Add(arg);
+                }
+
+                var process = Process.Start(psi)
+                    ?? throw new InvalidOperationException($"Failed to start POSIX Chromium process '{executablePath}'.");
+                return new SystemKernelProcess(process);
             }
-
-            var process = Process.Start(psi)
-                ?? throw new InvalidOperationException($"Failed to start POSIX Chromium process '{executablePath}'.");
-            return new SystemKernelProcess(process);
-        }
-        finally
-        {
-            SafeCloseFd(ref fpWriteFd);
-            SafeCloseFd(ref keyWriteFd);
-            SafeCloseFd(ref fpReadFd);
-            SafeCloseFd(ref keyReadFd);
+            finally
+            {
+                SafeCloseFd(ref fpWriteFd);
+                SafeCloseFd(ref keyWriteFd);
+                SafeCloseFd(ref fpReadFd);
+                SafeCloseFd(ref keyReadFd);
+            }
         }
     }
 
@@ -152,6 +181,7 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
     /// <param name="remoteDebuggingPort">可选受控本地回环 CDP 调试端口。</param>
     /// <param name="headless">是否启用无头模式。</param>
     /// <param name="extensionPaths">可选已校验的本地已解压扩展目录绝对路径列表。</param>
+    /// <param name="agentStrictEgress">是否启用 Agent 严格出网保护（禁用 QUIC 并禁止回环旁路）。</param>
     /// <returns>按顺序排列的命令行参数列表。</returns>
     public static IReadOnlyList<string> BuildArguments(
         string userDataDirectory,
@@ -161,7 +191,8 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
         IReadOnlyList<string>? startupUrls = null,
         int? remoteDebuggingPort = null,
         bool headless = false,
-        IReadOnlyList<string>? extensionPaths = null)
+        IReadOnlyList<string>? extensionPaths = null,
+        bool agentStrictEgress = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(userDataDirectory);
         if (fpReadFd < 0 || keyReadFd < 0)
@@ -189,8 +220,13 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
         if (localSocks5Port.HasValue)
         {
             args.Add($"--proxy-server=socks5://127.0.0.1:{localSocks5Port.Value.ToString(CultureInfo.InvariantCulture)}");
-            args.Add("--proxy-bypass-list=127.0.0.1;localhost");
+            args.Add(agentStrictEgress ? "--proxy-bypass-list=<-loopback>" : "--proxy-bypass-list=127.0.0.1;localhost");
             args.Add("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1");
+        }
+
+        if (agentStrictEgress)
+        {
+            args.Add("--disable-quic");
         }
 
         if (remoteDebuggingPort.HasValue)
@@ -244,9 +280,13 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
     /// <param name="enable">是否启用关闭继承。</param>
     private static void SetCloExec(int fd, bool enable)
     {
-        if (PosixFcntl(fd, FSetFd, enable ? FdCloExec : 0) != 0)
+        // fcntl 的标志值是可变参数，在 macOS arm64 上无法经 P/Invoke 正确传递；FIOCLEX / FIONCLEX 不带该参数。
+        nuint request = OperatingSystem.IsMacOS()
+            ? (enable ? 0x20006601u : 0x20006602u)
+            : (enable ? 0x5451u : 0x5450u);
+        if (PosixIoctl(fd, request) != 0)
         {
-            throw new Win32Exception(Marshal.GetLastPInvokeError(), $"POSIX fcntl(F_SETFD) failed for fd {fd}.");
+            throw new Win32Exception(Marshal.GetLastPInvokeError(), $"POSIX ioctl(FIOCLEX) failed for fd {fd}.");
         }
     }
 
@@ -300,13 +340,12 @@ public sealed partial class PosixPipeProcessLauncher : IKernelProcessLauncher
     [LibraryImport("libc", EntryPoint = "pipe", SetLastError = true)]
     private static unsafe partial int PosixPipe(int* pipefd);
 
-    /// <summary>POSIX <c>fcntl(2)</c> 控制描述符标志位。</summary>
+    /// <summary>POSIX <c>ioctl(2)</c> 设置描述符标志位。</summary>
     /// <param name="fd">文件描述符。</param>
-    /// <param name="cmd">控制命令。</param>
-    /// <param name="arg">标志值。</param>
-    /// <returns>成功返回非负值。</returns>
-    [LibraryImport("libc", EntryPoint = "fcntl", SetLastError = true)]
-    private static partial int PosixFcntl(int fd, int cmd, int arg);
+    /// <param name="request">不带附加参数的控制命令。</param>
+    /// <returns>成功返回 0。</returns>
+    [LibraryImport("libc", EntryPoint = "ioctl", SetLastError = true)]
+    private static partial int PosixIoctl(int fd, nuint request);
 
     /// <summary>POSIX <c>write(2)</c> 写入字节流。</summary>
     /// <param name="fd">目标描述符。</param>

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
+using IslesBrowser.Core.Agent;
 using IslesBrowser.Core.Storage;
 using Microsoft.Extensions.Logging;
 
@@ -13,6 +14,8 @@ namespace IslesBrowser.Infrastructure.Logging;
 public sealed class LocalFileLoggerProvider : ILoggerProvider
 {
     private const int RetentionDays = 7;
+    private const int MaxAppendAttempts = 12;
+    private const int AppendRetryDelayMs = 15;
 
     private readonly string _logsDirectory;
     private readonly Lock _writeLock = new();
@@ -31,6 +34,11 @@ public sealed class LocalFileLoggerProvider : ILoggerProvider
         ArgumentNullException.ThrowIfNull(paths);
         _logsDirectory = paths.LogsDirectory;
     }
+
+    /// <summary>
+    /// 仅供单元测试观测首次遇到文件独占锁并确定性释放锁句柄的内部钩子。
+    /// </summary>
+    internal Action? OnAppendRetry { get; init; }
 
     /// <inheritdoc />
     public ILogger CreateLogger(string categoryName)
@@ -91,7 +99,7 @@ public sealed class LocalFileLoggerProvider : ILoggerProvider
                 }
 
                 var logPath = Path.Combine(_logsDirectory, $"isles-{dateStamp}.log");
-                File.AppendAllText(logPath, line, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                AppendWithRetry(logPath, line);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
             {
@@ -101,7 +109,33 @@ public sealed class LocalFileLoggerProvider : ILoggerProvider
     }
 
     /// <summary>
-    /// 组装单条结构化文本日志行。
+    /// 追加写入日志；文件被另一进程（桌面端、CLI 或 MCP）短暂独占时稍候重试。
+    /// </summary>
+    /// <param name="logPath">日志文件路径。</param>
+    /// <param name="text">待追加文本。</param>
+    private void AppendWithRetry(string logPath, string text)
+    {
+        // POSIX 上只有 FileShare.None 才会互斥两个写入者；Windows 上须允许日志查看器同时读取。
+        var share = OperatingSystem.IsWindows() ? FileShare.Read : FileShare.None;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var stream = new FileStream(logPath, FileMode.Append, FileAccess.Write, share);
+                stream.Write(bytes);
+                return;
+            }
+            catch (IOException) when (attempt < MaxAppendAttempts)
+            {
+                OnAppendRetry?.Invoke();
+                Thread.Sleep(AppendRetryDelayMs);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 组装单条结构化文本日志行；异常详情（含内部异常与堆栈）脱敏后以缩进续行附在其后。
     /// </summary>
     /// <param name="timestamp">
     /// UTC 时间戳。
@@ -141,7 +175,9 @@ public sealed class LocalFileLoggerProvider : ILoggerProvider
         sb.Append(message.Replace('\r', ' ').Replace('\n', ' '));
         if (exception is not null)
         {
-            sb.Append(" | ").Append(exception.GetType().Name).Append(": ").Append(exception.Message.Replace('\r', ' ').Replace('\n', ' '));
+            // 每行都缩进，异常文本中的换行因此无法伪造出新的日志记录。
+            var details = AgentObservationSanitizer.RedactSecrets(exception.ToString()).ReplaceLineEndings("\n    ");
+            sb.Append("\n    ").Append(details);
         }
 
         sb.Append('\n');

@@ -55,6 +55,7 @@ internal static class CreateProfileDialogView
     /// <param name="onQuickAddProxy">从当前弹窗快捷新增上游代理的回调。</param>
     /// <param name="onNotesChanged">备注变更回调。</param>
     /// <param name="onSubmit">提交创建回调。</param>
+    /// <param name="onDeleteTemplate">删除当前选中模板的可选回调；仅在选中了用户自己保存的模板时显示入口。</param>
     /// <returns>模态对话框节点。</returns>
     public static ArcDialog Build(
         string locale,
@@ -75,7 +76,8 @@ internal static class CreateProfileDialogView
         Action<string> onTemplateChanged,
         Action onQuickAddProxy,
         Action<string> onNotesChanged,
-        Action onSubmit)
+        Action onSubmit,
+        Action? onDeleteTemplate = null)
     {
         var templateOptions = new List<ArcSelectOption>
         {
@@ -221,12 +223,29 @@ internal static class CreateProfileDialogView
             ],
         });
 
+        var templateLabelRow = new List<Node>
+        {
+            new Text(ShellLocalization.T(locale, "dialog.profile.templateLabel")) { Class = "isles-field-label" },
+        };
+        if (onDeleteTemplate is not null && Guid.TryParse(selectedTemplateId, out _))
+        {
+            templateLabelRow.Add(new ArcButton
+            {
+                Variant = ButtonVariant.Text,
+                Size = ControlSize.Small,
+                Class = "isles-link-btn",
+                Disabled = busy,
+                OnClick = _ => onDeleteTemplate(),
+                Children = [new Text(ShellLocalization.T(locale, "dialog.profile.deleteTemplate"))],
+            });
+        }
+
         bodyChildren.Add(new Div
         {
             Class = "isles-field",
             Children =
             [
-                new Text(ShellLocalization.T(locale, "dialog.profile.templateLabel")) { Class = "isles-field-label" },
+                new Div { Class = "isles-field-label-row", Children = [.. templateLabelRow] },
                 new ArcSelect
                 {
                     Size = ControlSize.Medium,
@@ -280,12 +299,7 @@ internal static class CreateProfileDialogView
                                         new ArcDialogDescription { Children = [new Text(ShellLocalization.T(locale, "dialog.profile.desc"))] },
                                     ],
                                 },
-                                new Div
-                                {
-                                    Class = "isles-dialog-close-btn",
-                                    OnClick = _ => onOpenChanged(false),
-                                    Children = [new Icon(ArcIcons.X) { Size = "16px" }],
-                                },
+                                DialogCloseButton.Build(locale, () => onOpenChanged(false)),
                             ],
                         },
                         new Div { Class = "isles-dialog-body isles-form", Children = [.. bodyChildren] },

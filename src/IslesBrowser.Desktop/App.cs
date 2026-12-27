@@ -59,7 +59,8 @@ public sealed class App : Application
             _services.GetRequiredService<WorkspaceController>(),
             _preferDarkTheme,
             _initialLanguage,
-            _services.GetService<ILogger<MainShellView>>());
+            _services.GetService<ILogger<MainShellView>>(),
+            _services.GetService<AgentWorkspaceController>());
     }
 
     /// <summary>

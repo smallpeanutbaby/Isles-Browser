@@ -1,5 +1,7 @@
 using AwA.Arc;
 using AwAUI.UI;
+using IslesBrowser.Desktop.Localization;
+using ClickArea = AwAUI.UI.Button;
 
 namespace IslesBrowser.Desktop.Views;
 
@@ -23,6 +25,9 @@ internal static class ShellWindowTitleBar
     /// <param name="onClose">
     /// 点击关闭按钮的回调。
     /// </param>
+    /// <param name="locale">
+    /// 当前语言代码（用于按钮的无障碍名称）。
+    /// </param>
     /// <returns>
     /// 顶部控制条容器节点。
     /// </returns>
@@ -30,8 +35,10 @@ internal static class ShellWindowTitleBar
         bool maximized,
         Action onMinimize,
         Action onToggleMaximize,
-        Action onClose)
+        Action onClose,
+        string locale = AppLocalizer.EnUsCode)
     {
+        // 与系统窗口按钮一致：读屏可识别，但不占用 Tab 顺序（键盘可用 Alt+F4 与 Win+方向键）。
         return new Div
         {
             Class = "isles-titlebar",
@@ -47,23 +54,29 @@ internal static class ShellWindowTitleBar
                     Class = "isles-win-controls",
                     Children =
                     [
-                        new Div
+                        new ClickArea
                         {
-                            Class = "isles-win-btn",
+                            Class = "isles-click isles-win-btn",
+                            AriaLabel = ShellLocalization.T(locale, "window.minimize"),
+                            TabIndex = -1,
                             Attributes = { ["data-window-region"] = "minimize" },
                             OnClick = _ => onMinimize(),
                             Children = [new Icon(ArcIcons.Minus) { Size = "14px" }],
                         },
-                        new Div
+                        new ClickArea
                         {
-                            Class = "isles-win-btn",
+                            Class = "isles-click isles-win-btn",
+                            AriaLabel = ShellLocalization.T(locale, maximized ? "window.restore" : "window.maximize"),
+                            TabIndex = -1,
                             Attributes = { ["data-window-region"] = "maximize" },
                             OnClick = _ => onToggleMaximize(),
                             Children = [new Icon(maximized ? ArcIcons.Copy : ArcIcons.Square) { Size = "12px" }],
                         },
-                        new Div
+                        new ClickArea
                         {
-                            Class = "isles-win-btn isles-win-btn-close",
+                            Class = "isles-click isles-win-btn isles-win-btn-close",
+                            AriaLabel = ShellLocalization.T(locale, "window.close"),
+                            TabIndex = -1,
                             Attributes = { ["data-window-region"] = "close" },
                             OnClick = _ => onClose(),
                             Children = [new Icon(ArcIcons.X) { Size = "14px" }],

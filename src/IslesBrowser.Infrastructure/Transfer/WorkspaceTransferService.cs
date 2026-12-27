@@ -160,7 +160,7 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
             validatedProxies.Add((proxy.Id, draft));
         }
 
-        var validatedProfiles = new List<(Guid? OldProxyId, ProfileDraft Draft)>();
+        var validatedProfiles = new List<(Guid OldId, Guid? OldProxyId, ProfileDraft Draft)>();
         foreach (var profile in package.Profiles ?? [])
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -179,7 +179,7 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
                 profile.StartupUrls,
                 profile.Bookmarks,
                 profile.ExtensionPaths).NormalizeAndValidate();
-            validatedProfiles.Add((profile.ProxyId, draft));
+            validatedProfiles.Add((profile.Id, profile.ProxyId, draft));
         }
 
         var validatedTemplates = new List<ProfileTemplateDraft>();
@@ -209,12 +209,17 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
             proxyIdMap[oldId] = created.Id;
         }
 
-        foreach (var (oldProxyId, draft) in validatedProfiles)
+        var reidentified = new List<string>();
+        foreach (var (oldId, oldProxyId, draft) in validatedProfiles)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Guid? remappedProxyId = oldProxyId is Guid oldId ? proxyIdMap[oldId] : null;
+            Guid? remappedProxyId = oldProxyId is Guid referencedId ? proxyIdMap[referencedId] : null;
             var boundDraft = draft with { ProxyId = remappedProxyId };
-            await SqliteProfileRepository.CreateCoreAsync(conn, tx, boundDraft, cancellationToken).ConfigureAwait(false);
+            var created = await SqliteProfileRepository.CreateCoreAsync(conn, tx, boundDraft, cancellationToken).ConfigureAwait(false);
+            if (!await TryRestoreProfileIdAsync(conn, tx, created.Id, oldId, cancellationToken).ConfigureAwait(false))
+            {
+                reidentified.Add(created.Name);
+            }
         }
 
         foreach (var tplDraft in validatedTemplates)
@@ -225,6 +230,42 @@ public sealed class WorkspaceTransferService : IWorkspaceTransferService
 
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         InfrastructureLog.BackupImported(_logger, validatedProfiles.Count, validatedProxies.Count);
-        return new WorkspaceImportResult(validatedProfiles.Count, validatedProxies.Count);
+        return new WorkspaceImportResult(
+            validatedProfiles.Count,
+            validatedProxies.Count,
+            reidentified.Count == 0 ? null : reidentified);
+    }
+
+    /// <summary>
+    /// 将刚插入的环境改回备份中的标识（确定性指纹由标识派生）；标识为空或已被占用时保留新标识。
+    /// </summary>
+    /// <param name="conn">SQLite 连接。</param>
+    /// <param name="transaction">活动导入事务。</param>
+    /// <param name="createdId">刚插入记录的临时标识。</param>
+    /// <param name="archivedId">备份中记录的原标识。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>已沿用原标识返回 <see langword="true"/>。</returns>
+    private static async Task<bool> TryRestoreProfileIdAsync(
+        SqliteConnection conn,
+        SqliteTransaction transaction,
+        Guid createdId,
+        Guid archivedId,
+        CancellationToken cancellationToken)
+    {
+        if (archivedId == Guid.Empty)
+        {
+            return false;
+        }
+
+        await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = """
+            UPDATE profiles
+            SET id = $archived_id
+            WHERE id = $created_id AND NOT EXISTS (SELECT 1 FROM profiles WHERE id = $archived_id);
+            """;
+        cmd.Parameters.AddWithValue("$archived_id", archivedId.ToString("D"));
+        cmd.Parameters.AddWithValue("$created_id", createdId.ToString("D"));
+        return await cmd.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 }

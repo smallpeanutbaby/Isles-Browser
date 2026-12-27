@@ -17,6 +17,7 @@ public sealed class CdpEndpointResolver : ICdpEndpointResolver
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan ProbeRequestTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan OwnerQueryTimeout = TimeSpan.FromSeconds(2);
 
     private static readonly HttpClient LoopbackHttpClient = new(
         new SocketsHttpHandler
@@ -97,9 +98,11 @@ public sealed class CdpEndpointResolver : ICdpEndpointResolver
             }
             else if (requestedPort > 0)
             {
+                // 显式端口不会写入 DevToolsActivePort，必须核对端点所属进程，避免接管恰好占用该端口的其他浏览器。
                 var verified = await TryVerifyVersionEndpointAsync(requestedPort, null, cancellationToken)
                     .ConfigureAwait(false);
-                if (verified is not null)
+                if (verified is not null &&
+                    await IsOwnedByProcessAsync(verified, process.ProcessId, cancellationToken).ConfigureAwait(false))
                 {
                     return verified;
                 }
@@ -161,6 +164,63 @@ public sealed class CdpEndpointResolver : ICdpEndpointResolver
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// 通过 CDP 核对端点背后的浏览器主进程是否就是刚启动的进程。
+    /// </summary>
+    /// <param name="endpoint">已就绪的回环端点。</param>
+    /// <param name="expectedProcessId">刚启动的浏览器主进程 PID。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>确认归属返回 <see langword="true"/>；暂时无法确认返回 <see langword="false"/>。</returns>
+    /// <exception cref="InvalidOperationException">端点属于其他浏览器进程。</exception>
+    private static async Task<bool> IsOwnedByProcessAsync(
+        CdpEndpointInfo endpoint,
+        int expectedProcessId,
+        CancellationToken cancellationToken)
+    {
+        using var queryCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        queryCts.CancelAfter(OwnerQueryTimeout);
+        JsonElement result;
+        try
+        {
+            result = await CdpClient.SendCommandAsync(endpoint.WebSocketUrl, "SystemInfo.getProcessInfo", null, queryCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or WebSocketException or JsonException or CdpCommandException or OperationCanceledException)
+        {
+            return false;
+        }
+
+        if (result.ValueKind != JsonValueKind.Object ||
+            !result.TryGetProperty("processInfo", out var processes) ||
+            processes.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var entry in processes.EnumerateArray())
+        {
+            if (entry.ValueKind == JsonValueKind.Object &&
+                entry.TryGetProperty("type", out var type) &&
+                type.ValueKind == JsonValueKind.String &&
+                type.ValueEquals("browser") &&
+                entry.TryGetProperty("id", out var id) &&
+                id.ValueKind == JsonValueKind.Number &&
+                id.TryGetInt32(out var processId))
+            {
+                return processId == expectedProcessId
+                    ? true
+                    : throw new InvalidOperationException(
+                        $"Local CDP port {endpoint.Port} belongs to another browser process. Choose a different port or close that browser.");
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

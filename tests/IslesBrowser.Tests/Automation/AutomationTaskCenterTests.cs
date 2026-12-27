@@ -9,7 +9,7 @@ namespace IslesBrowser.Tests.Automation;
 
 /// <summary>
 /// 验证桌面端“自动化任务中心”（#5）的全部后端与调度组件：
-/// <see cref="AutomationScheduleDraft"/> 校验、<see cref="SqliteAutomationScheduleRepository"/> 持久化与外键置空、
+/// <see cref="AutomationScheduleDraft"/> 校验、<see cref="SqliteAutomationScheduleRepository"/> 持久化与目标环境删除后的停用标记、
 /// <see cref="FileAutomationReceiptStore"/> 回执扫描解析（单任务/批量/损坏容错）以及
 /// <see cref="AutomationScheduleBackgroundRunner"/> 到期判定、防并发重叠与安全停机。
 /// </summary>
@@ -38,11 +38,11 @@ public sealed class AutomationTaskCenterTests : IDisposable
     }
 
     /// <summary>
-    /// 验证 <see cref="SqliteAutomationScheduleRepository"/> 完整 CRUD、运行结果回写与删除关联环境后的外键置空行为。
+    /// 验证 <see cref="SqliteAutomationScheduleRepository"/> 完整 CRUD、运行结果回写，以及删除目标环境后任务必须停用并标记，绝不能变成“对全部环境执行”。
     /// </summary>
     /// <returns>异步测试任务。</returns>
     [Fact]
-    public async Task SqliteAutomationScheduleRepository_SupportsCrudRunResultsAndOnDeleteSetNull()
+    public async Task SqliteAutomationScheduleRepository_SupportsCrudRunResultsAndDisablesOrphans()
     {
         var ct = TestContext.Current.CancellationToken;
         var paths = new AppPaths(Path.Combine(_tempDir, "sched-db"));
@@ -76,12 +76,39 @@ public sealed class AutomationTaskCenterTests : IDisposable
         Assert.False(updated.Enabled);
         Assert.False(updated.Headless);
 
-        // 删除目标环境后，定时任务保留且 target_profile_id 自动置空
+        await schedules.UpdateAsync(
+            created.Id,
+            new AutomationScheduleDraft("Daily Check V2", scriptPath, profile.Id, null, 60, Headless: false, Enabled: true),
+            ct);
+        var everyProfile = await schedules.CreateAsync(new AutomationScheduleDraft("All Profiles", scriptPath, null, null, 15), ct);
+
+        // 删除目标环境后任务保留，但必须停用并标记目标丢失（目标为空本身表示“全部环境”）
         Assert.True(await profiles.DeleteAsync(profile.Id, ct));
         var afterProfileDelete = await schedules.GetByIdAsync(created.Id, ct);
         Assert.NotNull(afterProfileDelete);
         Assert.Null(afterProfileDelete.TargetProfileId);
+        Assert.True(afterProfileDelete.TargetDeleted);
+        Assert.False(afterProfileDelete.Enabled);
 
+        // 真正面向全部环境的任务不受影响
+        var untouched = await schedules.GetByIdAsync(everyProfile.Id, ct);
+        Assert.NotNull(untouched);
+        Assert.False(untouched.TargetDeleted);
+        Assert.True(untouched.Enabled);
+
+        // 未指定新目标时禁止重新启用；换成新目标后恢复正常
+        await Assert.ThrowsAsync<InvalidOperationException>(() => schedules.UpdateAsync(
+            created.Id,
+            new AutomationScheduleDraft("Daily Check V2", scriptPath, null, null, 60, Headless: false, Enabled: true),
+            ct));
+        var retargeted = await schedules.UpdateAsync(
+            created.Id,
+            new AutomationScheduleDraft("Daily Check V2", scriptPath, null, "TeamA", 60, Headless: false, Enabled: true),
+            ct);
+        Assert.False(retargeted.TargetDeleted);
+        Assert.True(retargeted.Enabled);
+
+        Assert.True(await schedules.DeleteAsync(everyProfile.Id, ct));
         Assert.True(await schedules.DeleteAsync(created.Id, ct));
         Assert.Empty(await schedules.ListAsync(ct));
     }
@@ -146,10 +173,22 @@ public sealed class AutomationTaskCenterTests : IDisposable
         Directory.CreateDirectory(corruptDir);
         await File.WriteAllTextAsync(Path.Combine(corruptDir, "receipt.json"), "{broken", Encoding.UTF8, ct);
 
+        // 结果列表里混入非对象元素、字符串含无效字符，也只影响各自的内容，不能让整个列表读不出来。
+        var oddItemsDir = Path.Combine(artifactsRoot, "batch-odd-items");
+        Directory.CreateDirectory(oddItemsDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(oddItemsDir, "batch-report.json"),
+            """{"totalProfiles":2,"succeededCount":1,"finishedAtUtc":"2026-12-23T00:00:00Z","results":["text",null,{"error":"Real error"}]}""",
+            ct);
+        var badTextDir = Path.Combine(artifactsRoot, "bad-text");
+        Directory.CreateDirectory(badTextDir);
+        await File.WriteAllTextAsync(Path.Combine(badTextDir, "receipt.json"), """{"ok":true,"script":"\ud800"}""", ct);
+
         var store = new FileAutomationReceiptStore(paths);
         var runs = await store.ListRecentRunsAsync(20, ct);
 
-        Assert.Equal(2, runs.Count);
+        Assert.Equal(3, runs.Count);
+        Assert.Equal("Real error", runs[2].ErrorMessage);
         Assert.Equal("batch", runs[0].Kind);
         Assert.False(runs[0].Succeeded);
         Assert.Equal(3, runs[0].TotalProfiles);
@@ -237,6 +276,75 @@ public sealed class AutomationTaskCenterTests : IDisposable
         var missing = await runner.RunScriptForProfileAsync(Path.Combine(_tempDir, "missing.mjs"), pid, true, ct);
         Assert.False(missing.Succeeded);
         Assert.Contains("not found", missing.Summary, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 回归测试：目标环境已删除的任务即使被直接要求运行也必须拒绝，且不得拉起任务宿主或子进程。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task LocalAutomationTaskRunner_RefusesScheduleWhoseTargetProfileWasDeleted()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var paths = new AppPaths(Path.Combine(_tempDir, "runner-orphan"));
+        var db = new SqliteDatabase(paths);
+        await db.InitializeAsync(ct);
+        var profiles = new SqliteProfileRepository(db);
+        var schedules = new SqliteAutomationScheduleRepository(db);
+        var scriptPath = Path.Combine(paths.DataDirectory, "job.mjs");
+        await File.WriteAllTextAsync(scriptPath, "export default async () => {};", ct);
+
+        var profile = await profiles.CreateAsync(new ProfileDraft("Doomed"), ct);
+        var created = await schedules.CreateAsync(new AutomationScheduleDraft("Orphan", scriptPath, profile.Id, null, 15), ct);
+        Assert.True(await profiles.DeleteAsync(profile.Id, ct));
+        var orphan = await schedules.GetByIdAsync(created.Id, ct);
+        Assert.NotNull(orphan);
+
+        var hostRequested = false;
+        var runner = new LocalAutomationTaskRunner(
+            paths,
+            schedules,
+            taskHostFactory: _ =>
+            {
+                hostRequested = true;
+                throw new InvalidOperationException("must not be called");
+            });
+        var result = await runner.RunScheduleAsync(orphan, ct);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("deleted", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.False(hostRequested);
+        var after = await schedules.GetByIdAsync(created.Id, ct);
+        Assert.Equal(false, after?.LastRunSucceeded);
+    }
+
+    /// <summary>
+    /// 验证任务宿主交接只携带地址与普通令牌（不含管理员凭证），且只接受本机回环地址。
+    /// </summary>
+    [Fact]
+    public void AutomationTaskHostHandoff_CarriesOnlyUrlAndToken_AndRejectsNonLoopback()
+    {
+        var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
+        AutomationTaskHostHandoff.Apply(
+            environment,
+            new AutomationDiscoveryInfo { Port = 19500, BaseUrl = "http://127.0.0.1:19500", Token = "task-token", AdminToken = "admin-token" });
+
+        Assert.Equal(2, environment.Count);
+        Assert.DoesNotContain("admin-token", environment.Values);
+
+        var parsed = AutomationTaskHostHandoff.TryParse(
+            environment[AutomationTaskHostHandoff.UrlVariable],
+            environment[AutomationTaskHostHandoff.TokenVariable]);
+        Assert.NotNull(parsed);
+        Assert.Equal("http://127.0.0.1:19500", parsed.BaseUrl);
+        Assert.Equal("task-token", parsed.Token);
+        Assert.Null(parsed.AdminToken);
+
+        Assert.Null(AutomationTaskHostHandoff.TryParse("http://evil.example:19500", "task-token"));
+        Assert.Null(AutomationTaskHostHandoff.TryParse("https://127.0.0.1:19500", "task-token"));
+        Assert.Null(AutomationTaskHostHandoff.TryParse("not a url", "task-token"));
+        Assert.Null(AutomationTaskHostHandoff.TryParse("http://127.0.0.1:19500", " "));
+        Assert.Null(AutomationTaskHostHandoff.TryParse(null, null));
     }
 
     /// <summary>
@@ -395,6 +503,103 @@ public sealed class AutomationTaskCenterTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// 验证系统时间被调回后任务仍会触发，而不是停到上次记录的那个将来时刻。
+    /// </summary>
+    [Fact]
+    public void AutomationScheduleBackgroundRunner_ClockSetBack_ScheduleIsStillDue()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(AutomationScheduleBackgroundRunner.IsScheduleDue(CreateSchedule("Clock", now.AddHours(8)), now));
+        Assert.False(AutomationScheduleBackgroundRunner.IsScheduleDue(CreateSchedule("Clock", now.AddSeconds(5)), now));
+    }
+
+    /// <summary>
+    /// 验证同一轮里前面的任务运行期间，已被停用、删除或由别处跑过的任务不再执行；未变的任务照常执行并使用最新设置。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task AutomationScheduleBackgroundRunner_SchedulesChangedDuringTick_AreCheckedAgainBeforeRunning()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var now = DateTimeOffset.UtcNow;
+        var first = CreateSchedule("First", now.AddMinutes(-5));
+        var disabled = CreateSchedule("Disabled", now.AddMinutes(-5));
+        var deleted = CreateSchedule("Deleted", now.AddMinutes(-5));
+        var alreadyRun = CreateSchedule("Already-Run", now.AddMinutes(-5));
+        var renamed = CreateSchedule("Old-Name", now.AddMinutes(-5));
+        var repo = new EditableScheduleRepo([first, disabled, deleted, alreadyRun, renamed]);
+        var ranNames = new List<string>();
+        var runner = new DelegateTaskRunner((schedule, _) =>
+        {
+            ranNames.Add(schedule.Name);
+            if (schedule.Id == first.Id)
+            {
+                repo.Current[disabled.Id] = disabled with { Enabled = false };
+                repo.Current.Remove(deleted.Id);
+                repo.Current[alreadyRun.Id] = alreadyRun with { LastRunAtUtc = now };
+                repo.Current[renamed.Id] = renamed with { Name = "New-Name" };
+            }
+
+            return Task.FromResult((true, 0, "ok"));
+        });
+        using var bg = new AutomationScheduleBackgroundRunner(repo, runner);
+
+        var executed = await bg.ExecuteDueSchedulesOnceAsync(now, ct);
+
+        Assert.Equal(2, executed);
+        Assert.Equal(["First", "New-Name"], ranNames);
+        Assert.Equal(5, repo.ReleaseCount);
+    }
+
+    /// <summary>
+    /// 验证续租偶尔报错时任务继续运行并正常完成，结束后释放租约。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task AutomationScheduleBackgroundRunner_HeartbeatFailsTemporarily_RunContinues()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var schedule = CreateSchedule("Busy-Database", lastRunAtUtc: null);
+        var repo = new EditableScheduleRepo([schedule]) { RenewFailures = 2 };
+        var runner = new DelegateTaskRunner(async (_, runCt) =>
+        {
+            await repo.Renewed.Task.WaitAsync(TimeSpan.FromSeconds(10), runCt);
+            return (true, 0, "ok");
+        });
+        using var bg = new AutomationScheduleBackgroundRunner(repo, runner, claimLeaseDuration: TimeSpan.FromSeconds(3));
+
+        var result = await bg.RunScheduleNowAsync(schedule, ct);
+
+        Assert.True(result.Succeeded, result.Summary);
+        Assert.Equal(1, repo.ReleaseCount);
+    }
+
+    /// <summary>
+    /// 验证一直无法续租、租约可能已过期时终止任务，记为失败并释放自己的租约。
+    /// </summary>
+    /// <returns>异步测试任务。</returns>
+    [Fact]
+    public async Task AutomationScheduleBackgroundRunner_HeartbeatNeverSucceeds_AbortsAndRecordsFailure()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var schedule = CreateSchedule("Broken-Database", lastRunAtUtc: null);
+        var repo = new EditableScheduleRepo([schedule]) { RenewFailures = int.MaxValue };
+        var runner = new DelegateTaskRunner(async (_, runCt) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30), runCt);
+            return (true, 0, "ok");
+        });
+        using var bg = new AutomationScheduleBackgroundRunner(repo, runner, claimLeaseDuration: TimeSpan.FromMilliseconds(200));
+
+        var result = await bg.RunScheduleNowAsync(schedule, ct);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("lost", result.Summary, StringComparison.Ordinal);
+        Assert.Equal(1, repo.ReleaseCount);
+        Assert.Equal(result.Summary, repo.Current[schedule.Id].LastError);
+    }
+
     /// <inheritdoc />
     public void Dispose()
     {
@@ -402,6 +607,117 @@ public sealed class AutomationTaskCenterTests : IDisposable
         {
             Directory.Delete(_tempDir, recursive: true);
         }
+    }
+
+    /// <summary>构造一条已启用、间隔 1 分钟的定时任务。</summary>
+    /// <param name="name">任务名称。</param>
+    /// <param name="lastRunAtUtc">上次运行时间。</param>
+    /// <returns>定时任务记录。</returns>
+    private static AutomationSchedule CreateSchedule(string name, DateTimeOffset? lastRunAtUtc)
+    {
+        var createdAt = DateTimeOffset.UtcNow.AddDays(-1);
+        return new AutomationSchedule(
+            Guid.NewGuid(),
+            name,
+            Path.Combine(Path.GetTempPath(), "job.mjs"),
+            null,
+            null,
+            IntervalMinutes: 1,
+            Headless: true,
+            Enabled: true,
+            LastRunAtUtc: lastRunAtUtc,
+            LastRunSucceeded: null,
+            LastError: null,
+            CreatedAt: createdAt,
+            UpdatedAt: createdAt);
+    }
+
+    /// <summary>列表固定、单条记录可在测试中途改动，并可让续租报错的仓储桩。</summary>
+    private sealed class EditableScheduleRepo(IReadOnlyList<AutomationSchedule> listed) : IAutomationScheduleRepository
+    {
+        private readonly IReadOnlyList<AutomationSchedule> _listed = listed;
+
+        /// <summary>获取当前记录；按标识读取时返回这里的内容。</summary>
+        public Dictionary<Guid, AutomationSchedule> Current { get; } = listed.ToDictionary(s => s.Id);
+
+        /// <summary>获取或设置接下来有多少次续租报错。</summary>
+        public int RenewFailures { get; set; }
+
+        /// <summary>获取续租首次成功的信号。</summary>
+        public TaskCompletionSource Renewed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>获取释放租约的次数。</summary>
+        public int ReleaseCount { get; private set; }
+
+        /// <inheritdoc />
+        public Task<IReadOnlyList<AutomationSchedule>> ListAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(_listed);
+
+        /// <inheritdoc />
+        public Task<AutomationSchedule?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Current.GetValueOrDefault(id));
+
+        /// <inheritdoc />
+        public Task<AutomationSchedule> CreateAsync(AutomationScheduleDraft draft, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc />
+        public Task<AutomationSchedule> UpdateAsync(Guid id, AutomationScheduleDraft draft, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc />
+        public Task RecordRunResultAsync(Guid id, DateTimeOffset ranAtUtc, bool succeeded, string? errorMessage, CancellationToken cancellationToken = default)
+        {
+            Current[id] = Current[id] with { LastRunAtUtc = ranAtUtc, LastRunSucceeded = succeeded, LastError = errorMessage };
+            return Task.CompletedTask;
+        }
+
+        /// <inheritdoc />
+        public Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Current.Remove(id));
+
+        /// <inheritdoc />
+        public Task<bool> RenewClaimHeartbeatAsync(
+            Guid id,
+            string claimToken,
+            TimeSpan leaseDuration,
+            DateTimeOffset utcNow,
+            CancellationToken cancellationToken = default)
+        {
+            if (RenewFailures > 0)
+            {
+                RenewFailures--;
+                throw new IOException("database is locked");
+            }
+
+            Renewed.TrySetResult();
+            return Task.FromResult(true);
+        }
+
+        /// <inheritdoc />
+        public Task<bool> ReleaseClaimAsync(Guid id, string claimToken, CancellationToken cancellationToken = default)
+        {
+            ReleaseCount++;
+            return Task.FromResult(true);
+        }
+    }
+
+    /// <summary>用委托执行定时任务的任务执行器桩。</summary>
+    private sealed class DelegateTaskRunner(
+        Func<AutomationSchedule, CancellationToken, Task<(bool Succeeded, int ExitCode, string Summary)>> run) : IAutomationTaskRunner
+    {
+        /// <inheritdoc />
+        public Task<(bool Succeeded, int ExitCode, string Summary)> RunScriptForProfileAsync(
+            string scriptPath,
+            Guid profileId,
+            bool headless = true,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <inheritdoc />
+        public Task<(bool Succeeded, int ExitCode, string Summary)> RunScheduleAsync(
+            AutomationSchedule schedule,
+            CancellationToken cancellationToken = default) => run(schedule, cancellationToken);
     }
 
     /// <summary>可控阻塞式测试任务执行器桩。</summary>
